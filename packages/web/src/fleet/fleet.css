@@ -1,0 +1,1864 @@
+/**
+ * Screens 1 and 2 — Fleet grid and Project lanes.  TRACK B.
+ *
+ * Dense instrument console, not a roomy web page: 13px body, 10–11px mono for
+ * data, 8.5px display caps for labels, gaps in single digits. Every colour is a
+ * token or a color-mix of one.
+ *
+ * --need appears only where a human is genuinely required: the `s-need` card
+ * stripe, a blocked agent row, a blocked lane. Nowhere else.
+ */
+
+/* ── screen frame ──────────────────────────────────────────────────────────── */
+
+.fl-screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.fl-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+.fl-panehead {
+  height: 42px;
+  flex: none;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 15px;
+  background: var(--bg2);
+}
+
+.fl-panehead-r {
+  margin-left: auto;
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+
+.fl-panebody {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+}
+
+.fl-panebody.is-lanes {
+  padding: 15px;
+}
+
+/* ── buttons ───────────────────────────────────────────────────────────────── */
+
+.fl-btn {
+  font: inherit;
+  font-size: var(--fs-md);
+  background: var(--surf);
+  border: 1px solid var(--line2);
+  color: var(--ink2);
+  padding: 4px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: 0.14s;
+  white-space: nowrap;
+}
+
+.fl-btn:hover {
+  background: var(--surf3);
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--line2) 60%, var(--ink3));
+}
+
+.fl-btn.is-ghost {
+  background: none;
+}
+
+.fl-btn.is-on {
+  color: var(--ink);
+  background: var(--surf3);
+  border-color: var(--line2);
+}
+
+/*
+ * The primary action on a screen. NOT amber, though the mockup drew it that way:
+ * a permanently lit amber button on every screen competes with the attention
+ * rail for the one colour that means "a human is required". --live is the right
+ * reading — pressing it is what sets an agent going — and it matches the
+ * composer's own focus ring.
+ */
+.fl-btn.is-primary {
+  background: color-mix(in srgb, var(--live) 14%, var(--surf));
+  border-color: color-mix(in srgb, var(--live) 55%, transparent);
+  color: var(--live);
+  font-weight: 600;
+}
+
+.fl-btn.is-primary:hover {
+  background: color-mix(in srgb, var(--live) 22%, var(--surf));
+  border-color: var(--live);
+  color: var(--live);
+}
+
+.fl-btn.is-primary:disabled {
+  background: var(--surf2);
+  border-color: var(--line2);
+  color: var(--ink3);
+  opacity: 1;
+}
+
+.fl-btn.is-danger {
+  color: var(--fail);
+  border-color: color-mix(in srgb, var(--fail) 40%, transparent);
+  background: none;
+}
+
+.fl-btn.is-danger:hover {
+  background: color-mix(in srgb, var(--fail) 10%, transparent);
+  color: var(--fail);
+  border-color: color-mix(in srgb, var(--fail) 60%, transparent);
+}
+
+.fl-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ── the grid ──────────────────────────────────────────────────────────────── */
+
+.fl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(372px, 1fr));
+  gap: 13px;
+}
+
+.fl-grid.is-dense {
+  grid-template-columns: repeat(auto-fill, minmax(296px, 1fr));
+  gap: 9px;
+}
+
+/* ── project card ──────────────────────────────────────────────────────────── */
+
+.fl-card {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: linear-gradient(180deg, var(--surf), var(--bg2));
+  position: relative;
+  overflow: hidden;
+  /* 17px past the status stripe, which sits after the project's bar (Amendment 210). */
+  padding: 13px 15px 12px 22px;
+  cursor: pointer;
+  transition: 0.16s;
+}
+
+.fl-card:hover {
+  border-color: var(--line2);
+  transform: translateY(-1px);
+}
+
+.fl-card:focus-visible {
+  outline: 1px solid var(--line2);
+  outline-offset: 1px;
+}
+
+.fl-card.is-sel {
+  border-color: var(--line2);
+}
+
+/* The project's colour bar (Amendment 210), at the very edge, as it is down the navigator's
+   project, so the two are the same at a glance. `--proj` is from its `pc-<key>` class. */
+.fl-card::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--proj, transparent);
+}
+
+/* The left stripe: the project's worst agent status. Inside the colour bar, a 1px gap of the
+   card between, so the two never read as one. */
+.fl-card::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--idle);
+}
+
+.fl-card.s-live::before {
+  background: var(--live);
+}
+
+.fl-card.s-fail::before {
+  background: var(--fail);
+}
+
+.fl-card.s-done::before {
+  background: var(--done);
+}
+
+.fl-card.s-queue::before {
+  background: var(--queue);
+}
+
+/* A blocked project glows, so it is findable from across the room. */
+.fl-card.s-need::before {
+  background: var(--need);
+  box-shadow: 0 0 16px 1px color-mix(in srgb, var(--need) 60%, transparent);
+}
+
+.fl-card.s-need {
+  border-color: color-mix(in srgb, var(--need) 38%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--need) 7%, var(--surf)),
+    var(--bg2) 60%
+  );
+}
+
+.fl-card-h {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  margin-bottom: 2px;
+}
+
+.fl-card-h h3 {
+  font-size: var(--fs-xl);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.fl-card-path {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  margin-bottom: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fl-card-path b {
+  color: var(--ink2);
+  font-weight: 400;
+}
+
+.fl-card-agents {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 11px;
+}
+
+/* The list's toggle (Amendment 173): quiet, a row's height, amber words when one needs you. */
+.fl-card-fold {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  min-height: 24px;
+  font: inherit;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  padding: 0 4px 0 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ink3);
+  cursor: pointer;
+}
+
+.fl-card-fold:hover {
+  color: var(--ink);
+}
+
+.fl-card-fold.is-need {
+  color: var(--need);
+}
+
+/* ── agent row ─────────────────────────────────────────────────────────────── */
+
+.fl-arow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: inherit;
+  font-size: var(--fs-md);
+  text-align: left;
+  width: 100%;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--bg) 24%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ink) 4%, transparent);
+  color: var(--ink2);
+  cursor: pointer;
+  transition: 0.13s;
+}
+
+.fl-arow:hover {
+  border-color: var(--line2);
+  background: var(--surf);
+}
+
+.fl-arow.is-empty {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* The orchestrator of an orchestrated stack (Amendment 128): a left edge in neutral ink, no status colour. */
+.fl-arow.is-orch {
+  border-left: 3px solid var(--ink2);
+}
+
+.fl-arow-nm {
+  font-family: var(--disp);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  width: 66px;
+  flex: none;
+  color: var(--ink2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fl-arow-act {
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  color: var(--ink2);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.fl-arow-act b {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.fl-arow-el {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  flex: none;
+}
+
+/* How full its budget is, in the status bar's daily meter's colours (Amendment 125). */
+.fl-arow-bud {
+  width: 30px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line2);
+  overflow: hidden;
+  flex: none;
+}
+
+.fl-arow-bud i {
+  display: block;
+  height: 100%;
+  background: var(--done);
+}
+
+.fl-arow-bud[data-tone='warn'] i {
+  background: var(--need);
+}
+
+.fl-arow-bud[data-tone='over'] i {
+  background: var(--fail);
+}
+
+/* This row is why the project is amber. */
+.fl-arow.is-need {
+  background: color-mix(in srgb, var(--need) 10%, transparent);
+  border-color: color-mix(in srgb, var(--need) 30%, transparent);
+}
+
+.fl-arow.is-need .fl-arow-act,
+.fl-arow.is-need .fl-arow-act b {
+  color: var(--need);
+}
+
+/* ── card footer ───────────────────────────────────────────────────────────── */
+
+.fl-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}
+
+/* The project's spend today and in total (Amendment 146). */
+/*
+ * The spend line gives way, not the buttons (Amendment 241): it grew ("today … · month … · total …", tokens
+ * too) until it pushed files, notes, repeat and the card's … menu, with ✎ edit project, past the card's edge,
+ * where its overflow: hidden cut them off. It shrinks to an ellipsis (its title says it whole); the buttons
+ * keep their size, and on a card too narrow for both they wrap to a line of their own.
+ */
+.fl-card-foot {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.fl-card-foot > span:not(.fl-card-spend):not(.fl-card-actions) {
+  white-space: nowrap;
+}
+
+.fl-card-spend {
+  flex: 1 1 12ch;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.fl-card-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
+/* ── card `…` menu (Amendment 25) ──────────────────────────────────────────── */
+
+/*
+ * FIXED, not absolute, and the coordinates come from the component (Amendment 25).
+ * The grid scrolls inside `.fl-panebody` and `.fl-pane` clips — an absolutely
+ * positioned menu opening upward from the top row was cut off by that overflow and
+ * looked like it went under the header. Overflow clips descendants whatever their
+ * z-index, so escaping the container is the only fix; `top`/`bottom`/`right` are set
+ * inline from the trigger's rect, and re-set while the pane scrolls.
+ */
+.fl-menu-wrap {
+  display: flex;
+}
+
+.fl-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 172px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--line2);
+  border-radius: 7px;
+  background: var(--surf2);
+  /* The card behind it has its own border; a shadow is what separates the two. */
+  box-shadow: 0 6px 22px var(--shadow);
+  text-align: left;
+}
+
+/* A form or a question, not a list of choices — wider, and it may wrap. */
+.fl-menu--panel {
+  width: 310px;
+  gap: 7px;
+  padding: 10px;
+}
+
+.fl-menu [role='menuitem'] {
+  font: inherit;
+  font-size: var(--fs-md);
+  text-align: left;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.fl-menu [role='menuitem']:hover {
+  background: var(--surf);
+  border-color: var(--line);
+}
+
+.fl-menu [role='menuitem'].is-danger:hover {
+  color: var(--fail);
+  border-color: color-mix(in srgb, var(--fail) 35%, transparent);
+  background: color-mix(in srgb, var(--fail) 10%, transparent);
+}
+
+.fl-f {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.fl-f > span {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}
+
+.fl-f input {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--well);
+  color: var(--ink);
+}
+
+.fl-f input:focus {
+  outline: none;
+  border-color: var(--live);
+}
+
+/* The colour bar's swatches (Amendment 210): each a bar, as it will be drawn, and auto, edged in
+   the colour it gives now. The one picked is ringed in --ink, never a status colour. */
+.fl-swatches {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.fl-swatch {
+  width: 14px;
+  height: 22px;
+  border: 1px solid var(--line2);
+  border-radius: 3px;
+  background: var(--proj);
+  padding: 0;
+  cursor: pointer;
+}
+
+.fl-swatch.is-auto {
+  width: auto;
+  padding: 0 7px 0 9px;
+  background: var(--surf2);
+  box-shadow: inset 4px 0 0 var(--proj, transparent);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--ink2);
+}
+
+.fl-swatch.is-on {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+.fl-swatch:focus-visible {
+  outline: 2px solid var(--ink2);
+  outline-offset: 1px;
+}
+
+.fl-swatch.is-on:focus-visible {
+  outline-color: var(--ink);
+}
+
+/* Amber: this is the one thing in the panel a person must read before saving. */
+.fl-f-warn {
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  color: var(--need);
+  border-left: 2px solid var(--need);
+  padding-left: 7px;
+}
+
+.fl-f-q {
+  font-size: var(--fs-base);
+}
+
+.fl-f-b {
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  line-height: 1.45;
+}
+
+.fl-f-b code {
+  font-family: var(--mono);
+  color: var(--ink2);
+}
+
+.fl-menu-row {
+  display: flex;
+  gap: 6px;
+}
+
+/* A project's directories (Amendment 39): one row each; the full path is the title. */
+.fl-dirs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.fl-dirs li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+}
+
+.fl-dirs code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink2);
+}
+
+.fl-dirs-tag {
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  white-space: nowrap;
+}
+
+.fl-dirs-confirm {
+  display: flex;
+  gap: 4px;
+}
+
+.fl-menu-note {
+  padding: 5px 8px;
+  border: 1px solid;
+  border-radius: 5px;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.fl-menu-note.t-ok {
+  color: var(--done);
+  border-color: color-mix(in srgb, var(--done) 35%, transparent);
+  background: color-mix(in srgb, var(--done) 8%, transparent);
+}
+
+.fl-menu-note.t-warn {
+  color: var(--ink2);
+  border-color: var(--line2);
+  background: var(--surf);
+}
+
+.fl-menu-note.t-fail {
+  color: var(--fail);
+  border-color: color-mix(in srgb, var(--fail) 35%, transparent);
+  background: color-mix(in srgb, var(--fail) 8%, transparent);
+}
+
+/* ── add tile ──────────────────────────────────────────────────────────────── */
+
+.fl-add {
+  font: inherit;
+  font-size: var(--fs-base);
+  border: 1px dashed var(--line2);
+  border-radius: 9px;
+  background: none;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  color: var(--ink3);
+  min-height: 150px;
+  cursor: pointer;
+  text-align: center;
+  transition: 0.14s;
+}
+
+.fl-add.is-short {
+  min-height: 96px;
+}
+
+.fl-add:hover {
+  border-color: var(--ink3);
+  color: var(--ink2);
+}
+
+.fl-add-plus {
+  font-size: var(--fs-3xl);
+  font-family: var(--mono);
+  display: block;
+  margin-bottom: 4px;
+}
+
+/* ── empty states ──────────────────────────────────────────────────────────── */
+
+.fl-empty {
+  display: grid;
+  place-content: center;
+  align-content: center;
+  height: 100%;
+  gap: 6px;
+  text-align: center;
+  color: var(--ink3);
+  font-size: var(--fs-base);
+  padding: 40px;
+}
+
+.fl-empty-h {
+  color: var(--ink2);
+  font-size: var(--fs-lg);
+}
+
+.fl-empty code {
+  color: var(--live);
+  font-size: var(--fs-md);
+}
+
+/* ══ SCREEN 2 ══════════════════════════════════════════════════════════════ */
+
+/* ── project column ────────────────────────────────────────────────────────── */
+
+.pj-col {
+  /* The Splitter beside it draws the edge, and sets the width inline (Amendment 34);
+     this is only what it has before that. */
+  width: var(--projcol);
+  flex: none;
+  background: var(--bg2);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pj-colhead {
+  padding: 12px 14px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+/* The column head is the project's name; the projects list is the navigator's now (Amendment 66). */
+/* An agent's lane: today and over its whole life (Amendment 146). */
+.pj-spendpair {
+  white-space: nowrap;
+  cursor: help;
+}
+
+/* The Project screen header's spend, today and in total (Amendment 146). */
+.pj-headspend {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  white-space: nowrap;
+  cursor: help;
+}
+
+.pj-headspend b {
+  font-weight: 500;
+  color: var(--ink2);
+}
+
+.pj-colname {
+  font-family: var(--sans);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pj-colbody {
+  overflow-y: auto;
+  flex: 1;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pj-facts {
+  padding: 14px 8px 8px;
+}
+
+.pj-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  color: var(--ink2);
+  padding: 2.5px 0;
+}
+
+.pj-kv > span:first-child {
+  color: var(--ink3);
+  flex: none;
+}
+
+.pj-kv > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pj-kv-live {
+  color: var(--live);
+}
+
+.pj-colactions {
+  padding: 0 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/*
+ * The remove-project confirmation. Expands in place instead of opening a modal
+ * (there is no modal anywhere in this app, and a sidebar button is the wrong
+ * place to introduce one), so it has to look like a question rather than a
+ * paragraph that happens to contain buttons: --fail on the border only, nowhere
+ * near amber, which means "a human is required" and not "careful".
+ */
+.pj-confirm {
+  border: 1px solid color-mix(in srgb, var(--fail) 40%, transparent);
+  border-radius: 6px;
+  background: var(--surf2);
+  padding: 9px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pj-confirm-q {
+  font-size: var(--fs-md);
+  color: var(--ink);
+}
+
+.pj-confirm-b,
+.pj-confirm-k,
+.pj-confirm-w {
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  line-height: 1.45;
+}
+
+/* What survives the removal. The reassurance is the point, so it reads as body
+   text rather than as fine print. */
+.pj-confirm-k {
+  color: var(--ink2);
+}
+
+.pj-confirm-k code {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--ink2);
+}
+
+.pj-confirm-w {
+  color: var(--fail);
+}
+
+.pj-confirm-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.pj-confirm-row > .fl-btn {
+  flex: 1;
+}
+
+.pj-notice {
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  padding: 6px 8px;
+  border: 1px solid;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.pj-notice.t-ok {
+  color: var(--done);
+  border-color: color-mix(in srgb, var(--done) 35%, transparent);
+  background: color-mix(in srgb, var(--done) 8%, transparent);
+}
+
+.pj-notice.t-warn {
+  color: var(--ink2);
+  border-color: var(--line2);
+  background: var(--surf2);
+}
+
+.pj-notice.t-fail {
+  color: var(--fail);
+  border-color: color-mix(in srgb, var(--fail) 35%, transparent);
+  background: color-mix(in srgb, var(--fail) 8%, transparent);
+}
+
+/* ── job groups ────────────────────────────────────────────────────────────── */
+
+/*
+ * A project can hold several jobs, and its agents used to render as one flat grid —
+ * two lanes reading `analyst` with nothing to say which job either belonged to. Each
+ * job is now its own section with a header, and a finished one collapses.
+ */
+.pj-group {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--bg) 30%, transparent);
+}
+
+.pj-group + .pj-group,
+.pj-group + .fl-add {
+  margin-top: 13px;
+}
+
+/* The job the facts column is describing. A left edge, not a glow: this is "you are
+   looking at this one", not "something needs you". */
+.pj-group.is-sel {
+  border-color: var(--line2);
+  box-shadow: inset 2px 0 0 var(--live);
+}
+
+.pj-grouphead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pj-grouptoggle {
+  font: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--ink);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+
+.pj-group-prompt {
+  font-size: var(--fs-base);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pj-grouptoggle:hover .pj-group-prompt {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pj-group-meta {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  white-space: nowrap;
+  flex: none;
+}
+
+.pj-group-ask {
+  font-size: var(--fs-sm);
+  color: var(--ink2);
+  white-space: nowrap;
+}
+
+.pj-group-none {
+  font-size: var(--fs-md);
+  color: var(--ink3);
+}
+
+/* ── lanes ─────────────────────────────────────────────────────────────────── */
+
+.pj-lanes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 13px;
+}
+
+.pj-lane {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surf);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.pj-lane:hover {
+  border-color: var(--line2);
+}
+
+.pj-lane:focus-visible {
+  outline: 1px solid var(--line2);
+  outline-offset: 1px;
+}
+
+/* This agent is waiting on a human. */
+.pj-lane.is-need {
+  border-color: color-mix(in srgb, var(--need) 45%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--need) 12%, transparent),
+    0 8px 30px -12px color-mix(in srgb, var(--need) 35%, transparent);
+}
+
+/*
+ * Working or finished, the lane gets the same 3px left edge as the Fleet
+ * card's stripe (Amendment 93) — an inset shadow, so the rounded corners
+ * above still clip it and nothing shifts the lane's own 1px border.
+ */
+.pj-lane.s-live {
+  box-shadow: inset 3px 0 0 var(--live);
+}
+
+.pj-lane.s-done {
+  box-shadow: inset 3px 0 0 var(--done);
+}
+
+/*
+ * The orchestrator of an orchestrated stack (Amendment 128): a heavier top edge in neutral ink,
+ * which the status edges (a left edge, in --live or --done) and the amber of a lane that needs
+ * you do not use.
+ */
+.pj-lane.is-orch {
+  border-top: 3px solid var(--ink2);
+}
+
+.pj-lanehead {
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, var(--surf2), var(--surf));
+  flex: none;
+}
+
+.pj-lane-nm {
+  font-family: var(--disp);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.pj-lane-mdl {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--ink3);
+  margin-left: auto;
+}
+
+.pj-tail {
+  padding: 9px 12px;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  line-height: 1.62;
+  flex: 1;
+  color: var(--ink3);
+  background: var(--well);
+  min-height: 96px;
+}
+
+.pj-tail > div {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pj-tail .is-tool {
+  color: var(--live);
+}
+
+.pj-tail .is-ok {
+  color: var(--done);
+}
+
+.pj-tail .is-bad {
+  color: var(--fail);
+}
+
+/* The line it is on right now, with a cursor. */
+.pj-tail .is-cur {
+  color: var(--ink);
+}
+
+.pj-tail .is-cur::after {
+  content: "▊";
+  color: var(--live);
+  animation: conductor-blink 1.05s steps(2) infinite;
+  margin-left: 2px;
+}
+
+.pj-tail-wait {
+  color: var(--ink2);
+}
+
+.pj-tail-wait .is-ok {
+  color: var(--done);
+}
+
+.pj-tail-auto {
+  margin-top: 8px;
+  color: var(--queue);
+}
+
+.pj-tail-need > div:first-child {
+  color: var(--need);
+  white-space: normal;
+}
+
+.pj-tail-need b {
+  color: var(--need);
+  font-weight: 500;
+}
+
+.pj-tail-need .pj-tail-auto {
+  color: var(--ink3);
+}
+
+.pj-lanefoot {
+  padding: 7px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  flex: none;
+}
+
+.pj-meter {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line);
+  flex: 1;
+  overflow: hidden;
+  min-width: 34px;
+}
+
+.pj-meter i {
+  display: block;
+  height: 100%;
+  background: var(--done);
+  transition: width 0.4s;
+}
+
+/*
+ * Green, yellow from 75%, red from 95%: the status bar's daily meter's (Amendment 125).
+ * Over its budget it reads red and says so; the agent is only warned about, not stopped.
+ */
+.pj-meter[data-tone='warn'] i {
+  background: var(--need);
+}
+
+.pj-meter[data-tone='over'] i {
+  background: var(--fail);
+}
+
+.pj-budget[data-tone='warn'] {
+  color: var(--need);
+}
+
+.pj-budget[data-tone='over'] {
+  color: var(--fail);
+}
+
+.pj-meter-none {
+  flex: 1;
+  min-width: 34px;
+  opacity: 0.6;
+}
+
+/* ── dock ──────────────────────────────────────────────────────────────────── */
+
+.pj-dock {
+  /* The Splitter beside it draws the edge, and sets the height inline (Amendment 34);
+     this is only what it has before that. */
+  background: var(--bg2);
+  height: 236px;
+  display: flex;
+  flex-direction: column;
+  flex: none;
+}
+
+.pj-docktabs {
+  height: 33px;
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--line);
+}
+
+.pj-docktabs button {
+  font: inherit;
+  font-size: var(--fs-md);
+  background: none;
+  border: 0;
+  border-right: 1px solid var(--line);
+  color: var(--ink3);
+  padding: 0 13px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  transition: 0.14s;
+}
+
+.pj-docktabs button:hover {
+  color: var(--ink2);
+  background: var(--surf);
+}
+
+.pj-docktabs button.is-on {
+  color: var(--ink);
+  background: var(--surf);
+  box-shadow: inset 0 -2px 0 var(--live);
+}
+
+.pj-docktabs-r {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+}
+
+.pj-dock-hint {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}
+
+.pj-dockbody {
+  flex: 1;
+  overflow-y: auto;
+  padding: 13px 17px;
+}
+
+.pj-dock-note {
+  color: var(--ink3);
+  font-size: var(--fs-base);
+  max-width: 560px;
+  line-height: 1.6;
+}
+
+.pj-dock-note b {
+  color: var(--ink2);
+  font-weight: 500;
+}
+
+/* ── diff pane ─────────────────────────────────────────────────────────────── */
+
+.pj-difflist {
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  color: var(--ink2);
+}
+
+.pj-difflist-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 8px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink3);
+}
+
+.pj-difflist-h .fl-btn {
+  margin-left: auto;
+}
+
+.pj-diffrow {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2.5px 0;
+}
+
+.pj-diffrow-p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pj-diffrow-new {
+  font-family: var(--disp);
+  font-size: var(--fs-2xs);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--done);
+  flex: none;
+}
+
+.pj-diffrow-n {
+  margin-left: auto;
+  flex: none;
+}
+
+/*
+ * The removal banner. Full width above the grid rather than in the card, because
+ * the card it would belong to is gone by the time there is anything to say.
+ */
+.fl-banner {
+  margin-bottom: 11px;
+}
+
+/* ── add a project (Amendment 45) ──────────────────────────────────────────── */
+
+.fl-newproj {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 620px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  background: var(--surf);
+}
+
+.fl-np-addrow {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.fl-np-addrow input {
+  flex: 1;
+  min-width: 0;
+}
+
+.fl-np-judge {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}
+
+/* A helper's lane, under the orchestrator that started it (Amendment 51). */
+.pj-helper {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line2);
+  min-width: 0;
+}
+
+.pj-helper-of {
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  color: var(--ink3);
+}
+
+/* A card you can drag into your order (Amendment 54). */
+.fl-cardslot {
+  display: flex;
+  min-width: 0;
+}
+
+.fl-cardslot > * {
+  flex: 1;
+  min-width: 0;
+}
+
+.fl-cardslot.is-dragging {
+  opacity: 0.45;
+}
+
+/* ── notes on a project (Amendment 55) ─────────────────────────────────────── */
+
+/* The newest note: where you left off, two lines at most. */
+.fl-note-latest {
+  margin: 6px 0 0;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  color: var(--ink2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.fl-note-mark {
+  color: var(--ink3);
+  margin-right: 5px;
+}
+
+.fl-note-age {
+  color: var(--ink3);
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+}
+
+.fl-note-count {
+  font-family: var(--mono);
+}
+
+.fl-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  cursor: default;
+}
+
+.fl-note-input {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+  font-size: var(--fs-sm);
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--well);
+  color: var(--ink);
+}
+
+.fl-note-input:focus {
+  outline: none;
+  border-color: var(--live);
+}
+
+.fl-note-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.fl-note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg2);
+}
+
+.fl-note-text {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fl-note-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  color: var(--ink3);
+}
+
+.fl-note-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+/* Copy a note (Amendment 83). On the card it sits beside the note, in the age's grey. */
+.fl-note-latest-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.fl-note-latest-row .fl-note-latest {
+  flex: 1;
+  min-width: 0;
+}
+
+.fl-note-copy.is-compact {
+  margin-top: 6px;
+  padding: 0 6px;
+  font-size: var(--fs-2xs);
+  color: var(--ink3);
+  white-space: nowrap;
+}
+
+.fl-note-copy.is-failed {
+  color: var(--fail);
+}
+
+/* Notes in a side column: no divider of their own, the section has one. */
+.pj-notes .fl-notes,
+.ag-isec .fl-notes {
+  margin-top: 4px;
+  padding-top: 0;
+  border-top: none;
+}
+
+/* The Sort by menu (Amendment 57). */
+.fl-sortby {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ── due notes (Amendment 63): amber today, red late, grey done ────────────── */
+
+.fl-note-latest.is-today,
+.fl-note.is-today {
+  border-left: 3px solid var(--need);
+}
+
+.fl-note-latest.is-late,
+.fl-note.is-late {
+  border-left: 3px solid var(--fail);
+}
+
+.fl-note-latest.is-today,
+.fl-note-latest.is-late {
+  padding-left: 7px;
+}
+
+.fl-note-latest.is-today .fl-note-age {
+  color: var(--need);
+}
+
+.fl-note-latest.is-late .fl-note-age {
+  color: var(--fail);
+}
+
+.fl-note-count.is-today {
+  color: var(--need);
+}
+
+.fl-note-count.is-late {
+  color: var(--fail);
+}
+
+.fl-note-due.is-today {
+  color: var(--need);
+  font-weight: 600;
+}
+
+.fl-note-due.is-late {
+  color: var(--fail);
+  font-weight: 600;
+}
+
+.fl-note.is-done .fl-note-text {
+  color: var(--ink3);
+  text-decoration: line-through;
+}
+
+.fl-note-line {
+  display: flex;
+  gap: 7px;
+  align-items: flex-start;
+}
+
+.fl-note-line > input {
+  margin-top: 3px;
+  accent-color: var(--done);
+}
+
+.fl-due-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.fl-due-pick input[type='date'] {
+  font: inherit;
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  padding: 2px 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--well);
+  color: var(--ink2);
+  color-scheme: dark light;
+}
+
+.fl-note-addrow {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+/* The agent a note was typed beside (Amendment 214): a quiet link in the meta line, its role. */
+.fl-note-agent {
+  font: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--ink2);
+  text-decoration: underline;
+  text-decoration-color: var(--line2);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.fl-note-agent:hover {
+  color: var(--ink);
+}
+
+.fl-note-agent.is-removed {
+  color: var(--ink3);
+  text-decoration: none;
+  cursor: default;
+}
+
+/* ── + agent: one more agent in a job (Amendment 89) ─────────────────────── */
+
+.pj-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.pj-add-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.pj-add-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pj-add-budget {
+  width: 7em;
+}
+
+.pj-add-model {
+  min-width: 16em;
+}
+
+.pj-add-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pj-add-note {
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}
+
+/* ── Repeating (Amendment 211): a project's jobs that repeat ───────────────── */
+
+.pj-rep {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.pj-rep:last-child {
+  border-bottom: none;
+}
+
+.pj-rep.is-paused .pj-rep-name,
+.pj-rep.is-paused .pj-rep-rule {
+  color: var(--ink3);
+}
+
+.pj-rep-name {
+  font-size: var(--fs-base);
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pj-rep-rule,
+.pj-rep-last {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink2);
+}
+
+.pj-rep-last.is-skip {
+  color: var(--need);
+}
+
+.pj-rep-last.is-fail {
+  color: var(--fail);
+}
+
+.pj-rep-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--live);
+  font: inherit;
+  cursor: pointer;
+}
+
+.pj-rep-link:hover {
+  text-decoration: underline;
+}
+
+.pj-rep-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.pj-rep-why {
+  font-size: var(--fs-sm);
+  color: var(--need);
+}
+
+.pj-rep-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+/* Amendment 216: what it repeats, the edit's fields, and ⟳ repeat…'s form on a job. */
+.pj-rep-kind {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink2);
+}
+
+.pj-rep-input,
+.pj-rep-body {
+  font: inherit;
+  font-size: var(--fs-sm);
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--well);
+  color: var(--ink);
+}
+
+.pj-rep-input {
+  min-width: 16em;
+}
+
+.pj-rep-body {
+  width: 100%;
+  resize: vertical;
+}
+
+.pj-rep-input:focus,
+.pj-rep-body:focus {
+  outline: none;
+  border-color: var(--live);
+}
+
+.pj-rep-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  margin: 4px 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg2);
+  cursor: default;
+}
+
+.pj-rep-how {
+  font-size: var(--fs-sm);
+  color: var(--ink2);
+}
+
+/* A job a schedule started, by its name: "⟳ from Nightly tests". */
+.fl-from {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  white-space: nowrap;
+}
+
+/* ── the Project screen's All projects (Amendment 242) ───────────────────────── */
+
+/* On: plainly so, as Actions' and Needs you's switches are (Amendment 240). */
+.pj-allswitch.is-on {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--proj-sky) 22%, transparent);
+  border-color: var(--proj-sky);
+  font-weight: 600;
+}
+
+/* Each project, under its name and colour bar, then its jobs' lanes. */
+.pj-allproj {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 22px;
+}
+
+.pj-allhead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: inherit;
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  text-align: left;
+  color: var(--ink);
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  box-shadow: inset 4px 0 0 var(--proj, var(--line2));
+  padding: 4px 8px 6px 14px;
+  cursor: pointer;
+}
+
+.pj-allhead:hover b {
+  text-decoration: underline;
+}
+
+.pj-allnone {
+  margin: 0;
+  padding-left: 14px;
+  color: var(--ink3);
+}

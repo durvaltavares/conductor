@@ -1,0 +1,1169 @@
+/**
+ * Shell chrome.  TRACK B.
+ *
+ * Every colour here resolves to a token from @conductor/shared/tokens.css.
+ * Where the mockup used a literal (a gradient stop, a wash over a surface) it is
+ * reproduced with color-mix() against the token it was derived from, so there is
+ * exactly one place a colour can be changed and nothing to re-hunt later.
+ *
+ * --need appears in precisely three places in this file: the baton (the
+ * wordmark's own mark, as in W0's fallback shell), the attention rail, and the
+ * project navigator's counts of what waits on you (Amendment 66; the `s-need`
+ * project pip it replaces went in Amendment 43). The rail and the counts mean "a
+ * human is required". Do not add a fourth — in particular the active nav tab and
+ * the navigator's selected row are deliberately NOT amber, they would be lit on
+ * every screen and would say nothing.
+ */
+
+.sh-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  position: relative;
+  z-index: 1;
+}
+
+/* ── top bar ───────────────────────────────────────────────────────────────── */
+
+.sh-top {
+  position: relative;
+  z-index: 10;
+  height: var(--topbar);
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--surf) 80%, var(--bg2)),
+    color-mix(in srgb, var(--bg2) 55%, var(--bg))
+  );
+}
+
+.sh-mark {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 16px;
+  border-right: 1px solid var(--line);
+  flex: none;
+}
+
+.sh-mark b {
+  font-family: var(--disp);
+  font-size: var(--fs-md);
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  white-space: nowrap;
+}
+
+/* The baton keeps time. The only ornamental motion in the app. */
+.sh-baton {
+  width: 3px;
+  height: 17px;
+  border-radius: 2px;
+  flex: none;
+  background: linear-gradient(180deg, var(--need), color-mix(in srgb, var(--need) 52%, var(--bg)));
+  transform-origin: bottom center;
+  animation: sh-tick 1.9s ease-in-out infinite;
+}
+
+@keyframes sh-tick {
+  0%,
+  100% {
+    transform: rotate(-19deg);
+  }
+  50% {
+    transform: rotate(19deg);
+  }
+}
+
+/* ── the attention rail ────────────────────────────────────────────────────── */
+
+.sh-alert {
+  flex: 1;
+  min-width: 0;
+  /* F19: it shrinks with the window, so what's inside has to be cut, not painted
+   * over the screen tabs. A container so the note can go by the room it actually
+   * has, which depends on how much is showing, not on the window. */
+  overflow: hidden;
+  container: sh-alert / inline-size;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0 16px;
+  border-right: 1px solid var(--line);
+  font: inherit;
+  text-align: left;
+  border-top: 0;
+  border-left: 0;
+  border-bottom: 0;
+  background: none;
+}
+
+/* The label is cut last: the note beside it gives way a hundred times faster. */
+.sh-alert > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sh-alert > em {
+  flex: 0 100 auto;
+  min-width: 0;
+}
+
+/* The note only says what the dot or the count already says. */
+@container sh-alert (max-width: 540px) {
+  .sh-alert > em {
+    display: none;
+  }
+}
+
+/* Dark. Nothing needs you. */
+.sh-alert.is-clear {
+  color: var(--ink3);
+  font-size: var(--fs-base);
+}
+
+/* Status alerts, when nothing needs you (Amendment 234): a count, quiet, that opens Needs you. */
+.sh-alert-updates {
+  font: inherit;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  margin-left: auto;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--ink3);
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+
+.sh-alert-updates:hover {
+  color: var(--ink2);
+}
+
+.sh-alert.is-clear em {
+  color: var(--ink3);
+  opacity: 0.62;
+  font-style: normal;
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sh-alert-off {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--idle);
+  opacity: 0.55;
+}
+
+/* Lit. Someone is blocked on you. The --need-wash backdrop and an amber bar at the left,
+   in both themes: in light the --need mix alone was too faint to see (14 Oct). */
+.sh-alert.is-live {
+  cursor: pointer;
+  background: linear-gradient(
+    90deg,
+    var(--need-wash),
+    var(--need-wash) 55%,
+    color-mix(in srgb, var(--need-wash) 35%, transparent)
+  );
+  box-shadow: inset 4px 0 0 var(--need);
+  transition: filter 0.15s;
+}
+
+.sh-alert.is-live:hover {
+  filter: saturate(1.25) brightness(1.03);
+}
+
+.sh-alert.is-live:focus-visible {
+  outline: 1px solid var(--need);
+  outline-offset: -2px;
+}
+
+.sh-alert.is-live > span {
+  font-size: var(--fs-base);
+  color: var(--need);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sh-alert-n {
+  font-family: var(--disp);
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--bg);
+  background: var(--need);
+  padding: 2px 7px;
+  border-radius: 3px;
+  flex: none;
+  font-style: normal;
+  animation: conductor-breathe 1.5s ease-in-out infinite;
+}
+
+.sh-alert.is-live em {
+  color: var(--ink2);
+  font-style: normal;
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sh-alert.is-live em b {
+  color: var(--need);
+  font-weight: 400;
+  margin-left: 10px;
+}
+
+/* ── screen nav (buttons are rendered by main.tsx) ─────────────────────────── */
+
+.sh-screens {
+  display: flex;
+  flex: none;
+}
+
+.sh-screens button {
+  font: inherit;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: none;
+  border: 0;
+  border-right: 1px solid var(--line);
+  color: var(--ink2);
+  padding: 0 13px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  transition: 0.15s;
+}
+
+.sh-screens button b {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  border: 1px solid var(--line2);
+  border-radius: 3px;
+  padding: 1px 4px;
+  color: var(--ink3);
+}
+
+.sh-screens button:hover {
+  color: var(--ink2);
+  background: var(--surf);
+}
+
+/*
+ * The open tab (Amendment 95): `--ink`, a tint of it over the bar rather than a flat
+ * surface — the same low-percentage `color-mix` pattern used elsewhere for a subtle
+ * ink wash (`agent/agent.css`'s `color-mix(in srgb, var(--ink) 7%, transparent)`),
+ * mixed against `--bg2` rather than `transparent` so the exact colour is one
+ * `lib/verify.ts` can check, not whatever happens to render underneath the
+ * gradient. The underline goes from 2px to 3px so the open tab doesn't rely on
+ * colour alone.
+ */
+.sh-screens button.on {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 7%, var(--bg2));
+  box-shadow: inset 0 -3px 0 var(--ink);
+}
+
+.sh-screens button.on b {
+  border-color: var(--ink2);
+  color: var(--ink);
+}
+
+/* ── panel icons (Amendment 66) ────────────────────────────────────────────── */
+
+/* A window with one side filled: the panel that side is. Filled while it's up. */
+.sh-pane {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  font: inherit;
+  background: none;
+  border: 0;
+  color: var(--ink3);
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.sh-pane.is-left {
+  border-right: 1px solid var(--line);
+}
+
+.sh-pane.is-right {
+  border-left: 1px solid var(--line);
+}
+
+.sh-pane:hover {
+  color: var(--ink);
+  background: var(--surf);
+}
+
+.sh-pane:focus-visible {
+  outline: 1px solid var(--ink2);
+  outline-offset: -2px;
+}
+
+.sh-pane-ico {
+  position: relative;
+  width: 16px;
+  height: 12px;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+}
+
+.sh-pane-ico::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  border-color: currentColor;
+  border-style: solid;
+  border-width: 0;
+}
+
+.sh-pane.is-left .sh-pane-ico::before {
+  left: 0;
+  border-right-width: 1.5px;
+}
+
+.sh-pane.is-right .sh-pane-ico::before {
+  right: 0;
+  border-left-width: 1.5px;
+}
+
+.sh-pane-ico.is-on::before {
+  background: currentColor;
+}
+
+/* ── body ──────────────────────────────────────────────────────────────────── */
+
+.sh-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.sh-screen {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+
+/* ── the project navigator (Amendment 66) ──────────────────────────────────── */
+
+.sh-nav {
+  /* The Splitter beside it draws the edge, and sets the width inline; this is only what
+     it has before that. */
+  width: 236px;
+  flex: none;
+  background: var(--bg2);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sh-nav-top {
+  padding: 12px 10px 9px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+.sh-nav-add {
+  font: inherit;
+  font-size: var(--fs-md);
+  line-height: 1;
+  color: var(--ink3);
+  background: none;
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  padding: 2px 7px;
+  cursor: pointer;
+}
+
+.sh-nav-add:hover {
+  color: var(--ink);
+  background: var(--surf);
+}
+
+.sh-nav-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sh-nav-none {
+  display: block;
+  padding: 4px 8px;
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}
+
+/* Every row is a button: the same box, so the levels line up and differ only by indent. */
+.sh-nav-tog,
+.sh-nav-pname,
+.sh-nav-head,
+.sh-nav-row {
+  font: inherit;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--ink2);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  transition: 0.13s;
+}
+
+.sh-nav-tog:hover,
+.sh-nav-pname:hover,
+.sh-nav-head:hover,
+.sh-nav-row:hover {
+  background: var(--surf);
+  border-color: var(--line2);
+}
+
+.sh-nav-tog:focus-visible,
+.sh-nav-pname:focus-visible,
+.sh-nav-head:focus-visible,
+.sh-nav-row:focus-visible {
+  outline: 1px solid var(--ink2);
+  outline-offset: -1px;
+}
+
+.sh-nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A project: the chevron opens it, the name goes to it. */
+.sh-nav-prow {
+  display: flex;
+  align-items: stretch;
+  border-radius: 5px;
+}
+
+.sh-nav-prow.is-sel {
+  background: var(--surf3);
+}
+
+.sh-nav-prow.is-sel .sh-nav-pname {
+  color: var(--ink);
+}
+
+/* All projects (Amendment 236): the navigator's first row, which every screen then shows. A button, as a project's name is. */
+.sh-nav-all {
+  font: inherit;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  cursor: pointer;
+  margin-bottom: 4px;
+  color: var(--ink2);
+}
+
+.sh-nav-all:hover {
+  background: var(--surf);
+  border-color: var(--line2);
+}
+
+.sh-nav-all .sh-nav-pname {
+  padding-left: 26px;
+}
+
+/* Chosen (Amendment 240): as plainly as the screens' All projects switches. */
+.sh-nav-all.is-sel {
+  background: color-mix(in srgb, var(--proj-sky) 22%, transparent);
+  border-color: var(--proj-sky);
+}
+
+.sh-nav-all.is-sel .sh-nav-pname {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/*
+ * Dragging a project into your order (Amendment 69), as a Fleet card drags: the one
+ * moving dims, and a line marks where it lands — above the row it is dropped on, or
+ * under the last one for the end. Neutral line, never amber: a drop is not a need.
+ */
+.sh-nav-prow[draggable='true'] {
+  cursor: grab;
+}
+
+/*
+ * A project's colour bar (Amendment 210): 4px down the left of the whole group, its row and what
+ * is open under it, the same bar its Fleet card and its screens have. A border, not a shadow, so
+ * the drop cue's inset shadow is left to say where a drag lands. `--proj` is from `pc-<key>`.
+ */
+.sh-nav-proj {
+  border-left: 4px solid var(--proj, transparent);
+  border-radius: 2px;
+  padding-left: 2px;
+}
+
+.sh-nav-proj.is-dragging {
+  opacity: 0.45;
+}
+
+.sh-nav-proj.is-drop {
+  box-shadow: inset 0 2px 0 var(--ink3);
+}
+
+.sh-nav-proj.is-drop-after {
+  box-shadow: inset 0 -2px 0 var(--ink3);
+}
+
+.sh-nav-tog {
+  flex: none;
+  padding: 5px 5px;
+}
+
+.sh-nav-pname {
+  flex: 1;
+  padding: 5px 7px 5px 3px;
+  font-size: var(--fs-md);
+  font-weight: 500;
+}
+
+/*
+ * Every fold's chevron (Amendment 196): a 7px triangle in a fixed 16px box, so the row
+ * doesn't move as it turns, centred on its label's line, in --ink2 at full strength so it
+ * reads in both themes. `.sh-nav-chev-sp` is its room, empty, for a row with nothing to open.
+ */
+.sh-nav-chev,
+.sh-nav-chev-sp {
+  flex: none;
+  align-self: center;
+  vertical-align: middle;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.sh-nav-chev {
+  color: var(--ink2);
+  transition: transform 0.13s;
+}
+
+.sh-nav-chev::before {
+  content: "";
+  margin-left: 2px;
+  border-style: solid;
+  border-width: 5px 0 5px 7px;
+  border-color: transparent transparent transparent currentColor;
+}
+
+.sh-nav-chev.is-open,
+details[open] > summary > .sh-nav-chev {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sh-nav-chev {
+    transition: none;
+  }
+}
+
+/* A <details> whose summary carries the chevron draws no marker of its own. */
+summary:has(> .sh-nav-chev) {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  list-style: none;
+}
+
+summary:has(> .sh-nav-chev)::-webkit-details-marker {
+  display: none;
+}
+
+.sh-nav-subs {
+  padding: 1px 0 6px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sh-nav-head {
+  width: 100%;
+  padding: 3px 7px 3px 5px;
+  font-family: var(--disp);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink3);
+}
+
+.sh-nav-n {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  letter-spacing: 0;
+  color: var(--ink3);
+  flex: none;
+}
+
+/* An Action group's status (Amendment 224), coloured as an agent's of the same meaning is. */
+.sh-nav-act {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  flex: none;
+  color: var(--ink3);
+}
+
+.sh-nav-act.is-active {
+  color: var(--status-working);
+}
+
+.sh-nav-act.is-hold {
+  color: var(--status-paused);
+}
+
+.sh-nav-act.is-done,
+.sh-nav-act.is-closed {
+  color: var(--status-done);
+}
+
+.sh-nav-act.is-assigned {
+  color: var(--status-queued);
+}
+
+/* Blocked (Amendment 231): amber, as what needs you is. */
+.sh-nav-act.is-blocked {
+  color: var(--need);
+  font-weight: 600;
+}
+
+/* An Action item's #, before its name. */
+.sh-nav-num {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--ink3);
+  flex: none;
+}
+
+/* A job a schedule started (Amendment 211): the schedule's name is its title. */
+.sh-nav-from {
+  font-size: var(--fs-xs);
+  color: var(--ink3);
+  flex: none;
+}
+
+/* Something in this project waits on you: the heading says so, and how many, on the same
+   --need-wash backdrop as the rail, so it is seen in light as well as dark. */
+.sh-nav-head.is-need,
+.sh-nav-head.is-need .sh-nav-n,
+.sh-nav-need {
+  color: var(--need);
+}
+
+.sh-nav-head.is-need {
+  background: var(--need-wash);
+  box-shadow: inset 3px 0 0 var(--need);
+  border-radius: 3px;
+  font-weight: 600;
+}
+
+.sh-nav-need {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  flex: none;
+}
+
+.sh-nav-items {
+  padding: 1px 0 4px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sh-nav-row {
+  width: 100%;
+  padding: 3px 7px;
+  font-size: var(--fs-sm);
+}
+
+.sh-nav-row.is-sel {
+  background: var(--surf3);
+  border-color: var(--line2);
+  color: var(--ink);
+}
+
+/*
+ * A job's group under Agents (Amendment 86): a row like the agents under it, a little
+ * quieter, so the prompt reads as a heading and the agents as what's in it. Its count of
+ * what waits on you is the same amber .sh-nav-need an agent's row has, not a fourth use.
+ */
+.sh-nav-jhead {
+  color: var(--ink3);
+}
+
+.sh-nav-jhead:hover {
+  color: var(--ink2);
+}
+
+.sh-nav-job > .sh-nav-items {
+  padding: 1px 0 3px 12px;
+}
+
+/*
+ * An ended orchestrator's helpers, folded into one row (Amendment 169): quiet as a job's
+ * heading, since it is a summary of rows, not an agent. Never amber: a helper that waits
+ * on you is never in it.
+ */
+.sh-nav-fhead {
+  color: var(--ink3);
+}
+
+.sh-nav-fhead:hover {
+  color: var(--ink2);
+}
+
+.sh-nav-fold > .sh-nav-items {
+  padding: 1px 0 2px 12px;
+}
+
+.sh-nav-tag {
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  color: var(--ink3);
+  border: 1px solid var(--line2);
+  border-radius: 3px;
+  padding: 0 4px;
+  flex: none;
+}
+
+/*
+ * Filled, not tinted (Amendment 94) — the same look `.ui-tag.t-live`/`.t-done` carry
+ * (shell/ui.css, Amendment 93): working and finished are what a glance down a
+ * project's Agents is for, so a job's or an agent's row carries the full status
+ * colour as a solid fill, `--bg` as the ink, in the same tokens — nothing invented.
+ */
+.sh-nav-tag.is-live {
+  color: var(--bg);
+  border-color: var(--live);
+  background: var(--live);
+  font-weight: 700;
+}
+
+/* A job or agent that finished (Amendment 87; filled since Amendment 94): green. */
+.sh-nav-tag.is-done {
+  color: var(--bg);
+  border-color: var(--done);
+  background: var(--done);
+  font-weight: 700;
+}
+
+/*
+ * An agent you paused (Amendment 205), and a headline's "N paused": filled in `--idle`, as
+ * `.ui-tag.t-pause` is, so a sleeping agent can't be read for one that stopped.
+ */
+.sh-nav-tag.is-pause {
+  color: var(--bg);
+  border-color: var(--idle);
+  background: var(--idle);
+  font-weight: 700;
+}
+
+/* Failed stays tonal, as `.ui-tag.t-fail` does: red reads loud enough unfilled. */
+.sh-nav-tag.is-fail {
+  color: var(--fail);
+  border-color: color-mix(in srgb, var(--fail) 45%, transparent);
+}
+
+/*
+ * A project's or a stack's headline (Amendment 194) draws the Fleet card's tags, so it has the
+ * card's other two tones as well, tonal as `.ui-tag.t-need`/`.t-queue` are. Amber only for a
+ * blocked agent with no count beside it: where the row has its `.sh-nav-need`, the word is left
+ * out (navtags.tsx). `is-idle` (paused, stopped, done, no agents) is the plain tag above.
+ */
+.sh-nav-tag.is-need {
+  color: var(--need);
+  border-color: color-mix(in srgb, var(--need) 42%, transparent);
+}
+
+.sh-nav-tag.is-queue {
+  color: var(--queue);
+  border-color: color-mix(in srgb, var(--queue) 30%, transparent);
+}
+
+/* A nested repo's branch, beside its folder in the Files tree it opens (Amendment 94). */
+.sh-nav-repo {
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  color: var(--ink3);
+  flex: none;
+}
+
+/*
+ * A folder's row with its + (Amendment 138): the + is a sibling of the row's button, so
+ * the row keeps its width and the + takes a slot at its end, shown on hover and on focus
+ * as the Files tree's is (`.c5-add`, files.css), and always where there is no hover.
+ */
+.sh-nav-dirrow {
+  display: flex;
+  align-items: center;
+  border-radius: 5px;
+}
+
+.sh-nav-dirrow > .sh-nav-row {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+
+.sh-nav-add {
+  flex: none;
+  font: inherit;
+  font-size: var(--fs-sm);
+  width: 20px;
+  padding: 0;
+  line-height: 1.4;
+  text-align: center;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--ink3);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.sh-nav-dirrow:hover .sh-nav-add,
+.sh-nav-dirrow:focus-within .sh-nav-add,
+.sh-nav-prow:hover .sh-nav-add,
+.sh-nav-prow:focus-within .sh-nav-add,
+.sh-nav-add:focus-visible,
+.sh-nav-add[aria-pressed='true'] {
+  opacity: 1;
+}
+
+.sh-nav-add:hover,
+.sh-nav-add:focus-visible {
+  outline: none;
+  color: var(--ink);
+  border-color: var(--line2);
+}
+
+@media (hover: none) {
+  .sh-nav-add {
+    opacity: 1;
+  }
+}
+
+/*
+ * Rename (✎) and delete (⌫) beside a file or folder (Amendment 165): a file's row is a
+ * .sh-nav-dirrow too, so they show as the + does. Delete turns to --fail, as in Files.
+ */
+.sh-nav-del:hover,
+.sh-nav-del:focus-visible {
+  color: var(--fail);
+  border-color: var(--fail);
+}
+
+/* A project's ✎ (Amendment 184), at the end of its row as an agent's is. */
+.sh-nav-prow > .sh-nav-add {
+  align-self: center;
+}
+
+/* The Files tree's confirm (files.css .c5-delconfirm), under the row it is about. */
+.sh-nav-dir > .c5-delconfirm,
+.sh-nav-file > .c5-delconfirm {
+  margin: 2px 0 4px;
+}
+
+/* ── status bar ────────────────────────────────────────────────────────────── */
+
+.sh-statusbar {
+  position: relative;
+  z-index: 10;
+  height: var(--statusbar);
+  flex: none;
+  border-top: 1px solid var(--line);
+  background: var(--bg2);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 14px;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.sh-statusbar kbd {
+  border: 1px solid var(--line2);
+  border-radius: 3px;
+  padding: 0 4px;
+  color: var(--ink2);
+}
+
+.sh-statusbar .sh-right {
+  margin-left: auto;
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+
+.sh-build {
+  cursor: help;
+}
+
+.sh-build[data-behind="true"] {
+  color: var(--need);
+}
+
+/* A provider down (Amendment 192): its agents wait for it. A click opens Needs You. */
+.sh-down {
+  font: inherit;
+  color: var(--need);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 0 5px;
+  cursor: pointer;
+}
+
+.sh-down:hover {
+  border-color: var(--need);
+}
+
+.sh-theme {
+  font: inherit;
+  color: var(--ink3);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 0 5px;
+  cursor: pointer;
+}
+
+.sh-theme:hover {
+  color: var(--ink);
+  border-color: var(--line2);
+}
+
+.sh-feed[data-status="live"] {
+  color: var(--live);
+}
+
+.sh-feed[data-status="fixture"] {
+  color: var(--queue);
+}
+
+.sh-feed[data-status="connecting"],
+.sh-feed[data-status="reconnecting"] {
+  color: var(--ink2);
+}
+
+.sh-feed[data-status="error"] {
+  color: var(--fail);
+}
+
+/* Today's spend against the daily budget (Amendment 59): green, then yellow, then red. */
+.sh-spend {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: help;
+}
+
+.sh-spend-bar {
+  width: 72px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line2);
+  overflow: hidden;
+}
+
+.sh-spend-bar i {
+  display: block;
+  height: 100%;
+  background: var(--done);
+  transition: width 0.3s;
+}
+
+.sh-spend[data-tone='warn'] .sh-spend-bar i {
+  background: var(--need);
+}
+
+.sh-spend[data-tone='over'] .sh-spend-bar i {
+  background: var(--fail);
+}
+
+.sh-spend[data-tone='over'] {
+  color: var(--fail);
+}
+
+/* Today's spend, then the fleet's all-time total, quieter (Amendment 146). */
+.sh-spend-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sh-spend-total {
+  color: var(--ink3);
+  cursor: help;
+}
+
+/* This month's spend against the monthly budget (Amendment 182): the daily meter's colours, no bar. */
+.sh-spend-month {
+  color: var(--ink3);
+  cursor: help;
+}
+
+.sh-spend-month[data-tone='warn'] {
+  color: var(--need);
+}
+
+.sh-spend-month[data-tone='over'] {
+  color: var(--fail);
+}
+
+/* The month set to the AI gateway's (Amendment 206): a mark after it; its hover says by how much. */
+.sh-spend-mark {
+  margin-left: 1px;
+  color: var(--live);
+}
+
+/* Pause everything until a time (Amendment 111): the bar's control, its panel, and the on state. */
+.sh-pause-btn {
+  font: inherit;
+  color: var(--ink2);
+  background: none;
+  border: 1px solid var(--line2);
+  border-radius: 3px;
+  padding: 0 6px;
+  cursor: pointer;
+}
+
+.sh-pause-btn:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--ink3);
+}
+
+.sh-pause-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.sh-pause-btn.is-go {
+  color: var(--ink);
+  border-color: var(--ink2);
+}
+
+.sh-pause {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sh-pause.is-on {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.sh-pause.is-on .sh-pause-btn {
+  font-weight: 400;
+}
+
+/* Fixed, not absolute: the status bar clips what overflows it. */
+.sh-pause-pop {
+  position: fixed;
+  right: 14px;
+  bottom: calc(var(--statusbar) + 6px);
+  z-index: 50;
+  width: 330px;
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  background: var(--surf);
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  box-shadow: 0 6px 24px var(--shadow);
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink2);
+  white-space: normal;
+}
+
+.sh-pause-head {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.sh-pause-at {
+  font: inherit;
+  font-size: var(--fs-md);
+  color: var(--ink);
+  background: var(--bg2);
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+
+.sh-pause-quick,
+.sh-pause-acts {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sh-pause-note {
+  margin: 0;
+  color: var(--ink3);
+  line-height: 1.5;
+}
+
+/*
+ * A row's budget meter (Amendment 140): the Fleet lane's `.pj-meter` (fleet/fleet.css:1035),
+ * its tones and colours unchanged, held to a short fixed width so the label keeps the room.
+ */
+.pj-meter.sh-nav-meter {
+  flex: none;
+  width: 28px;
+  min-width: 28px;
+}
+
+.sh-slot-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

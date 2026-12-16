@@ -1,0 +1,434 @@
+/* ── the storage question (Amendment 46) ──────────────────────────────────── */
+
+.st-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  backdrop-filter: blur(3px);
+}
+
+.st-ask {
+  width: min(560px, calc(100vw - 32px));
+  padding: 22px 24px;
+  border: 1px solid var(--line2);
+  border-radius: 10px;
+  background: var(--surf2);
+  box-shadow: 0 12px 40px var(--shadow);
+  color: var(--ink);
+  font-size: var(--fs-base);
+  line-height: 1.5;
+}
+
+.st-ask h2 {
+  margin: 0 0 10px;
+  font-family: var(--disp);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+
+.st-ask p {
+  margin: 0 0 9px;
+  color: var(--ink2);
+}
+
+.st-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 8px;
+}
+
+.st-yes,
+.st-no,
+.st-banner button {
+  font: inherit;
+  font-size: var(--fs-md);
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line2);
+  background: var(--surf);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.st-yes {
+  border-color: color-mix(in srgb, var(--live) 45%, transparent);
+  background: color-mix(in srgb, var(--live) 16%, transparent);
+}
+
+.st-yes:disabled,
+.st-no:disabled,
+.st-banner button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.st-ask .st-note,
+.st-ask .st-wait {
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}
+
+.st-err {
+  color: var(--fail);
+  font-size: var(--fs-sm);
+}
+
+/* Up on every screen while nothing is saved. Amber: it is something to deal with. */
+.st-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 38px;
+  transform: translateX(-50%);
+  z-index: 150;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 32px);
+  padding: 7px 12px;
+  border: 1px solid color-mix(in srgb, var(--need) 45%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--need) 14%, var(--surf2));
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  box-shadow: 0 6px 22px var(--shadow);
+}
+
+/* ── the Settings screen (Amendment 47) ───────────────────────────────────── */
+
+.st-screen {
+  height: 100%;
+  overflow-y: auto;
+  padding: 18px 22px 60px;
+}
+
+.st-col {
+  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.st-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surf);
+  font-size: var(--fs-base);
+  color: var(--ink2);
+}
+
+.st-sec h2 {
+  margin: 0;
+}
+
+.st-sec p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.st-sec code {
+  font-family: var(--mono);
+  color: var(--ink);
+}
+
+.st-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.st-field > span:first-child {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}
+
+.st-field input {
+  width: 9em;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--well);
+  color: var(--ink);
+}
+
+.st-field input:focus {
+  outline: none;
+  border-color: var(--live);
+}
+
+.st-pills,
+.st-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.st-pill,
+.st-btn {
+  font: inherit;
+  font-size: var(--fs-sm);
+  padding: 4px 10px;
+  border-radius: 5px;
+  border: 1px solid var(--line2);
+  background: none;
+  color: var(--ink2);
+  cursor: pointer;
+}
+
+.st-btn {
+  align-self: flex-start;
+}
+
+.st-pill[aria-pressed='true'] {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--live) 45%, transparent);
+  background: color-mix(in srgb, var(--live) 14%, transparent);
+}
+
+.st-pill:hover,
+.st-btn:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--line2);
+  background: var(--surf2);
+}
+
+.st-dim {
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}
+
+.st-warn {
+  color: var(--need);
+}
+
+/* The month set to the AI gateway's (Amendment 206): a line of words with links in it, and a small field. */
+.st-link {
+  background: none;
+  border: none;
+  color: var(--live);
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+}
+
+.st-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.st-link:disabled {
+  color: var(--ink3);
+  cursor: default;
+}
+
+/* Lit, not dim: it sat among the dim lines under the budgets and was hard to find (Amendment 245). */
+.st-monthfix {
+  margin: 8px 0 4px;
+  padding: 7px 12px;
+  border: 1px solid color-mix(in srgb, var(--live) 45%, transparent);
+  border-left-width: 3px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--live) 12%, var(--surf2));
+  color: var(--ink);
+  font-size: var(--fs-md);
+}
+
+.st-monthfix-input {
+  width: 8em;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--well);
+  color: var(--ink);
+}
+
+.st-monthfix-input:focus {
+  outline: none;
+  border-color: var(--live);
+}
+
+/* ── allowed always (Amendment 48) ────────────────────────────────────────── */
+
+.st-rules {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.st-rules li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg2);
+}
+
+.st-rule-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.st-rule-main code {
+  overflow-wrap: anywhere;
+}
+
+.st-danger {
+  color: var(--fail);
+  border-color: color-mix(in srgb, var(--fail) 40%, transparent);
+}
+
+.st-ok {
+  color: var(--done);
+  font-size: var(--fs-sm);
+}
+
+/* Bring the old history along (Amendment 53). */
+.st-bring {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 4px 0 2px;
+  color: var(--ink);
+}
+
+/* ── personas (Amendment 68) ──────────────────────────────────────────────── */
+
+.st-persona-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+/* A built-in you changed. Neutral on purpose: nothing here needs you. */
+.st-changed {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  padding: 0 6px;
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  color: var(--ink2);
+}
+
+.st-persona-acts {
+  flex-shrink: 0;
+}
+
+.st-rules li[aria-current='true'] {
+  border-color: var(--line2);
+  background: var(--surf2);
+}
+
+.st-persona-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  background: var(--bg2);
+}
+
+.st-persona-edit h3 {
+  margin: 0;
+}
+
+.st-field input.st-wide {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.st-text {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--well);
+  color: var(--ink);
+}
+
+.st-text:focus {
+  outline: none;
+  border-color: var(--live);
+}
+
+.st-rulegrid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.st-rulerow {
+  display: grid;
+  grid-template-columns: 13em 1fr;
+  align-items: center;
+  gap: 10px;
+}
+
+.st-rulerow > span:first-child {
+  color: var(--ink2);
+  font-size: var(--fs-sm);
+}
+
+/* The OpenRouter key field (Amendment 80): long enough for one, and never shown back. */
+.st-key {
+  width: 32ch;
+  max-width: 100%;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--well);
+  color: var(--ink);
+}
+
+.st-key:focus {
+  outline: none;
+  border-color: var(--live);
+}
+
+/* A monthly budget by provider (Amendment 188): a row per engine, Claude's routes under it. */
+.st-provider {
+  align-items: center;
+  margin: 2px 0;
+}
+
+.st-provider-name {
+  min-width: 9em;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink2);
+}
+
+.st-route .st-provider-name {
+  padding-left: 14px;
+}
+
+.st-provider .st-err,
+.st-provider .st-dim {
+  margin: 0;
+}

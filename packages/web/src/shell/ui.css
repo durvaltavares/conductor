@@ -1,0 +1,474 @@
+/**
+ * Shared primitives: status dots, tags, the activity histogram, diff numbers.
+ * TRACK B.
+ *
+ * Imported by shell/ui.tsx, so any screen that renders a primitive gets its
+ * styles. Status suffixes (`live` / `need` / `fail` / `done` / `queue` / `idle`)
+ * come from STATUS_KEY and map 1:1 onto the tokens — a dot cannot be a colour
+ * that its status does not mean.
+ */
+
+/* ── small caps label ──────────────────────────────────────────────────────── */
+
+.ui-lab {
+  font-family: var(--disp);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--ink3);
+}
+
+/* ── crumb ─────────────────────────────────────────────────────────────────── */
+
+/* Where you are (Amendment 97), the same on every screen (Amendment 107). `--crumb` is its
+   backdrop, and the border is mixed from it: `--here` unless the screen has its own. */
+.ui-crumb {
+  --crumb: var(--here);
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  color: var(--ink2);
+  white-space: nowrap;
+  background: var(--crumb);
+  border: 1px solid color-mix(in srgb, var(--crumb) 60%, var(--ink3));
+  border-radius: 5px;
+  padding: 3px 10px;
+}
+
+/* The Project and Agent screens each have their own backdrop (Amendment 127), so the label
+   reads differently on each at a glance. Needs You's `project / role` label uses the Agent
+   screen's (Amendment 135). Fleet and every other screen stay on `--here`. */
+.ui-crumb.is-project {
+  --crumb: var(--here-project);
+}
+
+.ui-crumb.is-agent {
+  --crumb: var(--here-agent);
+}
+
+.ui-crumb b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.ui-crumb i {
+  color: var(--ink3);
+  font-style: normal;
+  margin: 0 6px;
+}
+
+/* ── status dot ────────────────────────────────────────────────────────────── */
+
+.ui-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  display: inline-block;
+}
+
+/*
+ * `--pulse-slow` (1.7s) reads as "about every 2 seconds" (Amendment 93) — gentler
+ * and slower than `.d-need`'s urgent pulse below, since working isn't a problem.
+ * `conductor-pulse` and the `prefers-reduced-motion: reduce` override that turns
+ * every animation here off live in tokens.css, so this dot already stops moving
+ * under it with no rule of its own.
+ */
+.ui-dot.d-live {
+  background: var(--live);
+  animation: conductor-pulse var(--pulse-slow) ease-in-out infinite;
+}
+
+.ui-dot.d-need {
+  background: var(--need);
+  animation: conductor-pulse var(--pulse-fast) ease-in-out infinite;
+  box-shadow: 0 0 9px color-mix(in srgb, var(--need) 80%, transparent);
+}
+
+.ui-dot.d-fail {
+  background: var(--fail);
+  animation: conductor-blink 0.7s steps(2) infinite;
+}
+
+.ui-dot.d-done {
+  background: var(--done);
+}
+
+.ui-dot.d-queue {
+  background: var(--queue);
+}
+
+.ui-dot.d-idle {
+  background: var(--idle);
+}
+
+/* ── tag ───────────────────────────────────────────────────────────────────── */
+
+.ui-tag {
+  font-family: var(--disp);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  padding: 2.5px 6px;
+  border-radius: 3px;
+  border: 1px solid;
+  white-space: nowrap;
+  flex: none;
+}
+
+/*
+ * Filled, not tinted (Amendment 93) — working and finished are the two states a
+ * glance over the grid is for, so they carry the full status colour as a solid
+ * fill. `--bg` is the ink: on `--live` and `--done` it clears 4.5:1 in both
+ * themes (`lib/verify.ts`, same pairing as `.sp-go` and `.sh-alert-n`). The
+ * heavier weight is what reads as "filled" at `--fs-2xs`, where a colour
+ * change alone is easy to miss.
+ */
+.ui-tag.t-live {
+  color: var(--bg);
+  border-color: var(--live);
+  background: var(--live);
+  font-weight: 700;
+}
+
+.ui-tag.t-need {
+  color: var(--need);
+  border-color: color-mix(in srgb, var(--need) 42%, transparent);
+  background: color-mix(in srgb, var(--need) 12%, transparent);
+}
+
+.ui-tag.t-fail {
+  color: var(--fail);
+  border-color: color-mix(in srgb, var(--fail) 35%, transparent);
+  background: color-mix(in srgb, var(--fail) 9%, transparent);
+}
+
+/* Filled the same way as `.ui-tag.t-live`, in `--done` (Amendment 93). */
+.ui-tag.t-done {
+  color: var(--bg);
+  border-color: var(--done);
+  background: var(--done);
+  font-weight: 700;
+}
+
+.ui-tag.t-queue {
+  color: var(--queue);
+  border-color: color-mix(in srgb, var(--queue) 30%, transparent);
+  background: color-mix(in srgb, var(--queue) 8%, transparent);
+}
+
+.ui-tag.t-idle {
+  color: var(--ink3);
+  border-color: var(--line2);
+}
+
+/*
+ * A paused agent, paused by you (Amendment 205): filled as `.t-live`/`.t-done` are, in
+ * `--idle`, so a sleeping agent stands out from one that ended. `--bg` on `--idle` clears
+ * 4.5:1 in both themes (lib/verify.ts). One paused waiting for the model keeps `t-idle`.
+ */
+.ui-tag.t-pause {
+  color: var(--bg);
+  border-color: var(--idle);
+  background: var(--idle);
+  font-weight: 700;
+}
+
+/* ── provider badge (Amendment 80) ──────────────────────────────────────────── */
+
+.ui-prov {
+  font-family: var(--disp);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid var(--line2);
+  color: var(--ink3);
+  white-space: nowrap;
+  flex: none;
+}
+
+/* ── who made an agent's model (Amendment 208) ─────────────────────────────── */
+
+/*
+ * A 14px rounded square, the maker's colour with `--bg` letters (4.5:1 or more, lib/verify.ts),
+ * so it reads on any row and in both themes. `flex: none` keeps it square in a tight row.
+ */
+.ui-src {
+  --src: var(--src-other);
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--src);
+  color: var(--bg);
+  font-family: var(--disp);
+  /* Two letters in 14px: the scale's smallest, less 3px, so it still follows a change to it. */
+  font-size: calc(var(--fs-2xs) - 3px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  vertical-align: middle;
+  user-select: none;
+}
+.ui-src.s-claude { --src: var(--src-claude); }
+.ui-src.s-openai { --src: var(--src-openai); }
+.ui-src.s-google { --src: var(--src-google); }
+.ui-src.s-meta { --src: var(--src-meta); }
+.ui-src.s-mistral { --src: var(--src-mistral); }
+.ui-src.s-xai { --src: var(--src-xai); }
+.ui-src.s-deepseek { --src: var(--src-deepseek); }
+.ui-src.s-qwen { --src: var(--src-qwen); }
+.ui-src.s-copilot { --src: var(--src-copilot); }
+.ui-src.s-openrouter { --src: var(--src-openrouter); }
+
+/* ── a project's colour bar (Amendment 210) ───────────────────────────────────── */
+
+/*
+ * `pc-<key>` (lib/projectColor.ts) sets `--proj` to its key's token, and each place draws its own
+ * 4px bar from it: the navigator's project, the Fleet card, and the crumbs here. Never a fill or a
+ * text colour, only a bar, so it can't be taken for a status.
+ */
+.pc-sky { --proj: var(--proj-sky); }
+.pc-mint { --proj: var(--proj-mint); }
+.pc-plum { --proj: var(--proj-plum); }
+.pc-yellow { --proj: var(--proj-yellow); }
+.pc-blue { --proj: var(--proj-blue); }
+.pc-pink { --proj: var(--proj-pink); }
+.pc-indigo { --proj: var(--proj-indigo); }
+.pc-magenta { --proj: var(--proj-magenta); }
+
+/* The crumb at the top of the Project and Agent screens: the bar inside its left edge, on the
+   screen's own backdrop, which stays (Amendment 127). The colour is on the head around it, so the
+   crumb's own class stays the one every screen shares (Amendment 107). */
+.fl-panehead.has-proj > .ui-crumb {
+  box-shadow: inset 4px 0 0 var(--proj);
+  padding-left: 14px;
+}
+
+/* ── the orchestrator of an orchestrated stack (Amendment 128) ───────────────── */
+
+/*
+ * Neutral ink on a raised surface, edged in --ink2: a mark no status colour is used for. The
+ * rows and lanes it sits on get `.is-orch`, and their own rule (a left or top edge in --ink2).
+ */
+.ui-orch {
+  font-family: var(--disp);
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--ink2);
+  background: var(--surf3);
+  color: var(--ink);
+  white-space: nowrap;
+  flex: none;
+}
+
+.ui-orch.is-short {
+  padding: 0 4px;
+}
+
+/* ── activity histogram ────────────────────────────────────────────────────── */
+
+.ui-spark {
+  display: flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 20px;
+  flex: none;
+}
+
+.ui-spark i {
+  width: 3px;
+  border-radius: 1px;
+  background: var(--live);
+  opacity: 0.55;
+  transform-origin: bottom;
+  animation: ui-jig 2.4s ease-in-out infinite;
+}
+
+.ui-spark i:last-child {
+  opacity: 1;
+  box-shadow: 0 0 6px var(--live);
+}
+
+@keyframes ui-jig {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scaleY(0.6);
+  }
+}
+
+.ui-spark.is-need i {
+  background: var(--need);
+}
+
+.ui-spark.is-need i:last-child {
+  box-shadow: 0 0 6px var(--need);
+}
+
+/*
+ * Flat and still. The agent is thinking or stuck, not working — so the bars stop
+ * moving and lose their colour entirely. This distinction is the whole reason
+ * the histogram is on the card.
+ */
+.ui-spark.is-flat i {
+  background: var(--idle);
+  animation: none;
+  opacity: 0.3;
+  box-shadow: none;
+}
+
+/* ── diff numbers ──────────────────────────────────────────────────────────── */
+
+.ui-pos {
+  color: var(--done);
+  font-weight: 500;
+}
+
+.ui-neg {
+  color: var(--fail);
+  font-weight: 500;
+}
+
+/* ── splitter ──────────────────────────────────────────────────────────────── */
+
+/*
+ * A 7px hit area around a 1px line, so it's easy to grab and looks like a border.
+ * The line turns --live on hover and focus. Takes its 7px in the layout. A screen that
+ * wants the line where a border used to be pulls it back with negative margins.
+ */
+.ui-split {
+  flex: none;
+  position: relative;
+  background: none;
+  border: none;
+}
+
+.ui-split.is-horizontal {
+  height: 7px;
+  cursor: ns-resize;
+}
+
+.ui-split.is-vertical {
+  width: 7px;
+  cursor: ew-resize;
+}
+
+.ui-split::after {
+  content: '';
+  position: absolute;
+  background: var(--line);
+}
+
+.ui-split.is-horizontal::after {
+  inset: 3px 0;
+}
+
+.ui-split.is-vertical::after {
+  inset: 0 3px;
+}
+
+.ui-split:hover::after,
+.ui-split:focus-visible::after {
+  background: var(--live);
+}
+
+.ui-split:focus-visible {
+  outline: none;
+}
+
+/* ── model picker (Amendment 40) ───────────────────────────────────────── */
+
+.ui-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ui-select {
+  font: inherit;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  min-width: 0;
+  max-width: 100%;
+  background: var(--surf);
+  color: var(--ink);
+  border: 1px solid var(--line2);
+  border-radius: 5px;
+  padding: 3px 6px;
+}
+
+.ui-select:focus-visible {
+  outline: none;
+  border-color: var(--live);
+}
+
+.ui-refresh {
+  font: inherit;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--ink3);
+  padding: 2px 5px;
+  cursor: pointer;
+}
+
+.ui-refresh:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--line2);
+}
+
+/* A rule for a job that repeats (Amendment 211): Spawn's repeat… form and the Project screen's edit time. */
+.ui-rule {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ui-rule-days {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.ui-rule-day {
+  font: inherit;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  background: var(--surf);
+  color: var(--ink3);
+  border: 1px solid var(--line2);
+  border-radius: 5px;
+  padding: 3px 6px;
+  cursor: pointer;
+}
+
+.ui-rule-day[aria-pressed='true'] {
+  color: var(--ink);
+  border-color: var(--ink3);
+  background: var(--surf3);
+}
+
+.ui-rule-n {
+  width: 5em;
+}
+
+.ui-rule-unit {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}

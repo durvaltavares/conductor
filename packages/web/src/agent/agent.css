@@ -1,0 +1,2730 @@
+/**
+ * Screen 3 — the transcript, composer and inspector.  TRACK B.
+ *
+ * The typographic job here is scanning, not reading: a user turn has to be
+ * findable in a 400-line transcript at a glance, and a tool call has to be
+ * skippable. Hence the pale left bar on your turns and the single-line tool
+ * headers.
+ *
+ * Every colour resolves to a token. --need appears only where a human is
+ * genuinely required: the blocked banner, a live ask, and the `held`/`parked`
+ * note. Not on the composer's pills, not on the send button, and not on your own
+ * turn's label — all three are lit while nothing is wrong. Your own turns have a
+ * colour of their own instead, --you, which is no status (Amendment 106).
+ */
+
+/* ── transcript ────────────────────────────────────────────────────────────── */
+
+/*
+ * No width cap on the transcript itself (F18): code blocks, diffs and tool detail are
+ * what want the room when the inspector is hidden. Prose is capped by the line instead —
+ * see the `80ch` rule under agent markdown.
+ */
+.ag-trans {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.ag-none {
+  color: var(--ink3);
+  font-size: var(--fs-base);
+}
+
+.ag-msg {
+  display: flex;
+  gap: 11px;
+}
+
+.ag-who {
+  font-family: var(--disp);
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  /* Wide enough for DEVELOPER and ORCHESTRATOR at this size and spacing, with the fold's
+     chevron before them (Amendment 196): at 52px the longer role labels ran off the left
+     edge and read "EVELOPER". */
+  width: 112px;
+  flex: none;
+  padding-top: 3px;
+  /* Left, so every turn's chevron stands at the same place down the transcript (Amendment 196). */
+  text-align: left;
+  color: var(--ink3);
+}
+
+.ag-msg.is-you .ag-who {
+  color: var(--ink);
+}
+
+/* What you typed reads in --you (Amendment 106): the label, the bar and the words.
+   A turn Conductor sent for you ("auto") keeps the plain look: you didn't type it. */
+.ag-msg.is-you:not(.is-auto) .ag-who {
+  color: var(--you);
+}
+
+.ag-body {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-base);
+  line-height: 1.62;
+  color: var(--ink2);
+}
+
+.ag-body > p + p,
+.ag-body > p + .ag-tool,
+.ag-body > .ag-tool + p {
+  margin-top: 8px;
+}
+
+/*
+ * Your turns. The pale bar is the whole point: it lets you scan a long
+ * transcript for what you actually said without reading the replies.
+ */
+.ag-msg.is-you .ag-body {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--ink3) 80%, var(--line));
+  padding: 7px 12px;
+  border-radius: 0 6px 6px 0;
+  color: var(--ink);
+  white-space: pre-wrap;
+  max-width: 80ch;
+}
+
+.ag-msg.is-you:not(.is-auto) .ag-body {
+  background: color-mix(in srgb, var(--you) 10%, transparent);
+  border-left-color: var(--you);
+  color: var(--you);
+}
+
+/*
+ * An Action taken up, closed or blocked (Amendment 235): a block of its own colour, as what you typed has
+ * --you, so what the agent is working on reads at a glance. Sky for taking one up (a hue no status has),
+ * --done for closing, --need for blocked.
+ */
+.ag-actstep {
+  --act: var(--proj-sky);
+  margin: 6px 0;
+  padding: 6px 12px;
+  max-width: 80ch;
+  border-left: 3px solid var(--act);
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--act) 13%, transparent);
+  color: var(--ink);
+}
+
+.ag-actstep.is-close {
+  --act: var(--done);
+}
+
+.ag-actstep.is-blocked,
+.ag-actstep.is-bad {
+  --act: var(--need);
+}
+
+/* Its head is a button: its chevron opens the whole Action (Action #9). */
+.ag-actstep-head {
+  font: inherit;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+}
+
+.ag-actstep-head:disabled {
+  cursor: default;
+}
+
+.ag-actstep-body {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--act) 35%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ag-actstep-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink2);
+}
+
+.ag-actstep-desc {
+  white-space: pre-wrap;
+  color: var(--ink);
+}
+
+.ag-actstep-lab {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--act);
+  margin-right: 8px;
+}
+
+.ag-actstep-text {
+  font-weight: 600;
+}
+
+.ag-actstep-said {
+  margin-top: 4px;
+  color: var(--ink2);
+  white-space: pre-wrap;
+}
+
+/* Inline code sits in a well rather than taking a colour of its own — there is
+ * no status being reported, so there is no status colour to borrow. */
+.ag-body code {
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  color: var(--ink);
+  background: var(--well);
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.ag-cursor::after {
+  content: "▊";
+  color: var(--live);
+  animation: conductor-blink 1.05s steps(2) infinite;
+  margin-left: 2px;
+}
+
+/*
+ * The armed terminate question, inline in the header rather than in a modal. On a narrow
+ * header it is the question that gives way, never its buttons: it ends in an ellipsis, its
+ * title has all of it, and what removing does is in the banner under the header (Amendment 89).
+ */
+.ag-confirm-q {
+  font-size: var(--fs-md);
+  color: var(--ink2);
+  margin-right: 2px;
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fl-panehead-r:has(> .ag-confirm-q) {
+  min-width: 0;
+}
+
+.fl-panehead-r:has(> .ag-confirm-q) > button {
+  flex: none;
+}
+
+.ag-confirm-q b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* The scoped exceptions beside a policy word — dimmer, because they qualify it. */
+.ag-policy-x {
+  font-style: normal;
+  color: var(--ink3);
+  font-size: var(--fs-sm);
+}
+
+/* ── agent markdown ────────────────────────────────────────────────────────── */
+
+/*
+ * Agents write markdown, and it used to render inside a bare <p> where CSS collapsed
+ * every newline — a report with headings and fenced code arrived as one paragraph. The
+ * renderer (markdown.tsx) now emits real elements; these are their styles.
+ *
+ * Restrained on purpose. This is a transcript, not a document viewer: headings step down
+ * in weight and spacing rather than size, so a report with eight `##` sections does not
+ * become eight billboards.
+ */
+.ag-md > * + * {
+  margin-top: 8px;
+}
+
+/*
+ * Prose reads best around 80 characters a line, however wide the pane is. Code blocks
+ * are not capped: they are the part a wide pane is for (F18).
+ */
+.ag-md p,
+.ag-md li,
+.ag-md blockquote,
+.ag-md h1,
+.ag-md h2,
+.ag-md h3,
+.ag-md h4,
+.ag-md h5,
+.ag-md h6 {
+  max-width: 80ch;
+}
+
+.ag-md h1,
+.ag-md h2,
+.ag-md h3,
+.ag-md h4,
+.ag-md h5,
+.ag-md h6 {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.ag-md h1,
+.ag-md h2 {
+  font-size: var(--fs-lg);
+}
+
+/* A heading that follows prose needs air above it more than below. */
+.ag-md * + h1,
+.ag-md * + h2,
+.ag-md * + h3 {
+  margin-top: 15px;
+}
+
+.ag-md ul,
+.ag-md ol {
+  padding-left: 20px;
+}
+
+.ag-md li {
+  margin: 2px 0;
+}
+
+.ag-md li > ul {
+  margin-top: 2px;
+}
+
+.ag-md blockquote {
+  border-left: 2px solid var(--line2);
+  padding: 2px 0 2px 11px;
+  color: var(--ink3);
+}
+
+/*
+ * A quote with its own ⧉ copy (Amendment 204), top right like a code block's, in the reply copy's
+ * chip so it is easy to see; the quote keeps clear of it.
+ */
+.ag-quote {
+  position: relative;
+}
+
+.ag-quote > blockquote {
+  padding-right: 96px;
+}
+
+/*
+ * A ```message block (Amendment 207): the message an agent drafted for you, drawn as it will read,
+ * in a framed box with the quote's ⧉ copy in its corner.
+ */
+.ag-message {
+  position: relative;
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  padding: 10px 104px 10px 14px;
+}
+
+.ag-message-body > * + * {
+  margin-top: 8px;
+}
+
+.ag-message > .ag-message-copy {
+  top: 8px;
+  right: 8px;
+}
+
+.ag-quote-copy {
+  position: absolute;
+  top: 0;
+  right: 0;
+  padding: 2px 9px;
+  background: none;
+  border: 1px solid var(--live);
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  min-width: 10ch;
+  text-align: center;
+  color: var(--live);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.14s;
+}
+
+.ag-quote-copy:hover,
+.ag-quote-copy:focus-visible {
+  outline: none;
+  background: color-mix(in srgb, var(--live) 16%, transparent);
+}
+
+.ag-quote-copy.is-failed {
+  color: var(--fail);
+  border-color: var(--fail);
+}
+
+/*
+ * Each block of what an agent said outside its reply has a ⧉ copy too (Amendment 217): the
+ * quote's chip, top right, shown only on hover or focus (and while it says it copied), so a long
+ * run isn't a column of buttons. On the transcript's own background, so text it sits over doesn't
+ * show through. Where nothing hovers, it is always shown. It sits in a gutter of its own at the
+ * block's right, so it never covers the block's words or a code block's, quote's or message's own
+ * ⧉ copy inside it: as wide as "couldn't copy", its longest label (13ch of 12.5px mono, 7.5px
+ * each, and the chip's padding and border), and the block at least as tall as the chip, so a
+ * folded one-line block doesn't let it hang over the next step.
+ */
+.ag-prose {
+  --prose-chip: 118px;
+  position: relative;
+  padding-right: calc(var(--prose-chip) + 8px);
+  min-height: 24px;
+}
+
+.ag-prose > .ag-prose-copy {
+  width: var(--prose-chip);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 1;
+  background: var(--bg);
+  opacity: 0;
+  transition: opacity 0.14s, background 0.14s;
+}
+
+.ag-prose:hover > .ag-prose-copy,
+.ag-prose:focus-within > .ag-prose-copy,
+.ag-prose > .ag-prose-copy.is-said {
+  opacity: 1;
+}
+
+.ag-prose > .ag-prose-copy:hover,
+.ag-prose > .ag-prose-copy:focus-visible {
+  background: color-mix(in srgb, var(--live) 16%, var(--bg));
+}
+
+@media (hover: none) {
+  .ag-prose > .ag-prose-copy {
+    opacity: 1;
+  }
+}
+
+.ag-md pre {
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  line-height: 1.55;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 9px 11px;
+  overflow-x: auto;
+  white-space: pre;
+  color: var(--ink2);
+}
+
+/* Inline code is already styled by .ag-body code; inside a block it must not
+   double up on the well or the padding. */
+.ag-md pre code {
+  background: none;
+  padding: 0;
+  font-size: inherit;
+  color: inherit;
+}
+
+/*
+ * A code block is what an agent hands you to paste elsewhere (Amendment 185): on white in
+ * both themes, since `data-theme='light'` on the box gives it the light tokens, with its
+ * ⧉ copy in the top right corner, over the block, so it never pushes the text down.
+ */
+.ag-md .ag-code {
+  position: relative;
+}
+
+.ag-md .ag-code pre {
+  background: var(--paper);
+  border-color: var(--line2);
+  color: var(--ink);
+  padding-right: 76px;
+}
+
+.ag-code-copy {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  color: var(--ink2);
+  background: var(--paper);
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  padding: 2px 7px;
+  cursor: pointer;
+  /* Not part of a selection, so Cmd-C doesn't carry its label (Amendment 201). */
+  user-select: none;
+}
+
+.ag-code-copy:hover,
+.ag-code-copy:focus-visible {
+  outline: none;
+  color: var(--ink);
+  border-color: var(--ink3);
+}
+
+.ag-code-copy.is-failed {
+  color: var(--fail);
+  border-color: var(--fail);
+}
+
+.ag-md hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 13px 0;
+}
+
+.ag-md a {
+  color: var(--live);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* A file the agent named, opening in Files (F16). The code well stays; the ink says link. */
+.ag-md a.ag-file code {
+  color: var(--live);
+}
+
+.ag-md strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* Tables, task boxes and quotes that hold blocks (Amendment 62). */
+.md-table {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.ag-md table {
+  border-collapse: collapse;
+  font-size: var(--fs-md);
+}
+
+.ag-md th,
+.ag-md td {
+  border: 1px solid var(--line);
+  padding: 4px 9px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.ag-md th {
+  background: var(--surf);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.ag-md tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--surf) 45%, transparent);
+}
+
+.ag-md li.md-task {
+  list-style: none;
+  margin-left: -18px;
+}
+
+.ag-md li.md-task > input {
+  margin: 0 7px 0 0;
+  vertical-align: -1px;
+  accent-color: var(--done);
+}
+
+.ag-md li.md-task.is-done {
+  color: var(--ink3);
+}
+
+.ag-md li > p,
+.ag-md li > pre,
+.ag-md li > .ag-code,
+.ag-md li > ol,
+.ag-md li > ul,
+.ag-md blockquote > * + * {
+  margin-top: 6px;
+}
+
+/* ── folding a reply (Amendment 33) ────────────────────────────────────────── */
+
+/*
+ * The role label is the reply's fold control, with the chevron every fold has on its left,
+ * on the label's line (Amendment 196). 24px tall, which is the body's first line, so the
+ * label sits level with it and the target is big enough to hit.
+ */
+.ag-who-fold {
+  background: none;
+  border: 0;
+  padding: 0;
+  min-height: 24px;
+  align-self: flex-start;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  transition: color 0.14s;
+}
+
+/* Your turn's words are padded inside their bar: the label drops to their first line, as its time does. */
+.ag-msg.is-you .ag-who-fold {
+  margin-top: 7px;
+}
+
+.ag-who-fold:hover,
+.ag-who-fold:focus-visible {
+  color: var(--ink2);
+}
+
+/* One line, like a tool row: the reply's first line, and what else it carried. */
+.ag-folded {
+  font: inherit;
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  padding: 2px 0;
+  background: none;
+  border: 0;
+  text-align: left;
+  color: var(--ink2);
+  cursor: pointer;
+}
+
+.ag-folded-line {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-folded-n {
+  flex: none;
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}
+
+.ag-folded:hover .ag-folded-line {
+  color: var(--ink);
+}
+
+/*
+ * When a turn was said (Amendment 195): to the right of its first line, quiet and mono, as a
+ * folded turn's count is. It is outside the turn's body, so a reply's Read it box never has it
+ * beside it, and it shows folded or open. Your turn's body is padded inside its bar, so its
+ * time drops to the bar's first line.
+ */
+.ag-when {
+  flex: none;
+  padding-top: 3px;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink3);
+}
+
+.ag-msg.is-you .ag-when {
+  padding-top: 8px;
+}
+
+/*
+ * A reply's ⧉ copy (Amendment 201): just before its time, and a sibling of it and of the body,
+ * so it sits on the reply's first line and never on the time or the Read it box, which is
+ * inside the body. A bordered chip in the live colour, not muted text (Amendment 202): as quiet
+ * as the time, it was lost among the stamps and labels around it.
+ */
+.ag-reply-copy {
+  flex: none;
+  align-self: flex-start;
+  padding: 2px 9px;
+  background: none;
+  border: 1px solid var(--live);
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: inherit;
+  white-space: nowrap;
+  /* As wide as "✓ copied", so saying it doesn't move the reply. */
+  min-width: 10ch;
+  text-align: center;
+  user-select: none;
+  color: var(--live);
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+
+.ag-reply-copy:hover,
+.ag-reply-copy:focus-visible {
+  outline: none;
+  background: color-mix(in srgb, var(--live) 16%, transparent);
+}
+
+.ag-reply-copy.is-failed {
+  color: var(--fail);
+  border-color: var(--fail);
+}
+
+/*
+ * A reply you haven't ticked read can't fold (Amendment 193): its label stays a label, and
+ * says why on hover.
+ */
+.ag-who-fold[aria-disabled="true"] {
+  cursor: default;
+}
+
+.ag-who-fold[aria-disabled="true"] .sh-nav-chev {
+  opacity: 0.4;
+}
+
+.ag-folded-read {
+  flex: none;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--done);
+}
+
+/* ── a turn's activity, folded to its latest step (Amendment 193) ──────────── */
+
+/*
+ * The toggle is a quiet mono line, as a tool row's count is: it is how much is hidden, not
+ * something to read. Open, the steps sit under it as they always did.
+ */
+.ag-act-tog {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--ink3);
+  cursor: pointer;
+  text-align: left;
+  transition: color 0.14s;
+}
+
+.ag-act-tog:hover,
+.ag-act-tog:focus-visible {
+  color: var(--ink2);
+}
+
+/* Prose as the latest step: its last line, one line, as a folded reply's first is. */
+.ag-act-last {
+  color: var(--ink2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 0;
+}
+
+/* ── the reply, and ticking it read (Amendment 193) ────────────────────────── */
+
+/*
+ * What it said once it was done, set off from its activity by a hairline, so the eye finds
+ * where the steps stop and the answer starts.
+ */
+.ag-act + .ag-reply {
+  border-top: 1px solid var(--line);
+  margin-top: 6px;
+  padding-top: 8px;
+}
+
+/* Unread, the reply carries a bar in --done down its left, as a finished tag is filled. */
+.ag-msg.is-unread .ag-reply {
+  box-shadow: inset 2px 0 0 var(--done);
+  padding-left: 10px;
+}
+
+.ag-ack {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+/* 18px, so the box is easy to see and to hit (Amendment 196); still the real checkbox. */
+.ag-ack input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--done);
+  margin: 0;
+  cursor: inherit;
+}
+
+.ag-ack.is-read {
+  color: var(--done);
+}
+
+.ag-ack:has(input:disabled) {
+  cursor: default;
+}
+
+/* ── what you last asked ───────────────────────────────────────────────────── */
+
+/*
+ * Sticky at the top of the scroller. --bg2 rather than transparent because it scrolls
+ * over live text and has to stay legible doing it.
+ *
+ * `top` is minus `.fl-panebody`'s padding: sticky offsets start inside the scroller's
+ * padding, so at 0 the bar stuck 16px down and the transcript showed through above it.
+ */
+.ag-lastask {
+  position: sticky;
+  top: -16px;
+  z-index: 3;
+  font: inherit;
+  text-align: left;
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 10px;
+  margin-bottom: 11px;
+  border: 1px solid color-mix(in srgb, var(--you) 55%, var(--line));
+  border-left: 3px solid var(--you);
+  border-radius: 6px;
+  /* Your words, in your colour (Amendment 116): the same --you as your turns below it. */
+  background: color-mix(in srgb, var(--you) 10%, var(--bg2));
+  cursor: pointer;
+  transition: 0.14s;
+}
+
+.ag-lastask:hover {
+  border-color: var(--you);
+}
+
+.ag-lastask .ui-lab {
+  flex: none;
+  color: var(--you);
+}
+
+.ag-lastask-t {
+  font-size: var(--fs-md);
+  color: var(--you);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── new below you ─────────────────────────────────────────────────────────── */
+
+/*
+ * Sticky to the bottom of the scroller, the last-ask bar's mirror. It only exists while
+ * there is something below you, so the row it takes is never empty space.
+ */
+.ag-latest {
+  position: sticky;
+  bottom: 10px;
+  z-index: 3;
+  display: block;
+  margin: 11px auto 0;
+  font: inherit;
+  font-size: var(--fs-sm);
+  padding: 4px 12px;
+  border: 1px solid var(--line2);
+  border-radius: 999px;
+  background: var(--bg2);
+  color: var(--live);
+  cursor: pointer;
+  transition: 0.14s;
+}
+
+.ag-latest:hover,
+.ag-latest:focus-visible {
+  border-color: var(--live);
+}
+
+/* ── interaction modes ─────────────────────────────────────────────────────── */
+
+.ag-modes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.ag-modes .ui-lab {
+  margin-right: 3px;
+}
+
+.ag-mode {
+  font: inherit;
+  font-size: var(--fs-sm);
+  border: 1px solid var(--line2);
+  border-radius: 5px;
+  padding: 2px 9px;
+  color: var(--ink3);
+  background: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: 0.14s;
+}
+
+.ag-mode:hover:not(:disabled) {
+  color: var(--ink2);
+  background: var(--surf3);
+}
+
+/*
+ * The selected mode. --live, not amber: this is the agent's operating state, and amber
+ * means "a human is required right now" and nothing else (CONTRACT §5.1).
+ */
+.ag-mode.is-on {
+  color: var(--live);
+  border-color: color-mix(in srgb, var(--live) 55%, transparent);
+  background: color-mix(in srgb, var(--live) 13%, transparent);
+}
+
+.ag-mode.is-danger {
+  color: color-mix(in srgb, var(--fail) 78%, var(--ink3));
+  border-color: color-mix(in srgb, var(--fail) 32%, transparent);
+}
+
+.ag-mode.is-danger.is-on {
+  color: var(--fail);
+  border-color: var(--fail);
+  background: color-mix(in srgb, var(--fail) 13%, transparent);
+}
+
+.ag-mode:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ag-modesays {
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  line-height: 1.45;
+}
+
+.ag-modesays.is-danger {
+  color: var(--fail);
+}
+
+.ag-modesays-when {
+  color: var(--ink3);
+}
+
+/* ── budget ────────────────────────────────────────────────────────────────── */
+
+/* Sits at the end of the model row, and wraps under it when the panel is narrow. */
+.ag-budget {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.ag-budget-box {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  border: 1px solid var(--line2);
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+
+.ag-budget-box:focus-within {
+  border-color: var(--live);
+}
+
+/*
+ * How full the budget is, in the status bar's daily meter's colours (Amendment 125):
+ * green while there's room, yellow from 75%, red from 95%, so red from the budget on. Green
+ * is the default, so the box and the figure only change colour when they should.
+ */
+.ag-budget-box[data-tone='warn'] {
+  border-color: var(--need);
+}
+
+.ag-budget-box[data-tone='over'] {
+  border-color: var(--fail);
+}
+
+.ag-budget-in {
+  font: inherit;
+  width: 5.5ch;
+  background: none;
+  border: 0;
+  outline: 0;
+  color: var(--ink);
+  padding: 0 0 0 1px;
+}
+
+.ag-budget-in::placeholder {
+  color: var(--ink3);
+}
+
+.ag-budget-spent {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  white-space: nowrap;
+}
+
+.ag-budget-spent[data-tone='warn'] {
+  color: var(--need);
+}
+
+.ag-budget-spent[data-tone='over'] {
+  color: var(--fail);
+}
+
+/* Its whole life, after today's figure, never in the budget's colours (Amendment 146). */
+.ag-budget-total {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  white-space: nowrap;
+  cursor: help;
+}
+
+/* The same bar the status bar draws for today's spend, small, beside a figure. */
+.ag-meter {
+  display: inline-block;
+  width: 40px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--line2);
+  overflow: hidden;
+  flex: none;
+}
+
+.ag-meter i {
+  display: block;
+  height: 100%;
+  background: var(--done);
+  transition: width 0.3s;
+}
+
+.ag-meter[data-tone='warn'] i {
+  background: var(--need);
+}
+
+.ag-meter[data-tone='over'] i {
+  background: var(--fail);
+}
+
+/* What the open composer says while the agent is over its budget. */
+.ag-budgetsays[data-tone='warn'] {
+  color: var(--need);
+}
+
+.ag-budgetsays[data-tone='over'] {
+  color: var(--fail);
+}
+
+/* ── tool call ─────────────────────────────────────────────────────────────── */
+
+
+.ag-tool {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  overflow: hidden;
+  margin: 8px 0;
+  background: var(--well);
+}
+
+.ag-tool-h {
+  position: relative;
+  width: 100%;
+  padding: 5px 11px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--surf2);
+  border-bottom: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink2);
+  cursor: pointer;
+}
+
+.ag-tool-h:hover {
+  background: var(--surf3);
+}
+
+/*
+ * The toggle is only the tool's name, but its hit area is stretched over the whole row,
+ * so the row opens wherever you click it. The file name is a link and sits above that
+ * (F16) — a link can't live inside a button.
+ */
+.ag-tool-tog {
+  font: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ag-tool-tog::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.ag-tool-tog:focus-visible {
+  outline: none;
+}
+
+.ag-tool-tog:focus-visible::after {
+  outline: 1px solid var(--live);
+  outline-offset: -1px;
+}
+
+a.ag-tool-subj {
+  position: relative;
+  z-index: 1;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line2);
+  text-underline-offset: 2px;
+}
+
+a.ag-tool-subj:hover,
+a.ag-tool-subj:focus-visible {
+  color: var(--live);
+  text-decoration-color: currentColor;
+}
+
+.ag-tool-h b {
+  font-family: var(--disp);
+  font-size: var(--fs-2xs);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--live);
+  flex: none;
+}
+
+.ag-tool-subj {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.ag-tool-nums,
+.ag-tool-new,
+.ag-tool-ok,
+.ag-tool-bad,
+.ag-tool-running {
+  flex: none;
+  margin-left: auto;
+}
+
+.ag-tool-nums + .ag-tool-new,
+.ag-tool-nums + .ag-tool-ok {
+  margin-left: 0;
+}
+
+.ag-tool-new {
+  font-family: var(--disp);
+  font-size: var(--fs-2xs);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--done);
+}
+
+.ag-tool-ok {
+  color: var(--done);
+}
+
+.ag-tool-bad {
+  color: var(--fail);
+}
+
+.ag-tool-running {
+  color: var(--live);
+  animation: conductor-pulse var(--pulse-slow) ease-in-out infinite;
+}
+
+/* ── inline diff ───────────────────────────────────────────────────────────── */
+
+.ag-diff {
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  line-height: 1.66;
+  padding: 8px 11px;
+  overflow-x: auto;
+  color: var(--ink3);
+  white-space: pre;
+}
+
+.ag-diff .is-add {
+  color: var(--done);
+  background: color-mix(in srgb, var(--done) 7%, transparent);
+  display: block;
+}
+
+.ag-diff .is-del {
+  color: var(--fail);
+  background: color-mix(in srgb, var(--fail) 7%, transparent);
+  display: block;
+}
+
+/* ── an ask, live or answered ──────────────────────────────────────────────── */
+
+.ag-ask {
+  border: 1px solid color-mix(in srgb, var(--need) 45%, transparent);
+  border-radius: 8px;
+  overflow: hidden;
+  margin: 8px 0;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--need) 9%, transparent), var(--surf) 60%);
+}
+
+/* Answered: it is history now, so it stops shouting. */
+.ag-ask.is-answered {
+  border-color: var(--line);
+  background: var(--well);
+}
+
+.ag-ask-h {
+  padding: 5px 11px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--need) 25%, transparent);
+  background: color-mix(in srgb, var(--need) 8%, transparent);
+}
+
+.ag-ask.is-answered .ag-ask-h {
+  border-bottom-color: var(--line);
+  background: var(--surf2);
+}
+
+.ag-ask-h .ui-lab {
+  color: var(--need);
+}
+
+.ag-ask.is-answered .ag-ask-h .ui-lab {
+  color: var(--ink3);
+}
+
+.ag-ask-mode {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}
+
+.ag-ask-body {
+  padding: 9px 12px;
+  font-size: var(--fs-base);
+  color: var(--ink);
+}
+
+.ag-ask-answer,
+.ag-ask-waiting {
+  padding: 0 12px 9px;
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+}
+
+.ag-ask-answer {
+  color: var(--done);
+}
+
+.ag-ask-waiting {
+  color: var(--need);
+}
+
+/* ── status note ───────────────────────────────────────────────────────────── */
+
+.ag-note {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  padding: 4px 0;
+  color: var(--ink3);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ag-note::before {
+  content: "";
+  height: 1px;
+  width: 18px;
+  background: currentColor;
+  opacity: 0.4;
+  flex: none;
+}
+
+.ag-note.t-need {
+  color: var(--need);
+}
+
+.ag-note.t-fail {
+  color: var(--fail);
+}
+
+.ag-note.t-done {
+  color: var(--done);
+}
+
+.ag-note.t-live {
+  color: var(--live);
+}
+
+/* ── blocked banner ────────────────────────────────────────────────────────── */
+
+.ag-blocked {
+  font: inherit;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 15px;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--need) 30%, transparent);
+  background: color-mix(in srgb, var(--need) 10%, transparent);
+  cursor: pointer;
+}
+
+.ag-blocked:hover {
+  background: color-mix(in srgb, var(--need) 15%, transparent);
+}
+
+.ag-blocked .ui-lab {
+  color: var(--need);
+  flex: none;
+}
+
+.ag-blocked-act {
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  color: var(--need);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-blocked-act b {
+  color: var(--need);
+  font-weight: 600;
+}
+
+.ag-blocked-go {
+  margin-left: auto;
+  flex: none;
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  color: var(--need);
+}
+
+/* ── waiting to be tried again (Amendment 123) ──────────────────────────────── */
+
+.ag-reconnect {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 7px 15px;
+  border-bottom: 1px solid var(--line2);
+  background: var(--surf2);
+}
+
+/* From the second retry, when Needs You has the card too: the same amber as the blocked banner. */
+.ag-reconnect[data-need='true'] {
+  border-bottom-color: color-mix(in srgb, var(--need) 30%, transparent);
+  background: color-mix(in srgb, var(--need) 10%, transparent);
+}
+
+.ag-reconnect .ui-lab {
+  flex: none;
+  color: var(--ink2);
+}
+
+.ag-reconnect[data-need='true'] .ui-lab,
+.ag-reconnect[data-need='true'] .ag-reconnect-act {
+  color: var(--need);
+}
+
+.ag-reconnect-act {
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  color: var(--ink2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-reconnect-act b {
+  font-weight: 600;
+}
+
+.ag-reconnect-btns {
+  margin-left: auto;
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+
+/* ── crumb as a button ─────────────────────────────────────────────────────── */
+
+/* A button back to the project, drawn as the label (.ui-crumb): its backdrop (--here-agent, from
+   `.is-agent`, Amendment 127), border and size. */
+.ag-crumb {
+  cursor: pointer;
+  font-family: var(--mono);
+}
+
+.ag-crumb:hover {
+  border-color: var(--ink3);
+}
+
+.ag-crumb:hover b {
+  color: var(--live);
+}
+
+.ag-model {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}
+
+/* ── composer ──────────────────────────────────────────────────────────────── */
+
+.ag-composer {
+  border-top: 1px solid var(--line);
+  background: var(--bg2);
+  padding: 11px 15px;
+  flex: none;
+}
+
+.ag-cbox {
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  background: var(--surf);
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.ag-cbox:focus-within {
+  border-color: var(--live);
+}
+
+/*
+ * The box edged in its project's colour (Amendment 212), as thick as the project's bar (4px,
+ * Amendment 210), the padding taken in by the 3px more of edge so the text doesn't move. Focus
+ * keeps the colour and rings it in the live colour, outside, as focus is shown elsewhere.
+ */
+.ag-cbox.has-proj {
+  border: 4px solid var(--proj);
+  padding: 6px 9px;
+}
+
+.ag-cbox.has-proj:focus-within {
+  border-color: var(--proj);
+  outline: 2px solid var(--live);
+  outline-offset: 2px;
+}
+
+/*
+ * The bar across the top of the box (Amendment 215): "project / agent", and the job's name in the
+ * quieter ink. It runs edge to edge inside the box, over its padding, and doesn't scroll. Plain in
+ * the box's own colours with no project colour; with one, 18% of it over --surf, which keeps --ink
+ * and --ink2 past 4.5:1 for all eight colours in both themes (lib/verify.ts §61).
+ */
+.ag-cbar {
+  margin: -9px -12px 0;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--line);
+  border-radius: 7px 7px 0 0;
+  background: var(--surf);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: none;
+}
+
+.ag-cbox.has-proj > .ag-cbar {
+  margin: -6px -9px 0;
+  padding: 5px 9px;
+  border-radius: 4px 4px 0 0;
+  border-bottom-color: transparent;
+  background: color-mix(in srgb, var(--proj) 18%, var(--surf));
+}
+
+.ag-cbar-proj {
+  font: inherit;
+  font-weight: 600;
+  color: var(--ink);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.ag-cbar-proj:hover,
+.ag-cbar-proj:focus-visible {
+  text-decoration: underline;
+}
+
+.ag-cbar-quiet {
+  color: var(--ink2);
+}
+
+.ag-input {
+  font: inherit;
+  font-family: var(--mono);
+  font-size: var(--fs-base);
+  line-height: 1.5;
+  background: none;
+  border: 0;
+  outline: 0;
+  resize: none;
+  color: var(--ink);
+  width: 100%;
+}
+
+.ag-input::placeholder {
+  color: var(--ink3);
+}
+
+.ag-crow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.ag-crow-r {
+  margin-left: auto;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+}
+
+/*
+ * ⏎ new line (Amendment 203): ticked, ⏎ is a new line in the message box and only send sends.
+ * Where the "⇧⏎ newline" hint was; quiet unless ticked, then in the live colour so you can see
+ * ⏎ won't send.
+ */
+.ag-enter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.ag-enter input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--live);
+  cursor: inherit;
+}
+
+.ag-enter.is-on {
+  color: var(--live);
+  font-weight: 600;
+}
+
+/*
+ * The settings fold (Amendments 96, 110): a header with the navigator's chevron, like every
+ * other fold, not a bordered button. Folded, it carries the one line of what is set.
+ */
+.ag-fold {
+  font: inherit;
+  font-size: var(--fs-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 0 1 auto;
+  border: none;
+  border-radius: 4px;
+  min-height: 24px;
+  padding: 2px 6px 2px 2px;
+  color: var(--ink2);
+  background: none;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ag-fold:not(.is-open) {
+  flex: 1 1 auto;
+}
+
+.ag-fold:hover {
+  color: var(--ink);
+  background: var(--bg2);
+}
+
+.ag-fold:focus-visible {
+  outline: 1px solid var(--ink3);
+}
+
+.ag-fold-lab {
+  flex: none;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ag-summary {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink2);
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A reached budget or an unsafe mode stays loud while folded. */
+.ag-summary.is-alarm {
+  color: var(--fail);
+}
+
+/* And the budget in it, in the daily meter's colours (Amendment 125). */
+.ag-summary[data-tone='warn'] {
+  color: var(--need);
+}
+
+.ag-summary[data-tone='over'] {
+  color: var(--fail);
+}
+
+.ag-pill {
+  font: inherit;
+  font-size: var(--fs-sm);
+  border: 1px solid var(--line2);
+  border-radius: 20px;
+  padding: 2px 9px;
+  color: var(--ink3);
+  background: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: 0.14s;
+}
+
+.ag-pill:hover:not(:disabled) {
+  color: var(--ink2);
+  border-color: color-mix(in srgb, var(--line2) 55%, var(--ink3));
+}
+
+.ag-pill:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ag-pill.is-on {
+  border-color: var(--live);
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 8%, transparent);
+}
+
+/*
+ * A guard pill that is armed. Deliberately NOT amber: it is on most of the time
+ * and while nothing is wrong, and amber has to keep meaning "you, now".
+ */
+.ag-pill.is-guard.is-on {
+  border-color: var(--ink3);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+}
+
+/* ── notices (a 404 from an endpoint that is not built yet) ─────────────────── */
+
+.ag-notice {
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  padding: 5px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  border: 1px solid;
+}
+
+.ag-notice.is-banner {
+  border-radius: 0;
+  border-width: 0 0 1px;
+  padding: 6px 15px;
+  flex: none;
+}
+
+.ag-notice.t-ok {
+  color: var(--done);
+  border-color: color-mix(in srgb, var(--done) 35%, transparent);
+  background: color-mix(in srgb, var(--done) 8%, transparent);
+}
+
+.ag-notice.t-warn {
+  color: var(--ink2);
+  border-color: var(--line2);
+  background: var(--surf2);
+}
+
+.ag-notice.t-fail {
+  color: var(--fail);
+  border-color: color-mix(in srgb, var(--fail) 35%, transparent);
+  background: color-mix(in srgb, var(--fail) 8%, transparent);
+}
+
+/* What fixes the notice (Amendment 199): recreate a gone folder. */
+.ag-notice-act {
+  margin-left: 8px;
+  font: inherit;
+  padding: 1px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--need);
+  color: var(--need);
+  background: transparent;
+  cursor: pointer;
+}
+
+.ag-notice-act:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ── inspector ─────────────────────────────────────────────────────────────── */
+
+.ag-insp {
+  /* The Splitter beside it draws the edge, and sets the width inline (Amendment 34);
+     this is only what it has before that. */
+  width: 246px;
+  flex: none;
+  background: var(--bg2);
+  overflow-y: auto;
+}
+
+.ag-isec {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ag-isec > .ui-lab {
+  margin-bottom: 8px;
+  display: block;
+}
+
+.ag-isec-note {
+  font-size: var(--fs-md);
+  color: var(--ink3);
+  margin-top: 7px;
+  line-height: 1.5;
+}
+
+.ag-bar {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+  margin: 7px 0 5px;
+}
+
+.ag-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--done), color-mix(in srgb, var(--done) 65%, var(--bg)));
+  transition: width 0.4s;
+}
+
+/* Green, yellow from 75%, red from 95%: the status bar's daily meter's (Amendment 125). */
+.ag-bar[data-tone='warn'] i {
+  background: linear-gradient(90deg, var(--need), color-mix(in srgb, var(--need) 65%, var(--bg)));
+}
+
+.ag-bar[data-tone='over'] i {
+  background: linear-gradient(90deg, var(--fail), color-mix(in srgb, var(--fail) 70%, var(--bg)));
+}
+
+.ag-bar-pct[data-tone='over'] {
+  color: var(--fail);
+}
+
+.ag-todo {
+  list-style: none;
+  font-size: var(--fs-base);
+  color: var(--ink2);
+}
+
+.ag-todo li {
+  padding-left: 20px;
+  position: relative;
+  margin-bottom: 4px;
+  line-height: 1.45;
+}
+
+.ag-todo li::before {
+  content: "◻";
+  position: absolute;
+  left: 2px;
+  color: var(--ink3);
+  font-size: var(--fs-md);
+}
+
+.ag-todo li.is-done {
+  color: var(--ink3);
+  text-decoration: line-through;
+  text-decoration-color: var(--line2);
+}
+
+.ag-todo li.is-done::before {
+  content: "◼";
+  color: var(--done);
+  text-decoration: none;
+}
+
+.ag-todo li.is-active {
+  color: var(--ink);
+}
+
+.ag-todo li.is-active::before {
+  content: "▸";
+  color: var(--live);
+}
+
+.ag-files {
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  color: var(--ink2);
+}
+
+.ag-files > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 1.5px 0;
+}
+
+.ag-files-p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+a.ag-files-p {
+  color: inherit;
+  text-decoration: none;
+}
+
+a.ag-files-p:hover,
+a.ag-files-p:focus-visible {
+  color: var(--live);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ag-files-n {
+  margin-left: auto;
+  flex: none;
+  font-size: var(--fs-sm);
+}
+
+.ag-policy.is-denied {
+  color: var(--fail);
+}
+
+.ag-policy.is-asks {
+  color: var(--ink);
+}
+
+.ag-policy.is-allowed {
+  color: var(--live);
+}
+
+/* ── resizable composer (Amendment 25) ─────────────────────────────────────── */
+
+/* The drag handle is `shell/Splitter.tsx`, styled in `shell/ui.css` (F17). */
+
+/*
+ * The height comes from the inline style the drag sets; this only has to stop the
+ * composer from being squeezed by flex and let it scroll when the guardrail rows
+ * need more room than the height allows.
+ */
+.ag-composer-wrap {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+
+/*
+ * A helper's message box, shut (Amendment 209): one line in the composer's place, its two
+ * actions as plain links in --live, the colour of what you can press here, not a status.
+ */
+.ag-composer-wrap > .ag-lock {
+  justify-content: center;
+}
+
+.ag-lock-line {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink2);
+}
+
+.ag-lock-line b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.ag-lock-sep {
+  margin: 0 8px;
+  color: var(--ink3);
+}
+
+.ag-lock-act {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--live);
+  cursor: pointer;
+}
+
+.ag-lock-act:hover,
+.ag-lock-act:focus-visible {
+  text-decoration: underline;
+}
+
+/*
+ * The height has to reach the textarea. Stretching only the composer left it a block
+ * box: the box inside kept its natural height, the textarea kept `rows={2}`, and every
+ * pixel of a drag pooled as blank space under the last row. So each level down is a
+ * flex column, the textarea is the one thing that grows, and every row below it keeps
+ * its natural height. Dragging down gives lines back until two are left; past that
+ * the flex minimums hold and the wrap above scrolls.
+ */
+.ag-composer-wrap > .ag-composer {
+  flex: 1;
+  border-top: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.ag-composer-wrap .ag-cbox {
+  flex: 1;
+}
+
+.ag-composer-wrap .ag-input {
+  flex: 1;
+  min-height: 3em; /* two lines at line-height 1.5 */
+}
+
+.ag-composer-wrap .ag-cbox > :not(.ag-input) {
+  flex: none;
+}
+
+/* ── one tab per agent in the project (Amendment 49) ───────────────────────── */
+
+.ag-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 6px 10px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  flex: none;
+}
+
+.ag-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: inherit;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: none;
+  color: var(--ink3);
+  cursor: pointer;
+}
+
+.ag-tab:hover {
+  color: var(--ink);
+  background: var(--surf);
+}
+
+.ag-tab.is-on {
+  color: var(--ink);
+  background: var(--surf2);
+  border-color: var(--line);
+}
+
+/* Something in here waits on you: amber, whether or not it's the tab in front. */
+.ag-tab.is-need {
+  color: var(--need);
+  background: color-mix(in srgb, var(--need) 10%, transparent);
+}
+
+/* The orchestrator of an orchestrated stack (Amendment 128): a top edge in neutral ink, no status colour. */
+.ag-tab.is-orch {
+  border-top: 2px solid var(--ink2);
+}
+
+.ag-tab.is-newjob {
+  margin-left: 10px;
+}
+
+.ag-tab-need {
+  font-family: var(--mono);
+  font-weight: 600;
+}
+
+/* How full its budget is, along the foot of the tab, in the daily meter's colours (Amendment 125). */
+.ag-tab-bar {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--line);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ag-tab-bar i {
+  display: block;
+  height: 100%;
+  background: var(--done);
+}
+
+.ag-tab-bar[data-tone='warn'] i {
+  background: var(--need);
+}
+
+.ag-tab-bar[data-tone='over'] i {
+  background: var(--fail);
+}
+
+/*
+ * A finished agent's own tab says so, filled the same way `.ui-tag.t-done` is
+ * (shell/ui.css, Amendment 93) — `--bg` on `--done`, heavier weight — so a done
+ * agent reads as done without opening it (Amendment 94).
+ */
+.ag-tab-tag {
+  font-family: var(--disp);
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 1.5px 5px;
+  border-radius: 3px;
+  flex: none;
+  color: var(--bg);
+  background: var(--done);
+}
+
+/* ── the terminal (Amendment 58) ───────────────────────────────────────────── */
+
+.ag-bottom-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 4px 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.ag-bottom-tab {
+  font: inherit;
+  font-size: var(--fs-sm);
+  padding: 3px 10px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 5px 5px 0 0;
+  background: none;
+  color: var(--ink3);
+  cursor: pointer;
+}
+
+.ag-bottom-tab[aria-selected='true'] {
+  color: var(--ink);
+  background: var(--surf2);
+  border-color: var(--line);
+}
+
+.ag-term {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--well);
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+}
+
+.ag-term-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink3);
+  font-family: var(--sans);
+}
+
+.ag-term-note code {
+  font-family: var(--mono);
+  color: var(--ink2);
+}
+
+.ag-term-out {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px;
+}
+
+.ag-term-run + .ag-term-run {
+  margin-top: 10px;
+}
+
+.ag-term-cmd {
+  color: var(--ink);
+}
+
+.ag-term-prompt {
+  color: var(--live);
+}
+
+.ag-term-out pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink2);
+  font: inherit;
+}
+
+.ag-term-out pre.is-err {
+  color: var(--need);
+}
+
+.ag-term-end {
+  color: var(--ink3);
+  font-size: var(--fs-2xs);
+}
+
+.ag-term-end.is-fail {
+  color: var(--fail);
+}
+
+.ag-term-in {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line);
+}
+
+/* The prompt gives way; the input never does (Amendment 61). */
+.ag-term-in .ag-term-prompt {
+  flex: 0 1 auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-term-in input {
+  flex: 1 1 12em;
+  min-width: 8em;
+  font: inherit;
+  background: none;
+  border: none;
+  color: var(--ink);
+}
+
+.ag-term-in input:focus {
+  outline: none;
+}
+
+.ag-term-err {
+  padding: 4px 10px 6px;
+  color: var(--fail);
+  font-family: var(--sans);
+}
+
+/* ── the full terminal (Amendment 112) ─────────────────────────────────────── */
+
+.ag-termx {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--well);
+}
+
+/* The command runner under the banner takes what is left, not the whole panel. */
+.ag-termx > .ag-term {
+  height: auto;
+  flex: 1;
+}
+
+.ag-termx-banner {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surf2);
+  color: var(--ink2);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+}
+
+.ag-termx-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-sm);
+  overflow: hidden;
+}
+
+.ag-termx-tab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+.ag-termx-tab[data-on='true'] {
+  background: var(--surf2);
+  border-color: var(--line);
+}
+
+.ag-termx-tab button,
+.ag-termx-new {
+  font: inherit;
+  background: none;
+  border: none;
+  color: var(--ink3);
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+
+.ag-termx-tab[data-on='true'] button[role='tab'] {
+  color: var(--ink);
+}
+
+.ag-termx-tab .ag-termx-x {
+  padding: 2px 6px;
+}
+
+.ag-termx-tab button:hover,
+.ag-termx-new:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--surf3);
+}
+
+.ag-termx-new:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ag-termx-note {
+  margin-left: auto;
+  padding-left: 12px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink3);
+  white-space: nowrap;
+}
+
+.ag-termx-note code {
+  font-family: var(--mono);
+  color: var(--ink2);
+}
+
+/* ⧉ copy clean (Amendment 218): the selection as markdown; greyed until there is one. */
+.ag-termx-clean {
+  flex: none;
+  font: inherit;
+  background: none;
+  border: 1px solid var(--line);
+  color: var(--ink2);
+  cursor: pointer;
+  padding: 1px 8px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.ag-termx-clean:hover:not(:disabled),
+.ag-termx-clean:focus-visible {
+  color: var(--ink);
+  background: var(--surf3);
+}
+
+.ag-termx-clean:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ag-termx-clean.is-failed {
+  color: var(--fail);
+  border-color: var(--fail);
+}
+
+/* Where the agent's changes are, when its terminal is at the project root (Amendment 191). */
+.ag-termx-where {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink3);
+  font-size: var(--fs-sm);
+}
+
+.ag-termx-where code {
+  font-family: var(--mono);
+  color: var(--ink2);
+}
+
+.ag-termx-wait {
+  padding: 10px;
+  color: var(--ink3);
+  font-size: var(--fs-sm);
+}
+
+.ag-termx-ended {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--line);
+  color: var(--ink3);
+  font-size: var(--fs-sm);
+}
+
+.ag-xterm-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The terminal fills the panel; fit works out how many cells that is. */
+.ag-xterm {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 0 0 8px;
+  overflow: hidden;
+}
+
+.ag-xterm[data-state='reconnecting'],
+.ag-xterm[data-state='gone'] {
+  opacity: 0.6;
+}
+
+.ag-xterm-bar {
+  position: absolute;
+  top: 4px;
+  right: 12px;
+  z-index: 1;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--surf3);
+  color: var(--ink2);
+  font-size: var(--fs-2xs);
+}
+
+.ag-xterm-bar.is-fail {
+  color: var(--fail);
+}
+
+/*
+ * A model id on an engine that isn't Claude (Amendment 80): typed or picked from what
+ * the engine lists, so a text field rather than the Claude picker.
+ */
+.ag-model-in {
+  font: inherit;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  width: 32ch;
+  min-width: 0;
+  background: var(--surf);
+  color: var(--ink);
+  border: 1px solid var(--line2);
+  border-radius: 5px;
+  padding: 3px 6px;
+}
+
+.ag-model-in:focus-visible {
+  outline: none;
+  border-color: var(--live);
+}
+
+/* Send later, and what waits (Amendment 111). */
+.ag-later-btn {
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--ink2);
+  background: none;
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  padding: 2px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ag-later-btn:hover,
+.ag-later-btn.is-on {
+  color: var(--ink);
+  border-color: var(--ink3);
+}
+
+/*
+ * While the agent is working, the waiting buttons are the lit ones, as send is otherwise
+ * (`.fl-btn.is-primary`'s colours), and send goes plain (Amendment 202). After `.is-on` on
+ * purpose: lit wins over open, at the same specificity, by coming later.
+ */
+.ag-later-btn.is-hot {
+  background: color-mix(in srgb, var(--live) 14%, var(--surf));
+  border-color: color-mix(in srgb, var(--live) 55%, transparent);
+  color: var(--live);
+  font-weight: 600;
+}
+
+.ag-later-btn.is-hot:hover {
+  background: color-mix(in srgb, var(--live) 22%, var(--surf));
+  border-color: var(--live);
+}
+
+/* "⏲ when done" with nothing typed, or for an agent with no turn left (Amendment 157). */
+.ag-later-btn:disabled {
+  background: none;
+  font-weight: inherit;
+  color: var(--ink3);
+  border-color: var(--line2);
+  cursor: default;
+}
+
+.ag-later {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.ag-later-at {
+  font: inherit;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink);
+  background: var(--surf);
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+
+.ag-sched {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 6px;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+}
+
+.ag-sched-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  padding: 2px 6px;
+  border-left: 2px solid var(--line2);
+  color: var(--ink2);
+}
+
+.ag-sched-row.is-failed {
+  border-left-color: var(--fail);
+  color: var(--fail);
+}
+
+.ag-sched-when {
+  flex: none;
+  color: var(--ink);
+}
+
+.ag-sched-in {
+  color: var(--ink3);
+}
+
+.ag-sched-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-sched-x {
+  flex: none;
+  font: inherit;
+  color: var(--ink3);
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.ag-sched-x:hover {
+  color: var(--ink);
+}
+
+/* A repeating message's cancel, asked (Amendment 216). */
+.ag-sched-x.is-confirm {
+  color: var(--fail);
+}
+
+/* A scheduled message opens to its whole text when clicked (Amendment 118). */
+.ag-sched-open {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.ag-sched-open:hover .ag-sched-text,
+.ag-sched-row.is-open .ag-sched-text {
+  color: var(--ink);
+}
+
+.ag-sched-row.is-open {
+  border-left-color: var(--ink3);
+}
+
+.ag-sched-full {
+  margin: 2px 0 6px 2px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--ink3);
+  background: var(--bg2);
+}
+
+.ag-sched-meta {
+  color: var(--ink3);
+  margin-bottom: 4px;
+}
+
+.ag-sched-body {
+  font-family: var(--sans);
+  font-size: var(--fs-md);
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 14em;
+  overflow-y: auto;
+}
+
+/* A message that repeats (Amendment 216): one line, not opened, pause and cancel at its end. */
+.ag-sched-row.is-repeat .ag-sched-open {
+  cursor: default;
+}
+
+.ag-sched-row.is-paused .ag-sched-when {
+  color: var(--ink3);
+}
+
+.ag-repeat-name {
+  font: inherit;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink);
+  background: var(--surf);
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  padding: 2px 6px;
+  min-width: 14em;
+}
+
+/* ── ⏸ pause until a time (Amendment 205) ─────────────────────────────────── */
+
+/* A paused agent's tab, as `.sh-nav-tag.is-pause` is its navigator row: `--bg` on `--idle`. */
+.ag-tab-tag.is-pause {
+  background: var(--idle);
+}
+
+.ag-pause {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ag-pause-due {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--ink2);
+  white-space: nowrap;
+}
+
+/* Under ⏸, its right edge on the button's: the header's controls sit at the pane's right. */
+.ag-pause-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: 240px;
+  display: grid;
+  gap: 2px;
+  padding: 8px;
+  background: var(--surf);
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  box-shadow: 0 6px 24px var(--shadow);
+}
+
+.ag-pause-menu > .ui-lab {
+  padding: 0 6px 4px;
+}
+
+.ag-pause-opt {
+  font: inherit;
+  font-size: var(--fs-sm);
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--ink);
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ag-pause-opt:hover:not(:disabled),
+.ag-pause-opt:focus-visible,
+.ag-pause-opt.is-on {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+}
+
+.ag-pause-when {
+  font-family: var(--mono);
+  color: var(--ink3);
+}
+
+.ag-pause-at {
+  margin: 4px 6px 0;
+}
+
+/*
+ * A when-done step that can't be turned on here (Amendment 219): a job in the project's own
+ * folder, or Test with no command. Dashed rather than faded, so its --ink3 words still clear
+ * 4.5:1, and its title says why.
+ */
+.ag-pill.is-shut:disabled {
+  opacity: 1;
+  border-style: dashed;
+}
+
+
+.ag-setup {
+  height: 100%;
+  overflow: auto;
+  padding: 10px;
+  font-size: var(--fs-sm);
+}
+
+.ag-setup-section {
+  margin-top: 12px;
+}
+
+.ag-setup-section h3,
+.ag-setup-section p {
+  margin: 0 0 6px;
+}
+
+.ag-setup-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.ag-setup-row input,
+.ag-setup-brief textarea {
+  max-width: 100%;
+  font: inherit;
+  padding: 3px 6px;
+  color: var(--ink);
+  background: var(--well);
+  border: 1px solid var(--line2);
+  border-radius: 5px;
+}
+
+.ag-setup-row input[type='number'] {
+  width: 5em;
+}
+
+.ag-setup-brief {
+  display: grid;
+  gap: 4px;
+}

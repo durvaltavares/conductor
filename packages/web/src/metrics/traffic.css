@@ -1,0 +1,66 @@
+.diag-traffic {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--well);
+  font-size: var(--fs-md);
+}
+
+.diag-traffic-controls,
+.diag-traffic-legend,
+.diag-traffic-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.diag-traffic-controls h3 {
+  margin: 0;
+  font-size: inherit;
+}
+
+.diag-traffic-controls input {
+  flex: 1;
+  min-width: 100px;
+}
+
+.diag-traffic-legend,
+.diag-traffic-times,
+.diag-traffic-note {
+  color: var(--ink2);
+  font-size: var(--fs-sm);
+}
+
+.diag-traffic-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 5px;
+  border-radius: 2px;
+}
+
+.diag-traffic-bars {
+  display: grid;
+  gap: 1px;
+  height: 44px;
+  margin-top: 5px;
+  border-bottom: 1px solid var(--line2);
+}
+
+.diag-traffic-minute {
+  display: flex;
+  flex-direction: column-reverse;
+}
+
+.diag-traffic-minute[data-active='true'] {
+  background: var(--surf2);
+  outline: 1px solid var(--ink3);
+}
+
+.diag-traffic-note {
+  margin: 0;
+}
