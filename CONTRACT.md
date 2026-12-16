@@ -200,6 +200,19 @@ path; and precedence is `deny` > `defer` > `ask` > `allow`.
 because Amendment 148 was published first from another session. Their commit messages keep the
 old numbers.*
 
+### Amendment 246 — **A Codex message quoting U+2028 or U+2029 no longer ends the session**
+
+Asked 16 Dec: *"failed — session_error: Codex App Server returned invalid JSON."* A Codex agent had written Go
+code holding a literal U+2028 and U+2029. Codex's JSON leaves both unescaped, which is valid, but `CodexClient`
+read its stdout with `readline`, which also ends a line at either: the item arrived as two halves, neither
+JSON, and the session was closed. Resuming replayed the same item, so the agent failed again on every try.
+`CodexClient` (`session/backends/codex-client.ts`) now ends a message at `'\n'` alone, searching only each new
+chunk, since a resumed thread can be one line of many megabytes. Daemon only.
+
+**Verified:** `session/verify.ts` §17k: a fake App Server (`CODEX_BIN`) answers with both characters raw, each
+reply in two writes, and the call gets one message with the text intact; before the change it failed with
+"Codex App Server returned invalid JSON."
+
 ### Amendment 245 — **The month's line in Settings is lit, in a box of its own**
 
 Asked 9 Dec: *"make the settings → this month $610.00 (corrected +$124.16 from $485.84 counted, set 08:42) · change ·

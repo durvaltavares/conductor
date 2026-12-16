@@ -2,7 +2,6 @@
 import { spawn } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
-import { createInterface } from 'node:readline';
 
 export type Json = Record<string, unknown>;
 export const object = (value: unknown): Json =>
@@ -53,15 +52,27 @@ export class CodexClient {
     child.once('exit', (code, signal) => this.close(new Error(`Codex App Server exited (${signal ?? code}).`)));
     child.stdin.on('error', (err) => this.close(err));
     child.stdout.on('error', (err) => this.close(err));
-    createInterface({ input: child.stdout }).on('line', (line) => {
-      let message: Json;
-      try {
-        message = object(JSON.parse(line));
-      } catch {
-        this.close(new Error('Codex App Server returned invalid JSON.'));
-        return;
+    // A message ends at '\n' alone. readline also ended one at U+2028 and U+2029, which
+    // JSON leaves unescaped, so an item quoting either arrived as two halves of invalid JSON.
+    // Only each new chunk is searched: a resumed thread can be one line of many megabytes.
+    let partial: string[] = [];
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      let start = 0;
+      for (let end = chunk.indexOf('\n'); end >= 0; start = end + 1, end = chunk.indexOf('\n', start)) {
+        partial.push(chunk.slice(start, end));
+        const line = partial.join('');
+        partial = [];
+        let message: Json;
+        try {
+          message = object(JSON.parse(line));
+        } catch {
+          this.close(new Error('Codex App Server returned invalid JSON.'));
+          return;
+        }
+        this.#receive(message);
       }
-      this.#receive(message);
+      partial.push(chunk.slice(start));
     });
   }
 

@@ -4055,6 +4055,32 @@ async function main(): Promise<void> {
     const notYet = await send<{ error?: string; detail?: string }>('POST', '/api/jobs', { projectId: pid, prompt: 'p', isolation: 'in_place', agents: [{ ...spec, provider: 'copilot' }] });
     // Copilot has an engine since Amendment 76; with no login it still can't launch, and says so.
     check("a provider that can't launch now → 400, saying why, rather than failing mid-run", notYet.status === 400 && /GitHub Copilot/.test(notYet.body.detail ?? ''), JSON.stringify(notYet.body));
+    // A fake App Server that answers with U+2028 and U+2029 raw, as Codex's JSON leaves them,
+    // each reply in two writes. readline ended a line at either, so a session died on the halves.
+    const fakeCodex = join(ROOT, 'fake-codex.mjs');
+    writeFileSync(fakeCodex, `#!${process.execPath}
+import { createInterface } from 'node:readline';
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id } = JSON.parse(line);
+  if (id === undefined) return;
+  const reply = '{"id":' + id + ',"result":{"text":"a\\u2028b\\u2029c"}}\\n';
+  process.stdout.write(reply.slice(0, 12));
+  setTimeout(() => process.stdout.write(reply.slice(12)), 5);
+});
+`, { mode: 0o755 });
+    const codexBin = process.env.CODEX_BIN;
+    process.env.CODEX_BIN = fakeCodex;
+    try {
+      const client = await codexRuntime.client();
+      const echoed = await client.call('echo', {});
+      check('a Codex line quoting U+2028 or U+2029 is one message, not two halves of invalid JSON', echoed.text === 'a b c', JSON.stringify(echoed));
+      client.close();
+    } catch (err) {
+      check('a Codex line quoting U+2028 or U+2029 is one message, not two halves of invalid JSON', false, (err as Error).message);
+    } finally {
+      if (codexBin === undefined) delete process.env.CODEX_BIN;
+      else process.env.CODEX_BIN = codexBin;
+    }
     const realCodexClient = codexRuntime.client;
     let account = 'apiKey';
     // What each Codex run was started with (Amendment 226): thread/start's config and turn/start's params.
