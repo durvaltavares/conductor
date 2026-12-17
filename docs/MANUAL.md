@@ -1665,6 +1665,19 @@ once adds up quickly.
   when. Only the fleet's month is corrected. Each engine's, route's and project's month, and
   Metrics' days, stay as counted, and the **By provider** tables say so while there is a correction.
   **clear** goes back to the month as counted, and the 1st starts a new month with no correction.
+- **Or let Conductor read it from the gateway.** The gateway bills at its own rates, which run higher
+  than the ones Claude Code counts with, so a figure you type drifts again from the next run. Under
+  the month's line, set **the AI gateway's monthly budget** (e.g. `2000`). Conductor then asks the
+  gateway what is left of that budget, every 15 minutes, once when it starts and as soon as you set
+  the budget, and sets the month to the budget less what is left: the figure the gateway bills. The
+  line reads **this month $1221.25 (the AI gateway's: $778.75 left of $2,000.00, read 19:30; $1004.29
+  counted)**, and the status bar's **\*** hover says the same. **read now** reads it at once and says
+  what happened. The question costs nothing: it asks for 0 tokens, which the gateway refuses before
+  any model runs, and only if that answer says no balance does it ask for 1 token (a fraction of a
+  cent). A read that fails leaves the month as last read, and a balance above the budget you set is a
+  budget set wrong, so it changes nothing. The gateway's figure includes anything else using your
+  token, such as Claude Code in your own terminal. Each engine's, route's, project's and agent's
+  spend stays as Conductor counts it. Empty the budget to stop reading.
 - **Each engine can have a monthly budget too**, in Settings → **monthly budget by provider**:
   Claude in dollars, Copilot and OpenRouter in tokens (input plus output), and under Claude each
   route. A route is the prefix before `.anthropic.` in the model's name, so

@@ -238,13 +238,40 @@ function readCorrection(raw: string): MonthCorrection | string {
   const g = c['gatewayUsd'];
   if (typeof g !== 'number' || !Number.isFinite(g) || g < 0 || g > MONTH_CORRECTION_MAX) return `gatewayUsd: dollars, from 0 up to ${MONTH_CORRECTION_MAX.toLocaleString('en')}`;
   if (typeof c['at'] !== 'string' || !Number.isFinite(Date.parse(c['at']))) return 'at: an ISO date and time';
-  return { month: c['month'], usd: c['usd'], gatewayUsd: g, at: c['at'] };
+  // Read from the gateway's balance (Amendment 247): what it had left, and the budget that was taken from.
+  const r = c['read'];
+  if (r === undefined) return { month: c['month'], usd: c['usd'], gatewayUsd: g, at: c['at'] };
+  const read = (typeof r === 'object' && r !== null ? r : {}) as Record<string, unknown>;
+  const dollars = (n: unknown): boolean => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= MONTH_CORRECTION_MAX;
+  if (!dollars(read['leftUsd']) || !dollars(read['budgetUsd'])) return 'read: { leftUsd, budgetUsd }, dollars from 0';
+  return { month: c['month'], usd: c['usd'], gatewayUsd: g, at: c['at'], read: { leftUsd: read['leftUsd'] as number, budgetUsd: read['budgetUsd'] as number } };
 }
 
 /** Why the setting's value can't be stored, or null when it can: the daemon's rule. */
 export function monthCorrectionProblem(raw: string): string | null {
   const c = readCorrection(raw);
   return typeof c === 'string' ? c : null;
+}
+
+// ── the fleet's month read from the AI gateway's balance (Amendment 247) ──
+
+/**
+ * The gateway's monthly budget, in dollars, as a setting: set, the daemon reads what the gateway has
+ * left every 15 minutes and sets the month's correction to the budget less that. Absent, it reads none.
+ */
+export const GATEWAY_BUDGET_KEY = 'conductor.gatewayBudget';
+
+/** Why `v` can't be the gateway's monthly budget, or null when it can: dollars, more than 0. */
+export function gatewayBudgetProblem(v: string): string | null {
+  const n = Number(v.trim());
+  return v.trim() !== '' && Number.isFinite(n) && n > 0 && n <= MONTH_CORRECTION_MAX
+    ? null
+    : `dollars, more than 0 and up to ${MONTH_CORRECTION_MAX.toLocaleString('en')}`;
+}
+
+/** The gateway's monthly budget the setting holds, or null for none. */
+export function parseGatewayBudget(raw: string | undefined | null): number | null {
+  return raw && gatewayBudgetProblem(raw) === null ? Number(raw.trim()) : null;
 }
 
 /** The correction the setting holds for `month`, or null: none, unreadable, or another month's. */

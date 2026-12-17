@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   BUDGET_ENGINES,
+  GATEWAY_BUDGET_KEY,
   PROVIDER_BUDGETS_KEY,
   parseProviderBudgets,
   providerBudgetLabel,
@@ -26,7 +27,7 @@ import {
 } from '@conductor/shared';
 import type { ScreenDef } from '../lib/screens.js';
 import { useMonthCorrection, useProjects, useProviderSpend, useStatusBar } from '../lib/store.js';
-import { MonthCorrectionLine, ProviderCorrectionNote } from '../shell/monthfix.js';
+import { GatewayBudgetField, MonthCorrectionLine, ProviderCorrectionNote } from '../shell/monthfix.js';
 import { highlight, recall } from '../shell/nav.js';
 import { REVOKE_NOTE, copyLine, listRules, revokeRule, ruleOrigin, ruleTitle } from './rules.js';
 import { readSetting, useSetting, writeSetting } from '../lib/settings.js';
@@ -457,12 +458,13 @@ function SpendSection() {
 /**
  * The fleet's monthly budget (Amendment 182), beside the daily one and the same field. A project's
  * own is set from its Fleet card's Edit. Under it the month, which can be set to the AI gateway's
- * figure (Amendment 206).
+ * figure (Amendment 206), and the gateway's budget, set to read that figure from its balance (247).
  */
 function MonthlyField() {
   const stored = useSetting(MONTHLY_KEY);
   const { costMonth } = useStatusBar();
   const correction = useMonthCorrection();
+  const gatewayBudget = useSetting(GATEWAY_BUDGET_KEY);
   const [draft, setDraft] = useState<string | null>(null);
   const shown = draft ?? stored ?? '';
   const problem = draft === null ? null : budgetProblem(draft);
@@ -499,6 +501,7 @@ function MonthlyField() {
         </p>
       )}
       {costMonth !== null && <MonthCorrectionLine costMonth={costMonth} correction={correction} />}
+      <GatewayBudgetField stored={gatewayBudget} write={(v) => writeSetting(GATEWAY_BUDGET_KEY, v)} />
     </>
   );
 }

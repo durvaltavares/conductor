@@ -155,7 +155,7 @@ import {
   type Clock,
 } from './retry.js';
 import { HEARTBEAT_MS, OUTAGE_CHECKS_MS, OUTAGE_EVERY_MS, OutageBook, STAGGER_MS, onOutageResume, outages, probes, resetOutages, type ResumeAnswer } from './outage.js';
-import { BUDGET_ENGINES, MONTH_CORRECTION_KEY, PROJECT_COLORS, PROVIDER_BUDGETS_KEY, RETRY_DELAYS_KEY, claudeRoute, closingHeadingsOf, missingHeadings } from '@conductor/shared';
+import { BUDGET_ENGINES, GATEWAY_BUDGET_KEY, MONTH_CORRECTION_KEY, type GatewayBalanceResponse, type MonthCorrection, PROJECT_COLORS, PROVIDER_BUDGETS_KEY, RETRY_DELAYS_KEY, claudeRoute, closingHeadingsOf, missingHeadings } from '@conductor/shared';
 import { askGateway, catalog, forgetCatalog, forgetProviderModels, known, modelSources, probeGateway, providerModels, refusal } from './models.js';
 import { forgetWindows, initWindows, recordRunWindows, recordWindows, reportedWindow, windowsFromResult } from './windows.js';
 import {
@@ -177,7 +177,7 @@ import {
 } from './handoff.js';
 import { fileEditFromTool, isWriteTool, normaliseTool, relPath, reversibility, todoFromInput, toolLabel } from './translate.js';
 import { describeRule, fileHolds, ruleEntry, settingsFileFor } from './rules.js';
-import { readSettings } from '../settings.js';
+import { patchSettings, readSettings } from '../settings.js';
 import { DayWatch, broadcastSpend, costChanged, dayWatch } from '../daily.js';
 import { HANDOFF_ASK, OUTAGE_RESUME_NOTE, RESTART_NUDGE, RETRY_NUDGE, SLOTS_KEY, Supervisor, WAKE_NUDGE, slotLimit, strandNote, supervisor, type ProjectRemoval } from './supervisor.js';
 import { ancestorsOf, createsCycle, isStuck, rewireOnRemoval, waitersOf, type AddAgentResponse, type RemoveAgentResponse, type StackNode } from '@conductor/shared';
@@ -10075,6 +10075,118 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     db.prepare("DELETE FROM provider_spend_daily WHERE day >= '2036-10-01'").run();
     eyes.close();
     sdk.query = realQuery;
+  }
+
+  console.log('\n38b · the fleet\'s month read from the AI gateway\'s balance: its budget less what it has left (Amendment 247)');
+  {
+    /*
+     * "Why is my cost this month so different than AI Gateway": the gateway bills about 18% over
+     * Claude Code's rates, so a typed correction drifts. It says what is left of its budget on every
+     * answer; with that budget set, the month is the budget less it, read here from a gateway on this
+     * machine. Nothing in cost_daily is rewritten.
+     */
+    let now = new Date(2036, 11, 15, 12, 0, 0); // December 2036: a month nothing has spent in
+    setDayClock(() => now);
+    let mode: 'free' | 'paid' | 'none' | 'rich' = 'free';
+    const asked: { maxTokens: unknown; model: unknown; key: string | undefined }[] = [];
+    const gw = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c: Buffer) => (raw += c.toString()));
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}') as { max_tokens?: unknown; model?: unknown };
+        asked.push({ maxTokens: body.max_tokens, model: body.model, key: req.headers['x-api-key'] as string | undefined });
+        const refused = body.max_tokens === 0;
+        const headers: Record<string, string> = {};
+        if (mode === 'free' && refused) headers['aigw-spend-remaining-before-cents'] = '77875';
+        if (mode === 'paid' && !refused) headers['aigw-spend-remaining-cents'] = '50000';
+        if (mode === 'rich') headers['aigw-spend-remaining-before-cents'] = '300000';
+        res.writeHead(refused ? 400 : 200, { 'content-type': 'application/json', ...headers });
+        res.end(refused ? '{"message":"max_tokens field is required"}' : '{"type":"message","content":[]}');
+      });
+    });
+    await new Promise<void>((r) => gw.listen(0, '127.0.0.1', r));
+    const envWas = { base: process.env['ANTHROPIC_BASE_URL'], key: process.env['ANTHROPIC_API_KEY'], token: process.env['ANTHROPIC_AUTH_TOKEN'], dir: process.env['CLAUDE_CONFIG_DIR'] };
+    const emptyConfig = mkdtempSync(join(tmpdir(), 'conductor-verify-247-'));
+    process.env['CLAUDE_CONFIG_DIR'] = emptyConfig;
+    delete process.env['ANTHROPIC_AUTH_TOKEN'];
+    process.env['ANTHROPIC_BASE_URL'] = `http://127.0.0.1:${(gw.address() as { port: number }).port}`;
+    process.env['ANTHROPIC_API_KEY'] = 'verify-key-247';
+    const listWas = modelSources.gateway;
+    modelSources.gateway = async () => ({ host: 'gw.test', models: [{ id: 'us.anthropic.claude-opus-5-5[1m]' }, { id: 'us.anthropic.claude-opus-5-5' }] });
+
+    const readNow = () => send<GatewayBalanceResponse>('POST', '/api/spend/gateway-balance', {});
+    const budget = (v: string | null) => send('PATCH', '/api/settings', { settings: { [GATEWAY_BUDGET_KEY]: v } });
+    const stored = (): MonthCorrection | null => monthCorrection();
+    addCostToday(db, 100);
+    check('as counted, with no budget set: the month is the sum of its days', near(costMonth(db), 100) && stored() === null);
+
+    const off = await readNow();
+    check('with no gateway budget, nothing is read and it says so', off.status === 200 && off.body.outcome === 'off' && asked.length === 0 && stored() === null, JSON.stringify(off.body));
+
+    // ── set the budget: it reads at once, for free ──
+    await budget('2000');
+    check('setting the budget reads the balance at once', await until(() => stored()?.read !== undefined));
+    const first = stored();
+    check(
+      'the month is the budget less what is left: $2,000 − $778.75 = $1,221.25, as counted $100',
+      near(first?.gatewayUsd, 1221.25) && near(first?.usd, 1121.25) && near(first?.read?.leftUsd, 778.75) && first?.read?.budgetUsd === 2000 && first?.month === '2036-12' &&
+        near(costMonth(db), 1221.25) && near(costMonthRaw(db), 100),
+      JSON.stringify(first),
+    );
+    check(
+      'it asked for 0 tokens, which the gateway refuses before any model runs, on a served model without [1m], with the credential',
+      asked.length === 1 && asked[0]!.maxTokens === 0 && asked[0]!.model === 'us.anthropic.claude-opus-5-5' && asked[0]!.key === 'verify-key-247',
+      JSON.stringify(asked),
+    );
+    check('a fresh tab has it from the snapshot', near((await get<Snapshot>('/api/snapshot')).body.monthCorrection?.read?.leftUsd, 778.75));
+    addCostToday(db, 10);
+    check('spend after a read adds on top, until the next one', near(costMonth(db), 1231.25));
+
+    // ── a gateway that only says on an answer that ran ──
+    mode = 'paid';
+    asked.length = 0;
+    const paid = await readNow();
+    check(
+      'no balance on the refused one: it asks once more for 1 token, and reads that',
+      paid.body.outcome === 'read' && asked.map((a) => a.maxTokens).join(',') === '0,1' && near(paid.body.costMonth, 1500) && near(paid.body.counted, 110) &&
+        /\$500\.00 left of \$2,000\.00, so this month is \$1,500\.00/.test(paid.body.said),
+      JSON.stringify(paid.body),
+    );
+
+    // ── reads that fail change nothing ──
+    mode = 'none';
+    const none = await readNow();
+    check('a gateway that never says: failed, and the month stays as last read', none.body.outcome === 'failed' && /says nothing of its balance/.test(none.body.said) && near(costMonth(db), 1500), JSON.stringify(none.body));
+    mode = 'rich';
+    const rich = await readNow();
+    check('more left than the budget is a budget set wrong: failed, and nothing changes', rich.body.outcome === 'failed' && /\$3,000\.00 left, more than the \$2,000\.00 budget/.test(rich.body.said) && near(costMonth(db), 1500), rich.body.said);
+    await new Promise<void>((r) => gw.close(() => r()));
+    const gone = await readNow();
+    check('a gateway that can\'t be reached: failed, and nothing changes', gone.body.outcome === 'failed' && near(costMonth(db), 1500), gone.body.said);
+    process.env['ANTHROPIC_BASE_URL'] = 'https://api.anthropic.com';
+    const direct = await readNow();
+    check('Claude straight to api.anthropic.com has no balance to read, and none is asked for', direct.body.outcome === 'failed' && /no gateway balance/.test(direct.body.said), direct.body.said);
+
+    // ── the budget's rule, and clearing it ──
+    const bad = await Promise.all(['lots', '0', '-5', '2000000'].map((v) => budget(v)));
+    check('a budget that is not dollars above 0 is a 400', bad.every((r) => r.status === 400) && readSettings()[GATEWAY_BUDGET_KEY] === '2000', bad.map((r) => r.status).join(' '));
+    await budget(null);
+    const cleared = await readNow();
+    check('cleared, it reads no more, and the month keeps its last read', cleared.body.outcome === 'off' && near(costMonth(db), 1500) && stored()?.read?.leftUsd === 500);
+
+    // ── a new month starts as counted ──
+    now = new Date(2037, 0, 1, 0, 0, 20);
+    check("December's read is not January's", monthCorrection() === null);
+
+    patchSettings({ [MONTH_CORRECTION_KEY]: null });
+    modelSources.gateway = listWas;
+    if (envWas.base === undefined) delete process.env['ANTHROPIC_BASE_URL']; else process.env['ANTHROPIC_BASE_URL'] = envWas.base;
+    if (envWas.key === undefined) delete process.env['ANTHROPIC_API_KEY']; else process.env['ANTHROPIC_API_KEY'] = envWas.key;
+    if (envWas.token !== undefined) process.env['ANTHROPIC_AUTH_TOKEN'] = envWas.token;
+    if (envWas.dir === undefined) delete process.env['CLAUDE_CONFIG_DIR']; else process.env['CLAUDE_CONFIG_DIR'] = envWas.dir;
+    rmSync(emptyConfig, { recursive: true, force: true });
+    setDayClock();
+    db.prepare("DELETE FROM cost_daily WHERE day >= '2036-12-01'").run();
   }
 
   console.log('\n39 · a project\'s colour bar, a key of the palette or auto (Amendment 210)');

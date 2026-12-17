@@ -153,6 +153,45 @@ export function claudeSource(): Promise<ClaudeSourceResponse> {
   });
 }
 
+/**
+ * The headers an AI gateway says what is left of its budget in, in cents (Amendment 247): after the
+ * request, and before it, which is the same for one refused before it ran.
+ */
+export const BALANCE_HEADERS = ['aigw-spend-remaining-cents', 'aigw-spend-remaining-before-cents'] as const;
+
+/**
+ * What the AI gateway has left of its budget, in dollars, or null when it doesn't say (Amendment 247).
+ * Read from the headers of a message asking for 0 tokens, which the gateway refuses before it runs a
+ * model and so costs nothing; if that answer carries none, one asking for 1, which costs a fraction
+ * of a cent. On a served model: the gateway refuses a name it doesn't know before it says its balance.
+ * The answer's body is never read, as it can echo what was sent. Throws without a gateway in front.
+ */
+export async function askBalance(): Promise<number | null> {
+  const { base, headers } = endpoint();
+  const host = hostOf(base);
+  if (host === 'api.anthropic.com') throw new Error('Claude goes straight to api.anthropic.com, which has no gateway balance to read');
+  const served = (await modelSources.gateway()).models.map((m) => m.id);
+  const model = served.find((id) => isClaude(id) && !/\[1m\]$/i.test(id)) ?? served[0];
+  if (!model) throw new Error(`${host} lists no models to ask about`);
+  for (const maxTokens of [0, 1]) {
+    const res = await fetch(`${base}/v1/messages`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ model, max_tokens: maxTokens, messages: [{ role: 'user', content: '.' }] }),
+      signal: AbortSignal.timeout(ASK_TIMEOUT_MS),
+    });
+    void res.body?.cancel().catch(() => {});
+    for (const name of BALANCE_HEADERS) {
+      const raw = res.headers.get(name);
+      const cents = raw === null ? NaN : Number(raw.trim());
+      if (raw !== null && raw.trim() !== '' && Number.isFinite(cents) && cents >= 0) return cents / 100;
+    }
+    // A refused login won't say on a second try either.
+    if (res.status === 401 || res.status === 403) break;
+  }
+  return null;
+}
+
 /** Exported so session/verify.ts can read a served list from a local server (Amendment 120). */
 export async function askGateway(): Promise<{ host: string; models: ServedModel[] }> {
   const { base, headers } = endpoint();

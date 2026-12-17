@@ -2947,11 +2947,49 @@ await (async () => {
   const settings = src('../settings/route.tsx');
   check('Settings draws the line under the monthly budget, once the daemon says a month', /\{costMonth !== null && <MonthCorrectionLine costMonth=\{costMonth\} correction=\{correction\} \/>\}/.test(settings));
   check('its links and field have their look', /\.st-link \{/.test(src('../settings/settings.css')) && /\.st-monthfix-input \{/.test(src('../settings/settings.css')));
+  // Read from the gateway's balance (Amendment 247): what it had left of which budget, and when.
+  {
+    const { GatewayBudgetField } = await import('../shell/monthfix.js');
+    const { gatewayBudgetDraft } = await import('../shell/spend.js');
+    const read: MonthCorrection = { month: '2026-11', usd: 217.0, gatewayUsd: 1221.25, at: new Date(2026, 10, 9, 14, 5).toISOString(), read: { leftUsd: 778.75, budgetUsd: 2000 } };
+    check(
+      'a month read from the gateway says what it has left of which budget, and when it was read',
+      monthCorrectionTitle(read, now) === "the AI gateway's: $778.75 left of $2,000.00, read 14:05" &&
+        monthCorrectionWords(1221.25, read, now) === "this month $1221.25 (the AI gateway's: $778.75 left of $2,000.00, read 14:05; $1004.25 counted)",
+      monthCorrectionWords(1221.25, read, now),
+    );
+    check('and the status bar\'s hover says the same under the month', bar(1221.25, null, read).includes("\nthe AI gateway's: $778.75 left of $2,000.00, read 14:05\""));
+    check(
+      "the gateway's budget as typed: dollars above 0, $ and commas allowed, empty for none",
+      JSON.stringify(gatewayBudgetDraft('2000')) === '{"value":2000}' && JSON.stringify(gatewayBudgetDraft(' $2,000 ')) === '{"value":2000}' && JSON.stringify(gatewayBudgetDraft('')) === '{"value":null}' &&
+        'problem' in gatewayBudgetDraft('0') && 'problem' in gatewayBudgetDraft('lots') && 'problem' in gatewayBudgetDraft('2000000'),
+    );
+    const unset = text(renderToStaticMarkup(createElement(GatewayBudgetField, { stored: null, write: () => {} })));
+    const set = text(renderToStaticMarkup(createElement(GatewayBudgetField, { stored: '2000', write: () => {} })));
+    check(
+      'its field: the gateway\'s monthly budget, and unset, what setting it does',
+      unset.includes("the AI gateway's monthly budget, in dollars — empty not to read its balance") && /aria-label="the AI gateway's monthly budget, in dollars"[^>]*value=""/.test(unset) &&
+        unset.includes('read this month from the gateway itself, every 15 minutes') && !unset.includes('read now'),
+      unset,
+    );
+    check(
+      'set, it says it reads every 15 minutes, what stays as counted, and offers read now',
+      /value="2000"/.test(set) && set.includes('every 15 minutes and sets this month to the budget less that') && set.includes("Each engine's, project's and agent's spend stays as Conductor counts it.") &&
+        set.includes('<button type="button" class="st-link">read now</button>'),
+      set,
+    );
+    check(
+      'Settings draws it under the month, from the setting, and read now posts to the daemon',
+      /<GatewayBudgetField stored=\{gatewayBudget\} write=\{\(v\) => writeSetting\(GATEWAY_BUDGET_KEY, v\)\} \/>/.test(settings) && /const gatewayBudget = useSetting\(GATEWAY_BUDGET_KEY\);/.test(settings) &&
+        /api<GatewayBalanceResponse>\('\/api\/spend\/gateway-balance', \{ method: 'POST' \}\)/.test(src('../shell/monthfix.tsx')),
+    );
+  }
   // Lit in a box of its own, not one more dim line under the budgets, where it was hard to find (Amendment 245).
   check(
     'the line is in a lit box, not dim, closed and open alike',
     shown.startsWith('<p class="st-monthfix">') && offer.startsWith('<p class="st-monthfix">') && field.startsWith('<p class="st-monthfix" role="group"') &&
-      !src('../shell/monthfix.tsx').includes('st-dim') &&
+      // The month's line itself; the gateway budget's field below it has the dim notes every field has (Amendment 247).
+      !/export function MonthCorrectionLine[\s\S]*?\n\}\n/.exec(src('../shell/monthfix.tsx'))![0].includes('st-dim') &&
       /\.st-monthfix \{[^}]*border: 1px solid color-mix\(in srgb, var\(--live\) 45%, transparent\);[^}]*background: color-mix\(in srgb, var\(--live\) 12%, var\(--surf2\)\);[^}]*color: var\(--ink\);/.test(src('../settings/settings.css')),
     shown,
   );

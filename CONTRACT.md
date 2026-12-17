@@ -200,6 +200,42 @@ path; and precedence is `deny` > `defer` > `ask` > `allow`.
 because Amendment 148 was published first from another session. Their commit messages keep the
 old numbers.*
 
+### Amendment 247 — **The fleet's month is read from the AI gateway's balance**
+
+Asked 16 Dec: *"why is my cost this month so different then AI Gateway"*, then *"add the fix"*. Conductor prices
+tokens at Claude Code's built-in rates; the gateway bills about 18% more, steadily (1.17 from 9 to 14 Dec, 1.20
+from 14 to 16 Dec), so Amendment 206's typed correction drifted again from the next run. Every gateway answer
+carries `aigw-spend-remaining-cents` (after) or `aigw-spend-remaining-before-cents` (before), what is left of
+the tenant's budget.
+
+- **The budget, a setting.** `conductor.gatewayBudget` (`GATEWAY_BUDGET_KEY`, rule `gatewayBudgetProblem`:
+  dollars above 0), set in Settings under the month's line (`GatewayBudgetField`, `shell/monthfix.tsx`).
+- **The read.** `askBalance` (`session/models.ts`, beside the credential, which never leaves that file) posts a
+  message asking for `max_tokens: 0` on the first served Claude id without `[1m]`. The gateway refuses it
+  before any model runs and still says the balance, so a read costs nothing; with no header on that answer it
+  asks once for 1 token. The body is never read. It refuses without a gateway in front (`api.anthropic.com`).
+- **The month.** `session/balance.ts` reads it every 15 minutes, at start and when the budget changes
+  (`startBalance`, from `routes/spend.ts`), and writes Amendment 206's correction with `gatewayUsd` = budget −
+  left and a new optional `read: { leftUsd, budgetUsd }` (`MonthCorrection`). So the status bar, Settings and
+  the fleet's monthly budget read the gateway's figure through the paths that already read a correction. A
+  read that fails, or a balance above the budget, changes nothing and says why. `POST /api/spend/gateway-balance`
+  reads now (Settings' **read now**) and answers `{ outcome, said, costMonth, counted, monthCorrection }`.
+- **Words.** With `read`, the line and the **\*** hover say *the AI gateway's: $778.75 left of $2,000.00, read
+  19:30*, and the line ends *; $1004.29 counted*.
+
+*Not done:* the engines', routes', projects' and agents' spend stay as counted, so the Claude and Claude · us
+budgets still read Conductor's count; the gateway's balance is one figure for the token and can't be shared
+out. Pricing each run at the gateway's rate was offered and not built.
+
+**Verified:** `session/verify.ts` §38b, against a gateway on this machine: no budget reads nothing; setting
+$2,000 reads at once, with 0 tokens, on `us.anthropic.claude-opus-5-5` (not its `[1m]`), with the credential,
+and the month is $1,221.25 over $100 counted; spend adds on top until the next read; a gateway that says only on
+an answer that ran is asked again for 1 token; no header, a balance above the budget, a gateway down and
+`api.anthropic.com` each fail and change nothing; the budget's rule; cleared, it reads no more; January starts
+as counted. `lib/verify.ts` §52: the words and hover, the budget as typed, the field unset and set, and that
+Settings draws it and **read now** posts. Amendment 245's check now looks at the month's line alone, as the
+field below it has the dim notes every field has.
+
 ### Amendment 246 — **A Codex message quoting U+2028 or U+2029 no longer ends the session**
 
 Asked 16 Dec: *"failed — session_error: Codex App Server returned invalid JSON."* A Codex agent had written Go
