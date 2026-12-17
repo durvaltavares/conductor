@@ -115,9 +115,18 @@ export function signedMoney(usd: number): string {
   return `${usd < 0 ? '−' : '+'}$${Math.abs(usd).toFixed(2)}`;
 }
 
-/** What the mark says on hover: `corrected +$12.40 to match the AI gateway, set 9 Nov 14:05`. */
+/**
+ * What the mark says on hover: `corrected +$12.40 to match the AI gateway, set 9 Nov 14:05`, or when read
+ * from the gateway's balance (Amendment 247) `the AI gateway's: $778.75 left of $2,000.00, read 19:30`.
+ */
 export function monthCorrectionTitle(c: MonthCorrection, now: Date = new Date()): string {
+  if (c.read) return `the AI gateway's: ${dollars(c.read.leftUsd)} left of ${dollars(c.read.budgetUsd)}, read ${fmtStamp(c.at, now)}`;
   return `corrected ${signedMoney(c.usd)} to match the AI gateway, set ${fmtStamp(c.at, now)}`;
+}
+
+/** Dollars with thousands: `$1,221.25`. */
+function dollars(usd: number): string {
+  return `$${usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 /** A month's hover, and on the line under it what the correction is, when there is one. */
@@ -134,12 +143,23 @@ export function monthCorrectionWords(costMonth: number, c: MonthCorrection | nul
   const month = `this month $${costMonth.toFixed(2)}`;
   if (c === null) return month;
   const counted = Math.max(0, costMonth - c.usd);
+  if (c.read) return `${month} (${monthCorrectionTitle(c, now)}; $${counted.toFixed(2)} counted)`;
   return `${month} (corrected ${signedMoney(c.usd)} from $${counted.toFixed(2)} counted, set ${fmtStamp(c.at, now)})`;
 }
 
 /** Under the tables by provider, while the fleet's month is corrected: they are not. */
 export function providerCorrectionNote(c: MonthCorrection): string {
   return `The fleet's month is corrected ${signedMoney(c.usd)} to match the gateway; the rows below are as counted.`;
+}
+
+/** The gateway's monthly budget as typed (Amendment 247): the dollars, null for none, or why not. */
+export function gatewayBudgetDraft(draft: string): { value: number | null } | { problem: string } {
+  const t = draft.trim().replace(/^\$/, '').replace(/,/g, '').trim();
+  if (t === '') return { value: null };
+  const n = Number(t);
+  return Number.isFinite(n) && n > 0 && n <= MONTH_CORRECTION_MAX
+    ? { value: n }
+    : { problem: `The gateway's monthly budget, in dollars, more than 0 and up to ${MONTH_CORRECTION_MAX.toLocaleString('en-US')}.` };
 }
 
 /** The gateway's figure as typed (`52.40`, `$1,052.40`): the dollars, or why not. */

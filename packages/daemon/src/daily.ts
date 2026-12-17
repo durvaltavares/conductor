@@ -4,7 +4,7 @@
  * stopped or paused. "Today" is local, midnight to midnight, as `cost_daily` counts it.
  */
 
-import { MONTH_CORRECTION_KEY, PROVIDER_BUDGETS_KEY, monthCorrectionProblem, parseProviderBudgets, providerBudgetsProblem } from '@conductor/shared';
+import { GATEWAY_BUDGET_KEY, MONTH_CORRECTION_KEY, PROVIDER_BUDGETS_KEY, gatewayBudgetProblem, monthCorrectionProblem, parseProviderBudgets, providerBudgetsProblem } from '@conductor/shared';
 import type { Db } from './db/index.js';
 import { hub } from './hub.js';
 import { localDay, spendFigures } from './session/store.js';
@@ -51,6 +51,9 @@ settingRule(MONTHLY_KEY, (v) => monthlyBudgetProblem(Number(v)));
  * only, so an earlier month's is ignored and left, never removed at the turn.
  */
 settingRule(MONTH_CORRECTION_KEY, monthCorrectionProblem);
+
+/** The gateway's monthly budget (Amendment 247): set, the month is read from its balance (`session/balance.ts`). */
+settingRule(GATEWAY_BUDGET_KEY, gatewayBudgetProblem);
 
 /**
  * A monthly budget for each engine and each Claude route (Amendment 188), beside the fleet's: one

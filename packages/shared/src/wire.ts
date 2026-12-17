@@ -1232,6 +1232,21 @@ export interface MonthCorrection {
   usd: number;
   gatewayUsd: number;
   at: string;
+  /**
+   * Set when it was read from the gateway's balance rather than typed (Amendment 247): what the gateway
+   * said it had left, and the monthly budget `gatewayUsd` is that budget less.
+   */
+  read?: { leftUsd: number; budgetUsd: number };
+}
+
+/** POST /api/spend/gateway-balance (Amendment 247): the gateway's balance read now. */
+export interface GatewayBalanceResponse {
+  /** `read`, or why not: no budget set, no gateway in front of Claude, or what went wrong. */
+  outcome: 'read' | 'off' | 'failed';
+  said: string;
+  costMonth: number;
+  counted: number;
+  monthCorrection: MonthCorrection | null;
 }
 
 /** POST /api/spend/month-correction (Amendment 206): the gateway's figure for this month, or null to clear the correction. */

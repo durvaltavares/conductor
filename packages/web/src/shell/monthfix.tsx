@@ -6,16 +6,18 @@
  * The daemon keeps the difference as a correction for this local month and counts on top of it;
  * these show it. The status bar's month wears a mark that says, on hover, by how much and when;
  * Settings, under the monthly budget, sets, changes and clears it; and the tables by provider say
- * that their rows are as counted. No stylesheet here, so lib/verify.ts renders them.
+ * that their rows are as counted. With the gateway's budget set, the month is read from its balance
+ * instead (Amendment 247). No stylesheet here, so lib/verify.ts renders them.
  */
 
 import { useState } from 'react';
-import type { MonthCorrection, MonthCorrectionResponse } from '@conductor/shared';
+import type { GatewayBalanceResponse, MonthCorrection, MonthCorrectionResponse } from '@conductor/shared';
 import { api } from '../lib/feed.js';
 import { errorText } from '../lib/errors.js';
 import {
   MONTH_CORRECTED_MARK,
   MONTH_TITLE,
+  gatewayBudgetDraft,
   gatewayDraft,
   monthCorrectionWords,
   monthMeter,
@@ -159,6 +161,81 @@ export function MonthCorrectionLine({
         </p>
       )}
       {(problem ?? error) && <p className="st-err">{problem ?? error}</p>}
+    </>
+  );
+}
+
+/** Reads the gateway's balance now and sets the month from it (Amendment 247). */
+export function readGatewayBalance(): Promise<GatewayBalanceResponse> {
+  return api<GatewayBalanceResponse>('/api/spend/gateway-balance', { method: 'POST' });
+}
+
+/**
+ * The gateway's monthly budget (Amendment 247), under the month's line: set, the daemon reads what the
+ * gateway has left every 15 minutes and the month is the budget less that. `stored` is the setting,
+ * `write` sets it (null clears), and `read` is `readGatewayBalance` on the page.
+ */
+export function GatewayBudgetField({
+  stored,
+  write,
+  read = readGatewayBalance,
+}: {
+  stored: string | null;
+  write: (value: string | null) => void;
+  read?: () => Promise<{ said: string }>;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  const parsed = draft === null ? null : gatewayBudgetDraft(draft);
+  const problem = parsed !== null && 'problem' in parsed ? parsed.problem : null;
+  const commit = (): void => {
+    if (parsed === null || 'problem' in parsed) return;
+    write(parsed.value === null ? null : String(parsed.value));
+    setDraft(null);
+    setSaid(null);
+  };
+  const now = async (): Promise<void> => {
+    setBusy(true);
+    try {
+      setSaid((await read()).said);
+    } catch (err) {
+      setSaid(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <label className="st-field">
+        <span>the AI gateway's monthly budget, in dollars — empty not to read its balance</span>
+        <input
+          inputMode="decimal"
+          aria-label="the AI gateway's monthly budget, in dollars"
+          value={draft ?? stored ?? ''}
+          placeholder="none"
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commit();
+            else if (e.key === 'Escape') setDraft(null);
+          }}
+        />
+      </label>
+      {problem ? (
+        <p className="st-err">{problem}</p>
+      ) : stored ? (
+        <p className="st-dim">
+          Conductor reads what the gateway has left every 15 minutes and sets this month to the budget less that, which
+          is what the gateway bills. Each engine's, project's and agent's spend stays as Conductor counts it.{' '}
+          <button type="button" className="st-link" disabled={busy} onClick={() => void now()}>
+            {busy ? 'reading…' : 'read now'}
+          </button>
+          {said !== null && <> · {said}</>}
+        </p>
+      ) : (
+        <p className="st-dim">Set it to read this month from the gateway itself, every 15 minutes, rather than typing its figure in.</p>
+      )}
     </>
   );
 }
