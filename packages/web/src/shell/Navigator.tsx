@@ -87,7 +87,7 @@ import {
   type NavPart,
   type NavProject,
 } from './navtree.js';
-import { NavTags, navTagWords } from './navtags.js';
+import { NavFailureTag, NavTags, navTagWords } from './navtags.js';
 import { NAV_PANEL, usePanel } from './panels.js';
 import { Splitter } from './Splitter.js';
 import { SourceMark } from './SourceMark.js';
@@ -482,10 +482,11 @@ function JobGroup({
             )}
             <span className="sh-nav-n">{job.agents.length}</span>
             {/* The stack's headline, the Fleet card's rule (Amendment 194). */}
-            <NavTags tags={job.tags} needs={job.needs} />
+            <NavTags tags={job.tags} needs={job.needs} hideFailure />
             <NavMeter budget={job.budget} whose="its agents' daily budgets together" />
             {job.needs > 0 && <span className="sh-nav-need">{job.needs}</span>}
           </button>
+          <NavFailureTag tags={job.tags} failures={job.failures} />
           <RenameButton name={job.label} onClick={() => setRenaming(true)} />
         </div>
       )}
@@ -941,9 +942,10 @@ function ProjectNode({
           >
             <span className="sh-nav-label">{project.name}</span>
             {/* The project's headline, as its Fleet card's (Amendment 194). */}
-            <NavTags tags={project.tags} needs={needs} />
+            <NavTags tags={project.tags} needs={needs} hideFailure />
             {needs > 0 && <span className="sh-nav-need">{needs}</span>}
           </button>
+          <NavFailureTag tags={project.tags} failures={project.failures} />
           <RenameButton name={project.name} onClick={() => setRenaming(true)} />
         </div>
       )}

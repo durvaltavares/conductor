@@ -111,6 +111,28 @@ export interface NavFold {
 /** What a job's group draws, in order: an agent's row, or a fold of helpers. */
 export type NavRow = { kind: 'agent'; agent: NavAgent } | { kind: 'fold'; fold: NavFold };
 
+export interface NavFailure {
+  agentId: string;
+  label: string;
+  at: string | null;
+  reason: string;
+}
+
+/** Failure text can include command output and credentials. Show only known reasons. */
+function failureReason(alert: Alert | undefined): string {
+  if (alert?.cause === 'claude_session_missing' || /^No conversation found with session ID\b/i.test(alert?.detail ?? '')) {
+    return 'Claude conversation missing';
+  }
+  switch (alert?.cause) {
+    case 'claude_session_recovery_failed': return 'Claude conversation recovery failed';
+    case 'folder_gone': return 'Working folder unavailable';
+    case 'launch_failed': return 'Agent failed to start';
+    case 'resume_failed': return 'Agent failed to resume';
+    case 'budget_exhausted': return 'Budget exhausted';
+    default: return 'Failure details unavailable';
+  }
+}
+
 /** One job's agents in a project (Amendment 86). */
 export interface NavJob {
   id: string;
@@ -135,6 +157,7 @@ export interface NavJob {
    * finished, done, failed, paused… Filled by `navTree`; `groupByJob` alone leaves it empty.
    */
   tags: HeadTag[];
+  failures: NavFailure[];
 }
 
 export interface NavNeed {
@@ -182,6 +205,7 @@ export interface NavProject {
   actions: NavActionGroup[];
   /** Its headline, the Fleet card's own (`headlineTags`, Amendment 194). */
   tags: HeadTag[];
+  failures: NavFailure[];
 }
 
 /** A folder's last segment, so `~/src/app/` reads `app`. */
@@ -234,6 +258,18 @@ export function navTree(
   return projects.map((p) => {
     const tabs = agentTabs(agents, p.id, jobOrder, pending, alerts, now);
     const label = (agentId: string, role: string): string => tabs.find((t) => t.id === agentId)?.label ?? role;
+    const latest = new Map<string, Alert>();
+    for (const alert of alerts) {
+      if (alert.projectId !== p.id || (alert.kind !== 'failed' && alert.kind !== 'budget')) continue;
+      for (const id of alert.agentIds) {
+        const previous = latest.get(id);
+        if (!previous || Date.parse(alert.since) >= Date.parse(previous.since)) latest.set(id, alert);
+      }
+    }
+    const failures = agents.filter((a) => a.projectId === p.id && a.status === 'failed').map((a) => {
+      const alert = latest.get(a.id);
+      return { agentId: a.id, label: label(a.id, a.role), at: alert?.since || a.endedAt, reason: failureReason(alert) };
+    });
 
     const requests: NavNeed[] = pending
       .filter((r) => r.projectId === p.id)
@@ -285,6 +321,7 @@ export function navTree(
       jobs: groups.map((j) => ({
         ...j,
         rows: foldHelpers(j.agents, agents),
+        failures: failures.filter((failure) => j.agents.some((a) => a.id === failure.agentId)),
         tags: tagsOf((a) => a.projectId === p.id && a.jobId === j.id, (r) => j.agents.some((a) => a.id === r.agentId), unseenOf(j)),
       })),
       needsRows: [...requests, ...stopped],
@@ -298,6 +335,7 @@ export function navTree(
         blocked: groupBlocked(g, agents),
       })),
       tags: tagsOf((a) => a.projectId === p.id, (r) => r.projectId === p.id, groups.flatMap(unseenOf)),
+      failures,
     };
   });
 }
@@ -328,6 +366,7 @@ export function groupByJob(
         ...(job?.recurringId ? { recurringId: job.recurringId } : {}),
         budget: null,
         tags: [],
+        failures: [],
       };
       out.set(a.jobId, g);
     }

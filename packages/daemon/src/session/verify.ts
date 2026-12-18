@@ -1765,9 +1765,57 @@ async function main(): Promise<void> {
   runs[beforeGone]?.finish({ cost: 0, isError: true, errors: [`${GONE}\n    at resume`] });
   await until(() => open('failed').some((a) => a.agentIds[0] === 'agt_gone'));
   const lost = failedStatuses('agt_gone').at(-1);
-  check("a failure the SDK explains carries its words, not just 'error'", lost?.error === 'error' && lost.detail === GONE, JSON.stringify(lost));
+  check("a failure the SDK explains carries its words, not just 'error'", lost?.error === 'claude_session_missing' && lost.detail?.includes(GONE) === true && lost.detail?.includes('Start a new agent') === true, JSON.stringify(lost));
   const goneAlert = open('failed').find((a) => a.agentIds[0] === 'agt_gone');
-  check('and so does its alert', goneAlert?.detail === GONE, JSON.stringify(goneAlert));
+  check('and so does its alert', goneAlert?.detail?.includes(GONE) === true && runs.length === beforeGone + 1, JSON.stringify(goneAlert));
+
+  const scopeFor = (agentId: string) => ({ projectId, jobId: 'job_alerts', agentId });
+  const recoverFrom = async (id: string, error?: string) => {
+    fixture(id, 'job_alerts', { role: 'resumer', sdkSessionId: id, costUsd: 5,
+      autonomy: { ...DEFAULT_AUTONOMY, budgetUsd: 9, disallowedTools: ['Write'] } });
+    eventLog().emit(scopeFor(id), { kind: 'user_text', text: 'Summarize the inventory.' });
+    eventLog().emit(scopeFor(id), { kind: 'text', text: 'Inventory already collected.' });
+    const at = runs.length;
+    await send('POST', `/api/agents/${id}/message`, { text: 'Write the remaining summary.' });
+    await until(() => runs.length === at + 1);
+    runs[at]!.finish({ cost: 0, isError: true, errors: [error ?? `No conversation found with session ID: ${id}`] });
+    return at;
+  };
+  const recoveryAt = await recoverFrom('agt_recover_conversation');
+  await until(() => !!runs[recoveryAt + 1]?.prompts.length);
+  const fresh = runs[recoveryAt + 1]!;
+  const recoveryPrompt = fresh.prompts[0] ?? '';
+  check('missing Claude conversation recovers once with saved prose and the pending request',
+    fresh.options.resume === undefined && recoveryPrompt.includes('Inventory already collected.') &&
+    recoveryPrompt.includes('Write the remaining summary.') && recoveryPrompt.includes('Do not replay tool calls') &&
+    fresh.options.disallowedTools?.includes('Write') === true && getAgent(db, 'agt_recover_conversation')?.autonomy.budgetUsd === 9 &&
+    getAgent(db, 'agt_recover_conversation')?.sdkSessionId === 'agt_recover_conversation');
+  fresh.finish({ cost: 1 });
+  await until(() => getAgent(db, 'agt_recover_conversation')?.status === 'done');
+  const recovered = getAgent(db, 'agt_recover_conversation');
+  const newSession = recovered?.sdkSessionId;
+  check('the accepted replacement is persisted and keeps previous spend', !!newSession &&
+    newSession !== 'agt_recover_conversation' && recovered?.costUsd === 6 &&
+    eventLog().conversation('agt_recover_conversation').filter((e) => e.payload.kind === 'user_text' &&
+      e.payload.text === 'Write the remaining summary.').length === 1);
+  await send('POST', '/api/agents/agt_recover_conversation/message', { text: 'Follow up.' });
+  await until(() => runs.length === recoveryAt + 3);
+  check('the next turn resumes the replacement conversation', runs[recoveryAt + 2]?.options.resume === newSession);
+  runs[recoveryAt + 2]!.finish({ cost: 2 });
+  await until(() => getAgent(db, 'agt_recover_conversation')?.status === 'done');
+  check('the replacement cumulative spend is added only by its delta', getAgent(db, 'agt_recover_conversation')?.costUsd === 7);
+
+  const failedAt = await recoverFrom('agt_replacement_failed');
+  await until(() => runs.length === failedAt + 2);
+  runs[failedAt + 1]!.finish({ cost: 0, isError: true, errors: ['Fresh startup failed.'] });
+  await until(() => getAgent(db, 'agt_replacement_failed')?.status === 'failed');
+  check('a rejected replacement keeps the previous session and gives a next step without retrying',
+    runs.length === failedAt + 2 && getAgent(db, 'agt_replacement_failed')?.sdkSessionId === 'agt_replacement_failed' &&
+    failedStatuses('agt_replacement_failed').at(-1)?.detail?.includes('Fresh-session recovery failed: Fresh startup failed.') === true);
+  const authAt = await recoverFrom('agt_unrelated_resume_error', 'Authentication failed');
+  await until(() => getAgent(db, 'agt_unrelated_resume_error')?.status === 'failed');
+  check('unrelated errors do not start a replacement conversation', runs.length === authAt + 1 &&
+    failedStatuses('agt_unrelated_resume_error').at(-1)?.detail === 'Authentication failed');
 
   // A run that can't even start: what it threw goes on the one failed status there is.
   fixture('agt_throws', 'job_alerts', { role: 'launcher', sdkSessionId: 'sess_throws', autonomy: DEFAULT_AUTONOMY });
