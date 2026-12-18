@@ -30,7 +30,7 @@ import { readFileSync } from 'node:fs';
 import { ORDER_KEY, SORTS, SORT_KEY, SORT_RANK, fleetSort, moveBefore, parseOrder, sortFacts, sortProjects } from '../fleet/order.js';
 import { dirRoot, parseDirRoot } from '../files/tabs.js';
 import { projectNeeds } from './describe.js';
-import { NavTags, navTagWords, navTags } from './navtags.js';
+import { NavFailureTag, NavTags, navTagWords, navTags } from './navtags.js';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { budgetOf, sumBudgets } from './autonomy.js';
@@ -382,7 +382,7 @@ console.log('\n8 · a project\'s agents are grouped by job (Amendment 86)');
   check(
     'the navigator marks it from the unseen jobs, never in amber',
     /navTree\(ordered, agents, pending, alerts, jobs, finished, toRead\)/.test(navSrc) &&
-      /<NavTags tags=\{job\.tags\} needs=\{job\.needs\} \/>/.test(navSrc) &&
+      /<NavTags tags=\{job\.tags\} needs=\{job\.needs\} hideFailure \/>/.test(navSrc) &&
       marked.jobs.find((j) => j.id === 'jOld')!.tags.some((t) => t.word === 'finished' && t.tone === 'done') &&
       marked.jobs.every((j) => j.tags.every((t) => t.tone !== 'need')),
   );
@@ -465,7 +465,7 @@ console.log('\n10 · the carry-through: filled marks and a nested repo\'s branch
   // Amendment 194: the group's tag is its headline, "N working" in the same filled is-live, drawn by NavTags.
   check(
     "a job's group gets the same filled working tag when nothing has finished yet",
-    /<NavTags tags=\{job\.tags\} needs=\{job\.needs\} \/>/.test(nav) &&
+    /<NavTags tags=\{job\.tags\} needs=\{job\.needs\} hideFailure \/>/.test(nav) &&
       /className=\{`sh-nav-tag is-\$\{t\.tone\}`\}/.test(src('./navtags.tsx')) &&
       navTree(projects, agents, [], [], jobs)[0]!.jobs.find((j) => j.id === 'jNew')!.tags.map((t) => `${t.word}/${t.tone}`).join() === '1 working/live',
   );
@@ -685,6 +685,33 @@ console.log('\n16 · a project\'s and a stack\'s status show in the navigator, a
   const failedJobs = [...jobs.slice(1), { ...jobs[0]!, status: 'failed' as const }];
   const failedTree = navTree(projects, agents.map((a) => (a.id === 'a1' ? { ...a, status: 'failed' as const } : a)), [], [], failedJobs, new Set(['jOld']))[0]!;
   check('and finished is red when that job failed', words(failedTree.tags) === '1 working/live,finished/fail' && words(jobOf(failedTree, 'jOld').tags) === 'finished/fail', words(failedTree.tags));
+  const mixedAgents = [
+    { ...agents[0]!, jobId: 'jNew', name: 'Scribe (Opus)', status: 'failed' as const },
+    { ...agents[1]!, name: 'Validator', status: 'failed' as const, endedAt: '2026-10-02T11:00:00Z' },
+    { ...agents[2]!, name: 'Analyst', status: 'paused' as const },
+    agent('recovered', 'web', 'jNew', 'Developer', 'done'),
+  ];
+  const failureAlerts = [
+    { ...alert('latest', 'web', ['a1']), since: '2026-10-02T12:00:00Z',
+      detail: 'No conversation found with session ID: hidden-session-id' },
+    { ...alert('old', 'web', ['a1']), cause: 'launch_failed', since: '2026-10-02T11:30:00Z' },
+    alert('stale', 'web', ['a3', 'recovered']),
+  ];
+  const mixed = navTree(projects, mixedAgents, [], failureAlerts, jobs)[0]!;
+  const mixedStack = jobOf(mixed, 'jNew');
+  check('Failed tags preserve priority alongside a paused agent', words(mixed.tags) === 'failed/fail,1 paused/pause' &&
+    words(mixedStack.tags) === 'failed/fail,1 paused/pause');
+  check('project and stack list only currently failed agents, by displayed name, with the newest failure time',
+    JSON.stringify(mixed.failures) === JSON.stringify(mixedStack.failures) && mixed.failures.map((f) => f.label).join() === 'Scribe (Opus),Validator' &&
+    mixed.failures[0]?.at === '2026-10-02T12:00:00Z' && mixed.failures[1]?.at === '2026-10-02T11:00:00Z');
+  const details = renderToStaticMarkup(createElement(NavFailureTag, { tags: mixed.tags, failures: mixed.failures }));
+  check('failure details use a keyboard-ready button and show only safe reasons with a fallback',
+    details.includes('<button type="button"') && details.includes('aria-expanded="false"') &&
+    details.includes('Claude conversation missing') && details.includes('Failure details unavailable') &&
+    !details.includes('hidden-session-id'));
+  const recoveredTree = navTree(projects, mixedAgents.map((a) => ({ ...a, status: 'done' as const })), [], failureAlerts, jobs)[0]!;
+  check('recovered agents leave the current failure list even while their old alerts exist',
+    recoveredTree.failures.length === 0 && jobOf(recoveredTree, 'jNew').failures.length === 0);
   check('one project headline at most, plus finished', tree.every((p) => p.tags.length >= 1 && p.tags.length <= 2 && p.tags.filter((t) => t.word !== 'finished').length === 1));
   const empty = navTree([{ id: 'e', name: 'e', path: '/e' }], agents, [], [], jobs)[0]!;
   check('a project with no agents says so quietly', words(empty.tags) === 'no agents/idle', words(empty.tags));
@@ -697,8 +724,8 @@ console.log('\n16 · a project\'s and a stack\'s status show in the navigator, a
   check('and a working stack its filled live chip', html(0, jobOf(calm[0]!, 'jNew').tags) === '<span class="sh-nav-tag is-live">1 working</span>', html(0, jobOf(calm[0]!, 'jNew').tags));
 
   const nav = src('./Navigator.tsx');
-  check('the project row draws its tags before the amber count, and its title says them', /<NavTags tags=\{project\.tags\} needs=\{needs\} \/>\s*\{needs > 0 && <span className="sh-nav-need">\{needs\}<\/span>\}/.test(nav) && /navTagWords\(project\.tags, needs\),/.test(nav));
-  check("the stack row draws them and its title says them", /<NavTags tags=\{job\.tags\} needs=\{job\.needs\} \/>/.test(nav) && /navTagWords\(job\.tags, job\.needs\)/.test(nav));
+  check('the project row draws its tags before the amber count, and its title says them', /<NavTags tags=\{project\.tags\} needs=\{needs\} hideFailure \/>\s*\{needs > 0 && <span className="sh-nav-need">\{needs\}<\/span>\}/.test(nav) && /navTagWords\(project\.tags, needs\),/.test(nav));
+  check("the stack row draws them and its title says them", /<NavTags tags=\{job\.tags\} needs=\{job\.needs\} hideFailure \/>/.test(nav) && /navTagWords\(job\.tags, job\.needs\)/.test(nav));
   const css = src('./shell.css');
   const rule = (sel: string): string => css.match(new RegExp(`${sel.replace(/\./g, '\\.')} \\{([^}]*)\\}`))?.[1] ?? '';
   check('the need and queue chips are in the theme\'s tokens, no fixed colour', /var\(--need\)/.test(rule('.sh-nav-tag.is-need')) && /var\(--queue\)/.test(rule('.sh-nav-tag.is-queue')) && !/#[0-9a-f]{3,6}\b/i.test(rule('.sh-nav-tag.is-need') + rule('.sh-nav-tag.is-queue')));

@@ -914,6 +914,14 @@ export function setAgentSession(db: Db, id: string, sdkSessionId: string): void 
   db.prepare('UPDATE agents SET sdk_session_id = ? WHERE id = ?').run(sdkSessionId, id);
 }
 
+export function claudeSessionCostBase(db: Db, id: string): number | null {
+  return row<{ claude_session_cost_base: number | null }>(db.prepare('SELECT claude_session_cost_base FROM agents WHERE id = ?').get(id))?.claude_session_cost_base ?? null;
+}
+
+export function setRecoveredClaudeSession(db: Db, id: string, sdkSessionId: string, costBase: number): void {
+  db.prepare('UPDATE agents SET sdk_session_id = ?, claude_session_cost_base = ? WHERE id = ?').run(sdkSessionId, costBase, id);
+}
+
 export function setAgentAutonomy(db: Db, id: string, autonomy: Autonomy): void {
   db.prepare('UPDATE agents SET autonomy = ? WHERE id = ?').run(JSON.stringify(normaliseAutonomy(autonomy)), id);
 }

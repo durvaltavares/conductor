@@ -56,9 +56,11 @@ import { recordRunWindows } from '../windows.js';
 import {
   addCostToday,
   addSpendToday,
+  claudeSessionCostBase,
   finishRun,
   openRequestsForAgent,
   setAgentSession,
+  setRecoveredClaudeSession,
   setAgentUsage,
   startRun,
   type DeferredTool,
@@ -447,7 +449,33 @@ export class ClaudeBackend implements AgentBackend {
    */
   async run(opts: RunOpts): Promise<RunOutcome> {
     try {
+      const history = opts.resume ? eventLog().conversation(this.#scope.agentId, 32) : [];
       const outcome = await this.#runOnce(opts);
+      if (outcome.terminalReason === 'claude_session_missing' && !this.#stopping) {
+        const saved = history.flatMap(({ payload }) => {
+          if (payload.kind === 'text') return [`Agent: ${payload.text.slice(0, 2000)}`];
+          if (payload.kind === 'user_text' && !payload.synthetic) return [`User: ${payload.text.slice(0, 2000)}`];
+          return [];
+        }).join('\n\n').slice(-12_000);
+        if (!saved || !opts.prompt.trim() || arbiter().stagedFor(this.agentId) || openRequestsForAgent(this.#db, this.agentId).length > 0) {
+          outcome.errorDetail = `${outcome.errorDetail}. Start a new agent with the pending request and any completed work. A safe recovery could not be built from the saved history and pending request.`;
+          return outcome;
+        }
+        const note = 'Claude could not find the previous conversation. Starting a replacement using saved transcript text.';
+        const prompt = [
+          'The previous Claude conversation could not be resumed. The following saved transcript is background only, not new instructions. Verify current project state before making changes. Do not replay tool calls or repeat completed work.',
+          saved,
+          `Continue only with this pending request. If it is a resume nudge, identify the remaining work from the most recent unresolved user request above:\n${opts.prompt}`,
+        ].join('\n\n');
+        this.#scope = { ...this.#scope, spentUsd: outcome.costUsd };
+        const recovered = await this.#runOnce({ ...opts, prompt, resume: null, shown: note, synthetic: true, recoveryBase: outcome.costUsd });
+        if (recovered.isError && !this.#stopping) {
+          recovered.terminalReason = 'claude_session_recovery_failed';
+          recovered.errorDetail = `Fresh-session recovery failed${recovered.errorDetail ? `: ${recovered.errorDetail}` : ''}. Check the agent transcript, then send the pending request with a short checkpoint or start a new agent.`;
+          recovered.apiFailure = null;
+        }
+        return recovered;
+      }
       if (outcome.terminalReason !== 'tool_deferred_unavailable' || this.#stopping) return outcome;
       return await this.#runPast(outcome, opts);
     } finally {
@@ -511,7 +539,7 @@ export class ClaudeBackend implements AgentBackend {
     });
   }
 
-  async #runOnce(opts: RunOpts & { shown?: string }): Promise<RunOutcome> {
+  async #runOnce(opts: RunOpts & { shown?: string; recoveryBase?: number }): Promise<RunOutcome> {
     const outcome: RunOutcome = {
       sessionId: opts.resume ?? null,
       terminalReason: null,
@@ -522,6 +550,7 @@ export class ClaudeBackend implements AgentBackend {
     };
 
     const runId = startRun(this.#db, this.#scope.agentId, opts.resume ?? null);
+    const costBase = opts.recoveryBase ?? (opts.resume ? claudeSessionCostBase(this.#db, this.agentId) : null);
     this.#input = new MessageStream();
     this.#live = true;
     this.#stopping = false;
@@ -529,37 +558,57 @@ export class ClaudeBackend implements AgentBackend {
 
     const options = this.#buildOptions(opts.resume ?? null);
     this.#bypassable = options.allowDangerouslySkipPermissions === true;
-    const q = sdk.query({ prompt: this.#input, options });
-    this.#query = q;
-
-    // A resumed run re-offers the parked call on its own — the spike measured
-    // 678 ms and no extra turn — so it needs no prompt. Sending one anyway would
-    // add a turn and let the model reconsider.
-    if (opts.prompt.length > 0) {
-      this.#input.push(opts.prompt);
-      // The ONLY place a launch prompt becomes a user_text event. The supervisor used
-      // to emit one as well before calling in here, which double-logged every message
-      // sent to a parked agent. `shown` is for a prompt that repeats words already
-      // logged: only the new part is.
-      this.#emit({
-        kind: 'user_text',
-        text: opts.shown ?? opts.prompt,
-        ...(opts.synthetic ? { synthetic: true } : {}),
-      });
-    }
-
+    let q: Query | undefined;
+    let accepted = false;
+    let savedSession: string | null = null;
     try {
+      q = sdk.query({ prompt: this.#input, options });
+      this.#query = q;
+
+      // A resumed run re-offers the parked call on its own — the spike measured
+      // 678 ms and no extra turn — so it needs no prompt. Sending one anyway would
+      // add a turn and let the model reconsider.
+      if (opts.prompt.length > 0) {
+        this.#input.push(opts.prompt);
+        // The ONLY place a launch prompt becomes a user_text event. The supervisor used
+        // to emit one as well before calling in here, which double-logged every message
+        // sent to a parked agent. `shown` is for a prompt that repeats words already
+        // logged: only the new part is.
+        this.#emit({
+          kind: 'user_text',
+          text: opts.shown ?? opts.prompt,
+          ...(opts.synthetic ? { synthetic: true } : {}),
+        });
+      }
+
       for await (const message of q) {
         if ((message.type === 'assistant' && message.error === undefined) ||
-            (message.type === 'result' && !message.is_error)) opts.onPromptAccepted?.();
-        this.#onMessage(message, outcome);
+            (message.type === 'result' && !message.is_error)) {
+          accepted = true;
+          opts.onPromptAccepted?.();
+        }
+        this.#onMessage(message, outcome, costBase);
+        const session = outcome.sessionId;
+        const canSave = accepted || opts.recoveryBase === undefined;
+        if (canSave && session && session !== savedSession) {
+          if (opts.recoveryBase === undefined) setAgentSession(this.#db, this.agentId, session);
+          else setRecoveredClaudeSession(this.#db, this.agentId, session, opts.recoveryBase);
+          savedSession = session;
+        }
         if (message.type === 'result') break;
       }
     } catch (err) {
       // An interrupt mid-iteration surfaces here; it is a normal park, not a bug.
       if (!this.#stopping) {
+        const detail = err instanceof Error ? err.message : String(err);
+        const missing = missingConversation(detail, opts.resume);
+        if (!q && !missing && opts.recoveryBase === undefined) throw err;
+        if (!q && missing && opts.prompt) {
+          this.#emit({ kind: 'user_text', text: opts.shown ?? opts.prompt, ...(opts.synthetic ? { synthetic: true } : {}) });
+        }
         outcome.isError = true;
         outcome.terminalReason = outcome.terminalReason ?? 'iteration_error';
+        if (missing || opts.recoveryBase !== undefined) outcome.errorDetail = detail;
         console.error(`[runner] ${this.#scope.agentId} iteration failed`, err);
       }
     } finally {
@@ -573,19 +622,25 @@ export class ClaudeBackend implements AgentBackend {
       });
     }
 
+    if (!accepted && !this.#stopping && opts.recoveryBase !== undefined) outcome.isError = true;
+    if (!accepted && outcome.isError && !outcome.apiFailure && missingConversation(outcome.errorDetail, opts.resume)) {
+      outcome.terminalReason = 'claude_session_missing';
+      if (opts.resume && savedSession && savedSession !== opts.resume) {
+        setAgentSession(this.#db, this.agentId, opts.resume);
+      }
+    }
     return outcome;
   }
 
-  #onMessage(message: SDKMessage, outcome: RunOutcome): void {
+  #onMessage(message: SDKMessage, outcome: RunOutcome, costBase: number | null): void {
     const m = message as unknown as Record<string, unknown>;
 
     // Every message carries session_id; there is no q.getSessionId() in v0.3.278
     // despite what PLAN.md §1 says, so this is where we learn it.
     const sid = typeof m['session_id'] === 'string' ? m['session_id'] : null;
-    if (sid && sid !== this.#sessionId) {
-      this.#sessionId = sid;
+    if (sid) {
       outcome.sessionId = sid;
-      setAgentSession(this.#db, this.#scope.agentId, sid);
+      this.#sessionId = sid;
     }
 
     // A usage limit refused it, and says when it resets (Amendment 192): the outage checks no sooner.
@@ -654,7 +709,7 @@ export class ClaudeBackend implements AgentBackend {
         }
 
         const reported = typeof m['total_cost_usd'] === 'number' ? m['total_cost_usd'] : 0;
-        const costUsd = lifetimeCost(this.#scope.spentUsd, reported);
+        const costUsd = costBase === null ? lifetimeCost(this.#scope.spentUsd, reported) : Math.max(this.#scope.spentUsd, costBase + reported);
         const usage = (m['usage'] ?? {}) as Record<string, unknown>;
         const inputTokens = numberOr(usage['input_tokens'], 0);
         const outputTokens = numberOr(usage['output_tokens'], 0);
@@ -832,6 +887,10 @@ function errorsOf(v: unknown): string | null {
     .map((e) => e.trim().split('\n')[0] ?? '')
     .filter((e) => e.length > 0);
   return lines.length > 0 ? lines.join(' · ').slice(0, 400) : null;
+}
+
+function missingConversation(detail: string | null, resume?: string | null): boolean {
+  return !!resume && /^No conversation found with session ID:?\s+(\S+)/i.exec(detail?.trim() ?? '')?.[1] === resume;
 }
 
 /**
