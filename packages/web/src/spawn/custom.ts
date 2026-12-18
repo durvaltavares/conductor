@@ -61,7 +61,7 @@ const SAVED_PREFIX = 'saved:';
 const ROLE = /^[a-z][a-z0-9-]{0,30}$/;
 
 /** The roles a new row can pick from; any name matching ROLE also works. */
-export const KNOWN_ROLES: AgentRole[] = ['developer', 'validator', 'reviewer', 'scribe', 'debugger', 'analyst', 'architect'];
+export const KNOWN_ROLES: AgentRole[] = ['developer', 'validator', 'reviewer', 'scribe', 'debugger', 'analyst', 'architect', 'marketing'];
 
 export const FIRST_ROLE: CustomRole = { role: 'developer', brief: '', dependsOnRoles: [] };
 
