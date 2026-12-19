@@ -16,9 +16,10 @@
  */
 
 import { request as httpRequest } from 'node:http';
+import Fastify from 'fastify';
 import { build } from './index.js';
 import { refuseNonLocal } from './guard.js';
-import { dbPath, openMemoryDb } from './db/index.js';
+import { dbPath, openDb, openMemoryDb } from './db/index.js';
 import { allowHome, conductorHome, declineHome, decideAtBoot, resetStorageForTest, saveMemoryHome } from './storage.js';
 import { forgetSettings, patchSettings, readSettings } from './settings.js';
 import { askFirst } from './setup.js';
@@ -30,7 +31,12 @@ import { join } from 'node:path';
 import { EventLog, eventLog } from './eventlog.js';
 import { registerSnapshotContributor } from './hub.js';
 import { trafficHistory } from './routes/traffic.js';
-import type { Alert, EventPayload, Job, ServerFrame, TrafficHistory } from '@conductor/shared';
+import healthRoutes from './routes/health.js';
+import { balanceCorrection, balanceSources, readBalance } from './session/balance.js';
+import { modelSources } from './session/models.js';
+import { setDayClock } from './session/store.js';
+import { UsageCache } from './session/usage-cache.js';
+import { DEFAULT_PORT, GATEWAY_BUDGET_KEY, MONTH_CORRECTION_KEY, parseMonthCorrection, type Alert, type ClaudeUsageResponse, type EventPayload, type Job, type ServerFrame, type TrafficHistory } from '@conductor/shared';
 
 const PORT = 7799;
 const SETUP_PORT = 7798;
@@ -489,6 +495,7 @@ async function main(): Promise<void> {
     head: string | null;
     behind: boolean;
     version: string;
+    port?: number;
   };
   const here = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
   check('the commit is the checkout', built.commit === here, `${built.commit} vs ${here}`);
@@ -496,6 +503,108 @@ async function main(): Promise<void> {
   check('and when the daemon started', Date.parse(built.startedAt) <= Date.now(), built.startedAt);
   check('nothing has moved since boot', built.head === here && built.behind === false, JSON.stringify(built));
   check('the version is the repo root package', built.version === '0.0.0', built.version);
+  check('the daemon reports its actual nondefault port', built.port === PORT);
+  const healthApp = Fastify();
+  await healthApp.register(healthRoutes);
+  check('without a bound address the port field is absent', (await healthApp.inject('/api/build')).json().port === undefined);
+  // Exercise the default TCP address without colliding with a running Conductor.
+  healthApp.server.address = () => ({ address: '127.0.0.1', family: 'IPv4', port: DEFAULT_PORT });
+  check('a daemon bound to the default port reports it', (await healthApp.inject('/api/build')).json().port === DEFAULT_PORT);
+  await healthApp.close();
+
+  console.log('\n9 · provider allowance readings');
+  let now = Date.now();
+  let reads = 0;
+  const cache = new UsageCache(() => now);
+  const window = { remainingPercent: 40, durationMinutes: 300, resetsAt: new Date(now + 1_000).toISOString() };
+  const load = async () => { reads++; return [window]; };
+  const first = await Promise.all([cache.read('one', load), cache.read('one', load)]);
+  await cache.read('one', load);
+  check('concurrent reads share a refresh and the fresh sample is cached', reads === 1 && first[0] === first[1]);
+  now += 1_000;
+  await cache.read('one', load);
+  await cache.read('one', load);
+  check('a crossed reset refreshes immediately and a past reset does not trigger a retry loop', reads === 2);
+  now += 60_000;
+  const fail = async () => { reads++; throw new Error('unavailable'); };
+  const stale = await cache.read('one', fail);
+  await cache.read('one', load);
+  const other = await cache.read('two', async () => [{ ...window, remainingPercent: 85 }]);
+  check('a failed account gets its own stale sample and backs off while another can refresh',
+    reads === 3 && stale.stale === true && stale.windows[0]?.remainingPercent === 40 && other.windows[0]?.remainingPercent === 85 && !other.stale);
+  now += 60_000;
+  const recovered = await cache.read('one', load);
+  check('a successful retry clears the stale flag', !recovered.stale && reads === 4);
+
+  const original = modelSources.claudeUsage;
+  let closed = 0;
+  let skippedBehaviors = false;
+  const readClaude = () => app.inject('/api/providers/claude/usage');
+  try {
+    modelSources.claudeUsage = () => ({ accountInfo: async () => ({}), close: () => { closed++; } });
+    const unavailable = (await readClaude()).json<ClaudeUsageResponse>();
+    check('an SDK without the usage method gives nullable windows and closes',
+      closed === 1 && unavailable.fiveHour === null && unavailable.weekly === null);
+    modelSources.claudeUsage = () => ({
+      accountInfo: async () => ({ apiProvider: 'gateway' }),
+      close: () => { closed++; },
+      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => { throw new Error('gateway usage was queried'); },
+    });
+    const gateway = await readClaude();
+    check('gateway authentication skips subscription usage and closes the query',
+      gateway.statusCode === 200 && gateway.json<ClaudeUsageResponse>().checkedAt === null && closed === 2);
+    modelSources.claudeUsage = () => ({
+      accountInfo: async () => ({ apiProvider: 'firstParty', email: 'allowance-test@example.invalid' }),
+      close: () => { closed++; },
+      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async (options) => {
+        skippedBehaviors = options?.skipBehaviors === true;
+        return {
+          subscription_type: 'pro', rate_limits_available: true, behaviors: null,
+          session: { total_cost_usd: 0, total_api_duration_ms: 0, total_duration_ms: 0, total_lines_added: 0, total_lines_removed: 0, model_usage: {} },
+          rate_limits: { five_hour: { utilization: 60, resets_at: window.resetsAt }, seven_day: { utilization: 4, resets_at: null } },
+        };
+      },
+    });
+    const subscription = (await readClaude()).json<ClaudeUsageResponse>();
+    check('Claude reports independent remaining values, retains missing reset metadata, skips transcript scanning, and closes',
+      subscription.fiveHour?.remainingPercent === 40 && subscription.fiveHour.resetsAt === window.resetsAt &&
+      subscription.weekly?.remainingPercent === 96 && subscription.weekly.resetsAt === null && skippedBehaviors && closed === 3);
+  } finally {
+    modelSources.claudeUsage = original;
+  }
+
+  const tz = process.env.TZ;
+  const gatewayBefore = balanceSources.left;
+  const gatewaySettings = readSettings();
+  try {
+    process.env.TZ = 'America/New_York';
+    const march = balanceCorrection(2_000, 100, 0, '2026-03', new Date('2026-03-15T00:00:00Z'));
+    const april = balanceCorrection(2_000, 2_000, 0, '2026-04', new Date('2026-04-01T04:00:00Z'));
+    check('gateway month boundaries follow accounting time across DST and meet at rollover',
+      typeof march !== 'string' && typeof april !== 'string' && march.read?.startsAt === '2026-03-01T05:00:00.000Z' &&
+      march.read?.resetsAt === '2026-04-01T04:00:00.000Z' && april.read?.startsAt === march.read.resetsAt && april.read?.leftUsd === 2_000);
+    let day = new Date('2026-04-01T03:59:59Z');
+    setDayClock(() => day);
+    let readCount = 0;
+    balanceSources.left = async () => {
+      readCount++;
+      day = new Date('2026-04-01T04:00:00Z');
+      return readCount === 1 ? 100 : 2_000;
+    };
+    patchSettings({ [GATEWAY_BUDGET_KEY]: '2000' });
+    const db = openDb();
+    const gatewayLoads = await Promise.all([readBalance(db), readBalance(db)]);
+    const correction = parseMonthCorrection(readSettings()[MONTH_CORRECTION_KEY], '2026-04');
+    check('concurrent balance reads share work and a read spanning midnight is retried for the new month',
+      readCount === 2 && gatewayLoads.every((r) => r.outcome === 'read') && correction?.read?.leftUsd === 2_000);
+  } finally {
+    setDayClock();
+    patchSettings({ [GATEWAY_BUDGET_KEY]: gatewaySettings[GATEWAY_BUDGET_KEY] ?? null,
+      [MONTH_CORRECTION_KEY]: gatewaySettings[MONTH_CORRECTION_KEY] ?? null });
+    balanceSources.left = gatewayBefore;
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
+  }
 
   await app.close();
 

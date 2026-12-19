@@ -4,8 +4,7 @@
  * to align with the AI gateway."
  *
  * The daemon keeps the difference as a correction for this local month and counts on top of it;
- * these show it. The status bar's month wears a mark that says, on hover, by how much and when;
- * Settings, under the monthly budget, sets, changes and clears it; and the tables by provider say
+ * these show it. Settings, under the monthly budget, sets, changes and clears it; the tables by provider say
  * that their rows are as counted. With the gateway's budget set, the month is read from its balance
  * instead (Amendment 247). No stylesheet here, so lib/verify.ts renders them.
  */
@@ -15,53 +14,15 @@ import type { GatewayBalanceResponse, MonthCorrection, MonthCorrectionResponse }
 import { api } from '../lib/feed.js';
 import { errorText } from '../lib/errors.js';
 import {
-  MONTH_CORRECTED_MARK,
-  MONTH_TITLE,
   gatewayBudgetDraft,
   gatewayDraft,
   monthCorrectionWords,
-  monthMeter,
-  monthTitle,
-  monthWords,
   providerCorrectionNote,
 } from './spend.js';
 
 /** Sets the month to the gateway's figure, or with null clears the correction. */
 export function sendMonthCorrection(gatewayUsd: number | null): Promise<MonthCorrectionResponse> {
   return api<MonthCorrectionResponse>('/api/spend/month-correction', { method: 'POST', body: { gatewayUsd } });
-}
-
-/**
- * The status bar's month (Amendment 182): against the monthly budget when there is one, in the
- * meter's colours. Corrected, it ends in the mark, and its hover says by how much and when.
- */
-export function MonthFigure({
-  costMonth,
-  budget,
-  correction,
-  now,
-}: {
-  costMonth: number;
-  budget: number | null;
-  correction: MonthCorrection | null;
-  now?: Date;
-}) {
-  const mark = correction === null ? null : <span className="sh-spend-mark">{MONTH_CORRECTED_MARK}</span>;
-  if (budget === null) {
-    return (
-      <span className="sh-spend-total" title={monthTitle(MONTH_TITLE, correction, now)}>
-        {monthWords(costMonth)}
-        {mark}
-      </span>
-    );
-  }
-  const m = monthMeter(costMonth, budget);
-  return (
-    <span className="sh-spend-month" data-tone={m.tone} title={monthTitle(m.title, correction, now)}>
-      · {m.label}
-      {mark}
-    </span>
-  );
 }
 
 /**

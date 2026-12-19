@@ -34,6 +34,7 @@ import { NavFailureTag, NavTags, navTagWords, navTags } from './navtags.js';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { budgetOf, sumBudgets } from './autonomy.js';
+import { allowanceStatus, type AllowanceSample } from './spend.js';
 import {
   DETAILS_KEY,
   NAV_OPEN_KEY,
@@ -770,6 +771,56 @@ console.log('\n17 · an agent you paused wears a filled chip in the navigator, a
     /color: var\(--bg\);/.test(rule('.sh-nav-tag.is-pause')) && /background: var\(--idle\);/.test(rule('.sh-nav-tag.is-pause')) && /font-weight: 700;/.test(rule('.sh-nav-tag.is-pause')) && !/#[0-9a-f]{3,6}\b/i.test(rule('.sh-nav-tag.is-pause')),
     rule('.sh-nav-tag.is-pause'),
   );
+}
+
+console.log('\n· remaining provider allowances and the status bar');
+{
+  const start = Date.parse('2026-03-01T05:00:00Z');
+  const reset = Date.parse('2026-04-01T04:00:00Z');
+  const halfway = start + (reset - start) / 2;
+  const sample: AllowanceSample = { remaining: 1_200, limit: 2_000, checkedAt: halfway, startsAt: start, resetsAt: reset, stale: false };
+  const tone = (remaining: number) => allowanceStatus({ ...sample, remaining }, halfway, 120_000).tone;
+  check('halfway, 60% left is green, 40% is yellow, and 5% and zero are red',
+    tone(1_200) === 'steady' && tone(800) === 'fast' && tone(100) === 'low' && tone(0) === 'low');
+  check('only a projection strictly before reset is yellow, without rounding',
+    tone(1_000) === 'steady' && tone(999.99) === 'fast' && tone(100.01) === 'fast');
+  const projection = allowanceStatus({ ...sample, remaining: 800 }, halfway, 120_000);
+  check('the estimated depletion reflects the actual DST-shortened calendar month',
+    reset - start === 743 * 3_600_000 && projection.depletion === start + (halfway - start) / 0.6 && projection.depletion < reset);
+
+  const week = { ...sample, remaining: 60, limit: 100, startsAt: halfway - 84 * 3_600_000, resetsAt: halfway + 84 * 3_600_000 };
+  const fiveHours = { ...week, remaining: 40, startsAt: halfway - 2.5 * 3_600_000, resetsAt: halfway + 2.5 * 3_600_000 };
+  check('Claude windows with independent measurements can have different colors simultaneously',
+    allowanceStatus(week, halfway, 120_000).tone === 'steady' && allowanceStatus(fiveHours, halfway, 120_000).tone === 'fast');
+  check('missing, invalid and stale samples are gray even if another window is current',
+    allowanceStatus(null, halfway, 120_000).tone === 'unknown' &&
+    allowanceStatus({ ...week, remaining: -1 }, halfway, 120_000).tone === 'unknown' &&
+    allowanceStatus({ ...fiveHours, remaining: 0, stale: true }, halfway, 120_000).stale &&
+    allowanceStatus(week, halfway + 120_001, 120_000).stale && allowanceStatus(week, halfway, 120_000).tone === 'steady');
+  const missingTiming = { ...fiveHours, startsAt: NaN, resetsAt: NaN };
+  check('with unknown or zero elapsed time only a fresh critical balance can be colored',
+    allowanceStatus(missingTiming, halfway, 120_000).tone === 'unknown' &&
+    allowanceStatus({ ...missingTiming, remaining: 5 }, halfway, 120_000).tone === 'low' &&
+    allowanceStatus({ ...week, startsAt: halfway }, halfway, 120_000).depletion === null);
+  const beforeReset = { ...sample, checkedAt: reset - 1, remaining: 0 };
+  const afterReset = { ...sample, startsAt: reset, resetsAt: Date.parse('2026-05-01T04:00:00Z'), checkedAt: reset + 1, remaining: 2_000 };
+  check('the old month turns stale exactly at reset and a new reading uses the new boundaries',
+    allowanceStatus(beforeReset, reset - 1, 120_000).tone === 'low' && allowanceStatus(beforeReset, reset, 120_000).stale &&
+    allowanceStatus(afterReset, reset + 1, 120_000).tone === 'steady');
+
+  const shell = src('./shell.tsx');
+  const css = src('./shell.css');
+  const footer = shell.split('function StatusBar()')[1]!.split('</footer>')[0]!;
+  check('the native Shortcuts disclosure contains screen and terminal keys and the footer keeps the controls',
+    /<details[^>]*sh-shortcuts"[^>]*>\s*<summary>Shortcuts/.test(shell) && /<kbd>Ctrl-`<\/kbd> terminal/.test(shell) &&
+    ['<Shortcuts', '<DockButton', '<PauseAll', 'sh-down', 'agent slots'].every((part) => footer.includes(part)));
+  check('feed labels distinguish connected, reconnecting, error and fixture and identify live updates to assistive tech',
+    ['● Connected', 'Reconnecting · updates stale', 'Live feed unavailable · updates stale', 'Fixture replay'].every((label) => shell.includes(label)) &&
+    /role="status"\s*aria-label=\{`Conductor live updates/.test(footer) && !/7777|cursor seq|ThemeToggle/.test(footer));
+  check('the footer wraps, and menus fit the viewport with token-based colors',
+    /\.sh-statusbar \{[^}]*flex-wrap: wrap/.test(css) && /\.sh-right \{[^}]*flex-wrap: wrap/.test(css) &&
+    /\.sh-status-details \{[^}]*width: min\(22rem, calc\(100vw - 24px\)\)/.test(css) &&
+    ['done', 'need', 'fail'].every((token) => new RegExp(`sh-allowance[^\n]*color: var\\(--${token}\\)`).test(css)));
 }
 
 console.log(

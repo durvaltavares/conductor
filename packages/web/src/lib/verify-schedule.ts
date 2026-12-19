@@ -91,7 +91,7 @@ console.log('\n3 · the store keeps the scheduled messages');
 console.log('\n4 · wired where it should be');
 {
   const shell = src('../shell/shell.tsx');
-  check('the status bar has the pause control, on every screen', /<span className="sh-right">\s*<PauseAll \/>/.test(shell));
+  check('the status bar has the pause control, on every screen', /<footer className="sh-statusbar">[\s\S]*?<PauseAll \/>[\s\S]*?<\/footer>/.test(shell));
   const pause = src('../shell/pauseall.tsx');
   check('pausing writes the setting as an ISO instant, resume now removes it', /writeSetting\(PAUSE_UNTIL_KEY, iso\)/.test(pause) && /writeSetting\(PAUSE_UNTIL_KEY, null\)/.test(pause));
   check('it picks a local date and time', /type="datetime-local"/.test(pause) && /fromLocalInput\(value\)/.test(pause));

@@ -30,9 +30,10 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { query, type ModelInfo, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
-import type { ClaudeSourceResponse, EffortLevel, ModelCatalog, ModelOption, ModelTier, ProviderModelList } from '@conductor/shared';
+import { query, type ModelInfo, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { ClaudeSourceResponse, ClaudeUsageResponse, CodexUsageWindow, EffortLevel, ModelCatalog, ModelOption, ModelTier, ProviderModelList } from '@conductor/shared';
 import { MODEL_NICKNAMES } from '@conductor/shared';
+import { UsageCache } from './usage-cache.js';
 import type { BackendFactory } from './backend.js';
 import { recordWindows } from './windows.js';
 
@@ -50,14 +51,19 @@ export interface ServedModel {
   contextTokens?: number;
 }
 
-/**
- * The two askers, behind one indirection so session/verify.ts can answer for them.
- * Nothing else assigns these.
- */
+type ClaudeUsageQuery = Pick<Query, 'accountInfo' | 'close'> &
+  Partial<Pick<Query, 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET'>>;
+
+/** Provider calls, replaceable in verification without starting a CLI or contacting a provider. */
 export const modelSources: {
   gateway: () => Promise<{ host: string; models: ServedModel[] }>;
   claudeCode: () => Promise<ModelInfo[]>;
-} = { gateway: askGateway, claudeCode: askClaudeCode };
+  claudeUsage: () => ClaudeUsageQuery;
+} = {
+  gateway: askGateway,
+  claudeCode: askClaudeCode,
+  claudeUsage: () => query({ prompt: silence(), options: { cwd: homedir() } }),
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Asking
@@ -233,6 +239,48 @@ async function askClaudeCode(): Promise<ModelInfo[]> {
   const q = query({ prompt: silence(), options: { cwd: homedir() } });
   try {
     return await withTimeout(q.supportedModels(), 'Claude Code did not list its models');
+  } finally {
+    q.close();
+  }
+}
+
+const claudeUsageCache = new UsageCache();
+let claudeUsageInFlight: Promise<ClaudeUsageResponse> | undefined;
+
+export function claudeUsage(): Promise<ClaudeUsageResponse> {
+  claudeUsageInFlight ??= readClaudeUsage().finally(() => { claudeUsageInFlight = undefined; });
+  return claudeUsageInFlight;
+}
+
+async function readClaudeUsage(): Promise<ClaudeUsageResponse> {
+  const q = modelSources.claudeUsage();
+  try {
+    const usage = q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+    if (typeof usage !== 'function') return { fiveHour: null, weekly: null, checkedAt: null };
+    const account = await withTimeout(q.accountInfo(), 'Claude Code did not identify its account');
+    if (account.apiProvider && account.apiProvider !== 'firstParty') {
+      return { fiveHour: null, weekly: null, checkedAt: null };
+    }
+    const key = account.email ? JSON.stringify([account.email, account.organization, account.subscriptionType]) : null;
+    const result = await claudeUsageCache.read(key, async () => {
+      const usageData = await withTimeout(usage.call(q, { skipBehaviors: true }), 'Claude Code did not report subscription usage');
+      const limits = usageData.rate_limits_available ? usageData.rate_limits : null;
+      const windows: CodexUsageWindow[] = [];
+      for (const [window, durationMinutes] of [[limits?.five_hour, 300], [limits?.seven_day, 10_080]] as const) {
+        const used = window?.utilization;
+        if (typeof used !== 'number' || !Number.isFinite(used) || used < 0 || used > 100) continue;
+        const reset = window?.resets_at;
+        windows.push({ remainingPercent: 100 - used, durationMinutes,
+          resetsAt: typeof reset === 'string' && Number.isFinite(Date.parse(reset)) ? reset : null });
+      }
+      return windows;
+    });
+    return {
+      fiveHour: result.windows.find((w) => w.durationMinutes === 300) ?? null,
+      weekly: result.windows.find((w) => w.durationMinutes === 10_080) ?? null,
+      checkedAt: result.checkedAt ?? null,
+      ...(result.stale ? { stale: true } : {}),
+    };
   } finally {
     q.close();
   }

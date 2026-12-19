@@ -28,7 +28,7 @@
  */
 
 import type { ShellDef } from '../lib/screens.js';
-import { useAlerts, useFeedStatus, useMonthCorrection, useNeedsAlerts, usePending, useProjects, useStatusAlerts, useStatusBar } from '../lib/store.js';
+import { useAlerts, useFeedStatus, useNeedsAlerts, usePending, useProjects, useStatusAlerts, useStatusBar } from '../lib/store.js';
 import { alertWord, isOutage } from './describe.js';
 import { providerLabel } from '../lib/providers.js';
 import { openAttention } from './nav.js';
@@ -37,15 +37,14 @@ import { NEEDS_ALL_KEY } from './navorder.js';
 import { readSetting, useSetting, writeSetting } from '../lib/settings.js';
 import { Navigator, useRoute } from './Navigator.js';
 import { DETAILS_KEY, NAV_OPEN_KEY, detailsShown, navShown, rightPanelFor } from './navtree.js';
-import { DAILY_KEY, MONTHLY_KEY, dailyMeter, parseBudget } from './spend.js';
-import { MonthFigure } from './monthfix.js';
+import { DAILY_KEY, dailyMeter, parseBudget } from './spend.js';
+import { Allowances } from './Allowances.js';
 import { useNow } from './clock.js';
 import { PauseAll } from './pauseall.js';
 import { fmtAge, fmtMoney } from './ui.js';
-import { chooseTheme, installTheme, nextChoice, useTheme, type ThemeChoice } from './theme.js';
-import { buildTag, buildTitle, getBuild, type Build } from '../diagnostics/build.js';
+import { installTheme } from './theme.js';
+import type { FeedStatus } from '../lib/feed.js';
 import { DockButton, TerminalDock, useDockKey } from '../terminal/dock.js';
-import { useEffect, useState } from 'react';
 import './shell.css';
 
 // Before the first render, so the app never paints in the wrong theme.
@@ -156,156 +155,74 @@ function AttentionRail() {
 // Status bar
 // ─────────────────────────────────────────────────────────────────────────────
 
-const FEED_WORD: Record<string, string> = {
-  live: 'daemon :7777',
-  fixture: 'fixture replay',
-  connecting: 'connecting…',
-  reconnecting: 'reconnecting…',
-  error: 'daemon unreachable',
+const FEED_WORD: Record<FeedStatus, string> = {
+  live: '● Connected',
+  fixture: 'Fixture replay',
+  connecting: 'Connecting live feed…',
+  reconnecting: 'Reconnecting · updates stale',
+  error: 'Live feed unavailable · updates stale',
 };
 
-const THEME_WORD: Record<ThemeChoice, string> = {
-  system: '◐ system',
-  light: '☀ light',
-  dark: '☾ dark',
-};
-
-function ThemeToggle() {
-  const { choice, theme } = useTheme();
-  const next = nextChoice(choice);
-  const now = choice === 'system' ? `follows the system (${theme} now)` : choice;
+function Shortcuts() {
   return (
-    <button
-      type="button"
-      className="sh-theme"
-      onClick={() => chooseTheme(next)}
-      title={`Theme: ${now}. Click for ${next}.`}
-    >
-      {THEME_WORD[choice]}
-    </button>
+    <details className="sh-status-menu sh-shortcuts" name="status-bar-details">
+      <summary>Shortcuts</summary>
+      <div className="sh-status-details">
+        <span><kbd>1</kbd>–<kbd>8</kbd> screens</span>
+        <span><kbd>⏎</kbd> answer next blocked agent</span>
+        <span><kbd>s</kbd> settings</span>
+        <span><kbd>d</kbd> diagnostics</span>
+        <span><kbd>n</kbd> notes</span>
+        <span><kbd>m</kbd> metrics</span>
+        <span><kbd>r</kbd> repeating</span>
+        <span><kbd>Ctrl-`</kbd> terminal</span>
+      </div>
+    </details>
   );
 }
 
-/**
- * The daemon's commit (Amendment 38), asked again each minute so a commit made while
- * the page is open shows the daemon as behind. Nothing at all in fixture mode, where
- * there is no daemon to ask.
- */
-function useBuild(): Build | null {
-  const [build, setBuild] = useState<Build | null>(null);
-  useEffect(() => {
-    let live = true;
-    const ask = (): void => {
-      getBuild().then(
-        (b) => live && setBuild(b),
-        () => live && setBuild(null),
-      );
-    };
-    ask();
-    const t = setInterval(ask, 60_000);
-    return () => {
-      live = false;
-      clearInterval(t);
-    };
-  }, []);
-  return build;
-}
-
-/**
- * This month's spend, after today's (Amendment 182): against the monthly budget when there is one,
- * in the meter's colours, with no bar, and marked when it is set to the AI gateway's (Amendment
- * 206). Nothing from a daemon before it.
- */
-function MonthSpend({ costMonth }: { costMonth: number | null }) {
-  const budget = parseBudget(useSetting(MONTHLY_KEY));
-  const correction = useMonthCorrection();
-  if (costMonth === null) return null;
-  return <MonthFigure costMonth={costMonth} budget={budget} correction={correction} />;
-}
-
-/**
- * Today's spend, and against the daily budget when there is one (Amendment 59), then the month.
- * The all-time total that followed (Amendment 146) was read as this month's, so it is not here
- * (Amendment 187); Fleet cards and Metrics keep their labelled total.
- */
-function DailySpend({ costToday, costMonth }: { costToday: number; costMonth: number | null }) {
+function DailySpend({ costToday }: { costToday: number }) {
   const budget = parseBudget(useSetting(DAILY_KEY));
-  const month = <MonthSpend costMonth={costMonth} />;
-  if (budget === null) {
-    return (
-      <span className="sh-spend-pair">
-        <span>{fmtMoney(costToday)} today</span>
-        {month}
-      </span>
-    );
-  }
+  if (budget === null) return <span>{fmtMoney(costToday)} today</span>;
+
   const m = dailyMeter(costToday, budget);
   return (
-    <span className="sh-spend-pair">
-      <span className="sh-spend" data-tone={m.tone} title={m.title}>
-        <span className="sh-spend-bar" aria-hidden="true">
-          <i style={{ width: `${Math.round(m.fraction * 100)}%` }} />
-        </span>
-        {m.label}
+    <span className="sh-spend" data-tone={m.tone} title={m.title}>
+      <span className="sh-spend-bar" aria-hidden="true">
+        <i style={{ width: `${Math.round(m.fraction * 100)}%` }} />
       </span>
-      {month}
+      {m.label}
     </span>
   );
 }
 
 function StatusBar() {
-  const build = useBuild();
   const status = useFeedStatus();
-  const { slots, costToday, costMonth, seq } = useStatusBar();
+  const { slots, costToday } = useStatusBar();
   // A provider no agent can reach (Amendment 192): its agents wait, and this says so on every screen.
   const down = useAlerts().filter(isOutage);
   return (
     <footer className="sh-statusbar">
-      <span>
-        <kbd>1</kbd>–<kbd>8</kbd> screens
-      </span>
-      <span>
-        <kbd>⏎</kbd> answer next blocked agent
-      </span>
-      <span>
-        <kbd>s</kbd> settings
-      </span>
-      <span>
-        <kbd>d</kbd> diagnostics
-      </span>
-      <span>
-        <kbd>n</kbd> notes
-      </span>
-      <span>
-        <kbd>m</kbd> metrics
-      </span>
-      <span>
-        <kbd>r</kbd> repeating
-      </span>
+      <Shortcuts />
       <DockButton />
-      <span className="sh-right">
+      <div className="sh-right">
         <PauseAll />
         {down.map((a) => (
           <button key={a.id} type="button" className="sh-down" title={`${a.waiting ?? 0} waiting — open Needs You`} onClick={() => openAttention()}>
             ⚠ {providerLabel(a.provider)} down
           </button>
         ))}
-        <span>seq {seq}</span>
         <a className="sh-slot-link" href={hrefFor('metrics', { section: 'slots' })}>
           {slots.used}/{slots.total} agent slots
         </a>
-        <DailySpend costToday={costToday} costMonth={costMonth} />
-        {build && (
-          <span className="sh-build" data-behind={build.behind} title={buildTitle(build)}>
-            {build.behind ? '⚠ ' : ''}
-            {buildTag(build)}
-          </span>
-        )}
-        <ThemeToggle />
-        <span className="sh-feed" data-status={status}>
-          ◉ {FEED_WORD[status] ?? status}
+        <DailySpend costToday={costToday} />
+        <Allowances live={status === 'live'} />
+        <span className="sh-feed" data-status={status} role="status"
+          aria-label={`Conductor live updates. ${FEED_WORD[status]}`}
+          title="Connection for live Conductor updates. Provider status is shown separately.">
+          {FEED_WORD[status]}
         </span>
-      </span>
+      </div>
     </footer>
   );
 }

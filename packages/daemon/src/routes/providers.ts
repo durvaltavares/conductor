@@ -6,6 +6,7 @@
  *   PUT /api/providers/openrouter/key   { key: string | null } → { set, source }
  *   GET /api/providers/copilot/login    { authenticated, login, note? }
  *   GET /api/providers/codex/usage      { windows }
+ *   GET /api/providers/claude/usage     { fiveHour, weekly, checkedAt }
  *
  * THE KEY GOES IN, NEVER OUT. No response carries it, nothing logs it, and it is kept
  * in secrets.json rather than settings.json, which every tab is sent (session/secrets.ts).
@@ -24,7 +25,7 @@ import type { FastifyInstance } from 'fastify';
 import { codexUsage } from '../session/backends/codex.js';
 import { stopCodex } from '../session/backends/codex-client.js';
 import { copilotLogin, copilotQuota, openRouterKeyUsage, stopCopilotClients } from '../session/backends/copilot.js';
-import { claudeSource } from '../session/models.js';
+import { claudeSource, claudeUsage } from '../session/models.js';
 import { openRouterKeyStatus, setOpenRouterKey } from '../session/secrets.js';
 
 export default async function providerRoutes(app: FastifyInstance): Promise<void> {
@@ -78,6 +79,15 @@ export default async function providerRoutes(app: FastifyInstance): Promise<void
       return await codexUsage();
     } catch {
       return reply.code(503).send({ error: 'ChatGPT subscription usage is unavailable.' });
+    }
+  });
+
+  app.get('/api/providers/claude/usage', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    try {
+      return await claudeUsage();
+    } catch {
+      return reply.code(503).send({ error: 'Claude subscription usage is unavailable.' });
     }
   });
 }

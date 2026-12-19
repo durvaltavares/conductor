@@ -69,6 +69,7 @@ export class Feed {
     // Guard only the initial entry; internal reconnects go via #open().
     if (this.#started) return;
     this.#started = true;
+    this.#handlers.onStatus('connecting');
     this.#open();
   }
 
@@ -80,8 +81,6 @@ export class Feed {
       void this.#replayFixture(String(fixture));
       return;
     }
-
-    this.#handlers.onStatus(this.#cursor === 0 ? 'connecting' : 'reconnecting');
 
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const token = import.meta.env['VITE_CONDUCTOR_TOKEN'];

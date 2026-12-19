@@ -234,6 +234,7 @@ function Attention() {
       if (e.altKey || e.metaKey || e.ctrlKey) return;
       // Composers own their keys (⌘⏎ commits, ⎋ cancels) — see PermissionCard.
       if (isTextField(e.target)) return;
+      if (e.target instanceof Element && e.target.closest('.sh-status-menu')) return;
       if (!CONSUMED.has(e.key)) return;
 
       const st = s.decisions.stateOf(req.requestId);

@@ -24,6 +24,7 @@ export interface Build {
   head: string | null;
   /** HEAD has moved since the daemon started. */
   behind: boolean;
+  port?: number;
 }
 
 export function getBuild(): Promise<Build> {
