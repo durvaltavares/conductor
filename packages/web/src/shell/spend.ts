@@ -18,6 +18,7 @@ import {
   parseProviderBudgets,
   spentOn,
   type Agent,
+  type AllowanceReading,
   type BudgetUnit,
   type MonthCorrection,
   type ProjectSpend,
@@ -295,4 +296,32 @@ export function allowanceStatus(sample: AllowanceSample | null, now: number, fre
   return used > elapsed
     ? { tone: 'fast', text: 'Estimated to run out before reset', depletion, stale: false } as const
     : { tone: 'steady', text: 'On track through reset', depletion, stale: false } as const;
+}
+
+export function allowancePlot(sample: AllowanceSample, history: readonly AllowanceReading[], now: number, freshMs: number) {
+  const { startsAt: start, resetsAt: reset, limit, checkedAt: at, remaining } = sample;
+  if (!Number.isFinite(start) || !Number.isFinite(reset) || start >= reset || now >= reset || !Number.isFinite(limit) || limit <= 0) return null;
+  const status = allowanceStatus(sample, now, freshMs);
+  const valid = (point: AllowanceReading) => point.at >= start && point.at <= Math.min(now, at) && point.at < reset &&
+    Number.isFinite(point.remaining) && point.remaining >= 0 && point.remaining <= limit;
+  const measured = new Map(history.filter(valid).map((point) => [point.at, point]));
+  const latest = { at, remaining };
+  const fresh = !status.stale && valid(latest);
+  if (fresh) measured.set(at, latest);
+  const points = [...measured.values()].sort((a, b) => a.at - b.at);
+  const segments: AllowanceReading[][] = [];
+  for (const point of points) {
+    const segment = segments.at(-1);
+    if (!segment || point.at - segment.at(-1)!.at > freshMs) segments.push([point]);
+    else segment.push(point);
+  }
+  let forecast: { from: AllowanceReading; to: AllowanceReading; early: boolean } | null = null;
+  if (fresh && at > start) {
+    const early = status.depletion !== null && status.depletion < reset;
+    const to = early ? { at: status.depletion!, remaining: 0 } : {
+      at: reset, remaining: Math.max(0, remaining - ((limit - remaining) / (at - start)) * (reset - at)),
+    };
+    forecast = { from: latest, to, early };
+  }
+  return { start, reset, limit, points, segments, forecast };
 }

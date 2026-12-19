@@ -13,6 +13,7 @@ import { toolLabel, toolSummary } from '../translate.js';
 import { serveCodexGithub } from './codex-github.js';
 import { array, type CodexConnection, codexRuntime, type Json, object, string } from './codex-client.js';
 import { UsageCache } from '../usage-cache.js';
+import { subscriptionAllowance } from '../allowance-history.js';
 
 type End = { error?: string; interrupted?: boolean };
 const textInput = (text: string) => [{ type: 'text', text, text_elements: [] }];
@@ -52,21 +53,24 @@ function usageWindow(value: unknown): CodexUsageWindow | null {
 }
 
 const codexUsageCache = new UsageCache();
-let codexUsageInFlight: Promise<CodexUsageResponse> | undefined;
+let codexUsageInFlight: ReturnType<typeof readCodexUsage> | undefined;
 
-export function codexUsage(): Promise<CodexUsageResponse> {
+export async function codexUsage(db: Db, includeHistory: boolean): Promise<CodexUsageResponse> {
   codexUsageInFlight ??= readCodexUsage().finally(() => { codexUsageInFlight = undefined; });
-  return codexUsageInFlight;
+  const { account, data } = await codexUsageInFlight;
+  return { ...data, windows: data.windows.map((window) => window.durationMinutes === 10_080
+    ? subscriptionAllowance(db, 'chatgpt-week', account, window, data.checkedAt, data.stale, includeHistory) : window) };
 }
 
-async function readCodexUsage(): Promise<CodexUsageResponse> {
+async function readCodexUsage() {
   const client = await codexRuntime.client();
   const account = await requireChatGPT(client);
-  return codexUsageCache.read(account, async () => {
+  const data = await codexUsageCache.read(account, async () => {
     const response = await client.call('account/rateLimits/read', {});
     const limits = object(object(response.rateLimitsByLimitId).codex ?? response.rateLimits);
     return [usageWindow(limits.primary), usageWindow(limits.secondary)].filter((window) => window !== null);
   });
+  return { account, data };
 }
 
 export async function codexModels(): Promise<ProviderModel[]> {
