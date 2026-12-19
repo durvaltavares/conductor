@@ -18,7 +18,6 @@ import {
   parseProviderBudgets,
   spentOn,
   type Agent,
-  type AllowanceReading,
   type BudgetUnit,
   type MonthCorrection,
   type ProjectSpend,
@@ -279,7 +278,8 @@ export interface AllowanceSample {
 }
 
 export function allowanceStatus(sample: AllowanceSample | null, now: number, freshMs: number) {
-  const unknown = { tone: 'unknown', text: 'Allowance unavailable', depletion: null, stale: false } as const;
+  const unknown = { tone: 'unknown', text: 'Allowance unavailable', fraction: null, onPace: null,
+    depletion: null, atReset: null, stale: false } as const;
   if (!sample || !Number.isFinite(sample.remaining) || !Number.isFinite(sample.limit) ||
       sample.limit <= 0 || sample.remaining < 0 || sample.remaining > sample.limit) return unknown;
   const { checkedAt, startsAt, resetsAt } = sample;
@@ -288,40 +288,17 @@ export function allowanceStatus(sample: AllowanceSample | null, now: number, fre
   }
   const fraction = sample.remaining / sample.limit;
   const used = (sample.limit - sample.remaining) / sample.limit;
-  const elapsed = (checkedAt - startsAt) / (resetsAt - startsAt);
-  const timed = startsAt < checkedAt && checkedAt < resetsAt && Number.isFinite(elapsed);
+  const duration = resetsAt - startsAt;
+  const elapsed = (checkedAt - startsAt) / duration;
+  const onPace = Number.isFinite(duration) && startsAt <= checkedAt && checkedAt < resetsAt
+    ? (resetsAt - checkedAt) / duration : null;
+  const timed = onPace !== null && elapsed > 0;
   const depletion = timed && used > 0 ? startsAt + (checkedAt - startsAt) / used : null;
-  if (fraction <= 0.05) return { tone: 'low', text: 'Critical remaining allowance', depletion, stale: false } as const;
-  if (!timed) return { ...unknown, text: 'Forecast unavailable' };
+  const atReset = timed ? Math.max(0, sample.limit * (elapsed - used) / elapsed) : null;
+  const measured = { ...unknown, fraction, onPace, depletion, atReset };
+  if (fraction <= 0.05) return { ...measured, tone: 'low', text: 'Critical remaining allowance' } as const;
+  if (!timed) return { ...measured, text: 'Forecast unavailable' };
   return used > elapsed
-    ? { tone: 'fast', text: 'Estimated to run out before reset', depletion, stale: false } as const
-    : { tone: 'steady', text: 'On track through reset', depletion, stale: false } as const;
-}
-
-export function allowancePlot(sample: AllowanceSample, history: readonly AllowanceReading[], now: number, freshMs: number) {
-  const { startsAt: start, resetsAt: reset, limit, checkedAt: at, remaining } = sample;
-  if (!Number.isFinite(start) || !Number.isFinite(reset) || start >= reset || now >= reset || !Number.isFinite(limit) || limit <= 0) return null;
-  const status = allowanceStatus(sample, now, freshMs);
-  const valid = (point: AllowanceReading) => point.at >= start && point.at <= Math.min(now, at) && point.at < reset &&
-    Number.isFinite(point.remaining) && point.remaining >= 0 && point.remaining <= limit;
-  const measured = new Map(history.filter(valid).map((point) => [point.at, point]));
-  const latest = { at, remaining };
-  const fresh = !status.stale && valid(latest);
-  if (fresh) measured.set(at, latest);
-  const points = [...measured.values()].sort((a, b) => a.at - b.at);
-  const segments: AllowanceReading[][] = [];
-  for (const point of points) {
-    const segment = segments.at(-1);
-    if (!segment || point.at - segment.at(-1)!.at > freshMs) segments.push([point]);
-    else segment.push(point);
-  }
-  let forecast: { from: AllowanceReading; to: AllowanceReading; early: boolean } | null = null;
-  if (fresh && at > start) {
-    const early = status.depletion !== null && status.depletion < reset;
-    const to = early ? { at: status.depletion!, remaining: 0 } : {
-      at: reset, remaining: Math.max(0, remaining - ((limit - remaining) / (at - start)) * (reset - at)),
-    };
-    forecast = { from: latest, to, early };
-  }
-  return { start, reset, limit, points, segments, forecast };
+    ? { ...measured, tone: 'fast', text: 'Estimated to run out before reset' } as const
+    : { ...measured, tone: 'steady', text: 'On track through reset' } as const;
 }

@@ -1692,10 +1692,9 @@ once adds up quickly.
   to it. Each project's total is on its Fleet card and in Metrics' **By project** table.
 - **Provider allowances in the status bar** show the AI Gateway monthly balance, ChatGPT weekly
   percentage left, and Claude 5-hour and weekly percentages left when available. Open an allowance
-  for its current-cycle chart, local reset time, countdown and last reading. Hover or tap the chart,
-  or use **Inspect readings** with the arrow keys, to see individual measured values. The dashed
-  forecast starts at the last fresh reading. The dotted line shows the pace that would use the
-  allowance evenly through reset. Red means 5% or less remains,
+  for its gauge, local reset time, countdown and last reading. The fill shows how much remains.
+  The **On pace** marker shows how much would remain at the time of the reading if use were even
+  through reset. Red means 5% or less remains,
   yellow means the allowance is projected to run out before reset, and green means it is on track.
   Gray indicates stale or unavailable information. Each allowance is evaluated independently.
 - **Each project shows today $a · month $m · total $b**, on its Fleet card and in the Project screen's
