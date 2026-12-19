@@ -32,7 +32,7 @@ export function CodexUsage() {
 
   const loading = usage === undefined;
   const line = loading ? 'Checking ChatGPT subscription usage…' : usage?.windows.length
-    ? usage.windows.map(usageLine).join(' · ')
+    ? usage.windows.map(usageLine).join(' · ') + (usage.stale ? ' (stale)' : '')
     : 'ChatGPT subscription usage is unavailable.';
   return (
     <span className="ui-model">

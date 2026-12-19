@@ -244,7 +244,16 @@ function readCorrection(raw: string): MonthCorrection | string {
   const read = (typeof r === 'object' && r !== null ? r : {}) as Record<string, unknown>;
   const dollars = (n: unknown): boolean => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= MONTH_CORRECTION_MAX;
   if (!dollars(read['leftUsd']) || !dollars(read['budgetUsd'])) return 'read: { leftUsd, budgetUsd }, dollars from 0';
-  return { month: c['month'], usd: c['usd'], gatewayUsd: g, at: c['at'], read: { leftUsd: read['leftUsd'] as number, budgetUsd: read['budgetUsd'] as number } };
+  const timing = (key: string): string | undefined => {
+    const at = read[key];
+    return typeof at === 'string' && Number.isFinite(Date.parse(at)) ? at : undefined;
+  };
+  const startsAt = timing('startsAt'), resetsAt = timing('resetsAt');
+  return { month: c['month'], usd: c['usd'], gatewayUsd: g, at: c['at'], read: {
+    leftUsd: read['leftUsd'] as number,
+    budgetUsd: read['budgetUsd'] as number,
+    ...(startsAt && resetsAt ? { startsAt, resetsAt } : {}),
+  } };
 }
 
 /** Why the setting's value can't be stored, or null when it can: the daemon's rule. */

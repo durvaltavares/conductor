@@ -21,7 +21,10 @@ export default async function healthRoutes(app: FastifyInstance): Promise<void> 
   }));
 
   /** What is running and since when (Amendment 38). `behind`: HEAD moved since boot. */
-  app.get('/api/build', async () => buildNow());
+  app.get('/api/build', async () => {
+    const address = app.server.address();
+    return { ...(await buildNow()), ...(address && typeof address !== 'string' ? { port: address.port } : {}) };
+  });
 
   /** Fresh page load fetches this, then subscribes with `since` = snapshot.seq. */
   app.get('/api/snapshot', async () => buildSnapshot());

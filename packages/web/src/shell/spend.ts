@@ -78,14 +78,6 @@ export function monthMeter(spent: number, budget: number): { fraction: number; t
   };
 }
 
-/** The status bar's month with no monthly budget set, after today's figure: `· $40.10 this month`. */
-export function monthWords(spent: number): string {
-  return `· $${spent.toFixed(2)} this month`;
-}
-
-/** What the status bar's month means, on hover. */
-export const MONTH_TITLE = 'spent by every agent this month, from the 1st, in local time';
-
 /** A budget as the Settings field says it: empty is none. Why not, or null. */
 export function budgetProblem(v: string): string | null {
   if (v.trim() === '') return null;
@@ -107,9 +99,6 @@ export function monthlyDraft(draft: string, current: number | null | undefined):
 
 // ── the fleet's month set to the AI gateway's (Amendment 206) ───────────────
 
-/** The status bar's mark beside a month that is corrected. */
-export const MONTH_CORRECTED_MARK = '*';
-
 /** A correction's dollars with their sign: `+$12.40`, `−$3.00`. */
 export function signedMoney(usd: number): string {
   return `${usd < 0 ? '−' : '+'}$${Math.abs(usd).toFixed(2)}`;
@@ -125,13 +114,8 @@ export function monthCorrectionTitle(c: MonthCorrection, now: Date = new Date())
 }
 
 /** Dollars with thousands: `$1,221.25`. */
-function dollars(usd: number): string {
+export function dollars(usd: number): string {
   return `$${usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
-/** A month's hover, and on the line under it what the correction is, when there is one. */
-export function monthTitle(base: string, c: MonthCorrection | null, now: Date = new Date()): string {
-  return c === null ? base : `${base}\n${monthCorrectionTitle(c, now)}`;
 }
 
 /**
@@ -282,4 +266,33 @@ export function agentPairWords(
     today: `today ${figure(t.usd, t.tokens, dollars)}`,
     total: `total ${figure(agent.costUsd, agent.inputTokens + agent.outputTokens, dollars)}`,
   };
+}
+
+export interface AllowanceSample {
+  remaining: number;
+  limit: number;
+  checkedAt: number;
+  startsAt: number;
+  resetsAt: number;
+  stale: boolean;
+}
+
+export function allowanceStatus(sample: AllowanceSample | null, now: number, freshMs: number) {
+  const unknown = { tone: 'unknown', text: 'Allowance unavailable', depletion: null, stale: false } as const;
+  if (!sample || !Number.isFinite(sample.remaining) || !Number.isFinite(sample.limit) ||
+      sample.limit <= 0 || sample.remaining < 0 || sample.remaining > sample.limit) return unknown;
+  const { checkedAt, startsAt, resetsAt } = sample;
+  if (sample.stale || !Number.isFinite(checkedAt) || checkedAt > now || now - checkedAt > freshMs || resetsAt <= now) {
+    return { ...unknown, text: 'Stale. Awaiting a fresh reading.', stale: true };
+  }
+  const fraction = sample.remaining / sample.limit;
+  const used = (sample.limit - sample.remaining) / sample.limit;
+  const elapsed = (checkedAt - startsAt) / (resetsAt - startsAt);
+  const timed = startsAt < checkedAt && checkedAt < resetsAt && Number.isFinite(elapsed);
+  const depletion = timed && used > 0 ? startsAt + (checkedAt - startsAt) / used : null;
+  if (fraction <= 0.05) return { tone: 'low', text: 'Critical remaining allowance', depletion, stale: false } as const;
+  if (!timed) return { ...unknown, text: 'Forecast unavailable' };
+  return used > elapsed
+    ? { tone: 'fast', text: 'Estimated to run out before reset', depletion, stale: false } as const
+    : { tone: 'steady', text: 'On track through reset', depletion, stale: false } as const;
 }

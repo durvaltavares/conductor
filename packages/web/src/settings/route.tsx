@@ -496,8 +496,8 @@ function MonthlyField() {
       ) : (
         <p className="st-dim">
           {budget !== null ? `${monthMeter(spent, budget).label}. ` : `$${spent.toFixed(2)} spent this month. `}
-          The status bar shows it after today, in the same colours. Reaching it is a warning in Needs You; nothing is
-          stopped. The month is yours too: it resets on the 1st. Each project can have its own, from its Fleet card's Edit.
+          Reaching it shows a warning in Needs You. The budget resets on the 1st of each month. Set a project’s own
+          budget from Edit on its Fleet card.
         </p>
       )}
       {costMonth !== null && <MonthCorrectionLine costMonth={costMonth} correction={correction} />}

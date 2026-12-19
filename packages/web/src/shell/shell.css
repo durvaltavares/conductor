@@ -955,19 +955,18 @@ summary:has(> .sh-nav-chev)::-webkit-details-marker {
 .sh-statusbar {
   position: relative;
   z-index: 10;
-  height: var(--statusbar);
+  min-height: var(--statusbar);
   flex: none;
   border-top: 1px solid var(--line);
   background: var(--bg2);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
-  padding: 0 14px;
+  gap: 4px 12px;
+  padding: 3px 12px;
   font-family: var(--mono);
   font-size: var(--fs-sm);
   color: var(--ink3);
-  white-space: nowrap;
-  overflow: hidden;
 }
 
 .sh-statusbar kbd {
@@ -980,17 +979,41 @@ summary:has(> .sh-nav-chev)::-webkit-details-marker {
 .sh-statusbar .sh-right {
   margin-left: auto;
   display: flex;
-  gap: 14px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   align-items: center;
+  min-width: 0;
 }
 
-.sh-build {
-  cursor: help;
+.sh-status-menu summary {
+  cursor: pointer;
+  padding: 2px 0;
 }
 
-.sh-build[data-behind="true"] {
-  color: var(--need);
+.sh-status-details {
+  position: absolute;
+  inset-block-end: calc(100% + 4px);
+  inset-inline-end: 12px;
+  width: min(22rem, calc(100vw - 24px));
+  max-height: min(65vh, 24rem);
+  overflow: auto;
+  padding: 10px;
+  display: grid;
+  gap: 6px;
+  border: 1px solid var(--line2);
+  border-radius: 5px;
+  background: var(--surf2);
+  color: var(--ink);
+  overflow-wrap: anywhere;
 }
+
+.sh-shortcuts .sh-status-details {
+  inset-inline: 12px auto;
+}
+
+.sh-allowance[data-tone="steady"] summary { color: var(--done); }
+.sh-allowance[data-tone="fast"] summary { color: var(--need); }
+.sh-allowance[data-tone="low"] summary { color: var(--fail); }
 
 /* A provider down (Amendment 192): its agents wait for it. A click opens Needs You. */
 .sh-down {
@@ -1007,21 +1030,6 @@ summary:has(> .sh-nav-chev)::-webkit-details-marker {
   border-color: var(--need);
 }
 
-.sh-theme {
-  font: inherit;
-  color: var(--ink3);
-  background: none;
-  border: 1px solid transparent;
-  border-radius: 3px;
-  padding: 0 5px;
-  cursor: pointer;
-}
-
-.sh-theme:hover {
-  color: var(--ink);
-  border-color: var(--line2);
-}
-
 .sh-feed[data-status="live"] {
   color: var(--live);
 }
@@ -1030,9 +1038,12 @@ summary:has(> .sh-nav-chev)::-webkit-details-marker {
   color: var(--queue);
 }
 
-.sh-feed[data-status="connecting"],
-.sh-feed[data-status="reconnecting"] {
+.sh-feed[data-status="connecting"] {
   color: var(--ink2);
+}
+
+.sh-feed[data-status="reconnecting"] {
+  color: var(--need);
 }
 
 .sh-feed[data-status="error"] {
@@ -1072,38 +1083,6 @@ summary:has(> .sh-nav-chev)::-webkit-details-marker {
 
 .sh-spend[data-tone='over'] {
   color: var(--fail);
-}
-
-/* Today's spend, then the fleet's all-time total, quieter (Amendment 146). */
-.sh-spend-pair {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.sh-spend-total {
-  color: var(--ink3);
-  cursor: help;
-}
-
-/* This month's spend against the monthly budget (Amendment 182): the daily meter's colours, no bar. */
-.sh-spend-month {
-  color: var(--ink3);
-  cursor: help;
-}
-
-.sh-spend-month[data-tone='warn'] {
-  color: var(--need);
-}
-
-.sh-spend-month[data-tone='over'] {
-  color: var(--fail);
-}
-
-/* The month set to the AI gateway's (Amendment 206): a mark after it; its hover says by how much. */
-.sh-spend-mark {
-  margin-left: 1px;
-  color: var(--live);
 }
 
 /* Pause everything until a time (Amendment 111): the bar's control, its panel, and the on state. */
@@ -1147,13 +1126,13 @@ summary:has(> .sh-nav-chev)::-webkit-details-marker {
   font-weight: 400;
 }
 
-/* Fixed, not absolute: the status bar clips what overflows it. */
+/* Anchor above the full footer when it wraps. */
 .sh-pause-pop {
-  position: fixed;
+  position: absolute;
   right: 14px;
-  bottom: calc(var(--statusbar) + 6px);
+  bottom: calc(100% + 6px);
   z-index: 50;
-  width: 330px;
+  width: min(330px, calc(100vw - 28px));
   display: grid;
   gap: 8px;
   padding: 12px;

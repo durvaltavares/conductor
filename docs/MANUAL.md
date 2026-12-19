@@ -120,9 +120,9 @@ make restart    # stop, then start
 Stopping is safe at any time, even with agents working or waiting for you. §7 says what
 happens to each of them.
 
-**Restart after you pull or change Conductor's code.** The web app reloads itself, but
-the daemon keeps running the code it started with. The build tag at the right end of the
-status bar turns amber with a `⚠` when the daemon is behind.
+**Restart after you pull or change Conductor's code.** The web app reloads itself. The
+daemon keeps running the code it started with. **Diagnostics → Build** shows a warning
+when the daemon is behind.
 
 ### Try it without spending anything
 
@@ -676,8 +676,8 @@ model, such as **O** for OpenAI's `gpt-5` on Copilot (§4). Some things are diff
   and counts input plus output tokens, per day. Like a dollar budget it warns at that figure and
   stops nothing (§6). The agent's details, its lane and its
   composer show its tokens, today and in total, where a Claude agent's show dollars.
-  The status bar's spend, today and this month, stays Claude's dollars only; a project's shows its
-  tokens beside its dollars. Each engine's month, in tokens, is in Metrics' **By provider** table,
+  Today's spend in the status bar counts dollars. A project shows its tokens beside its dollars.
+  Each engine's month, in tokens, is in Metrics' **By provider** table,
   against its own monthly budget if you set one in Settings. OpenRouter still bills you, so
   watch its dashboard.
 - **No plan mode.** **plan first** is hidden, and a preset that plans first asks you
@@ -1148,8 +1148,10 @@ waiting forty seconds, and the oldest is always first.
 | | **Spawn** | Start new work. It has no tab or key. Open it with **+ new work** on Fleet or **+** at the top of the navigator, or with **+ spawn agent** on the Project screen, which aims it at that project. |
 | **`n`** | **Notes** | Every note on every project in one place, grouped by project under its name and colour bar (click it to open the project). Late notes come first, then those due today, then the newest. Pick **All projects** or one, **Any agent** or the agent a note was typed beside (when there are several projects, each agent is named with its project, and two of one project's agents with the same role are told apart by their job, **developer · Nightly tests**), **open** (to begin with), **done** or **all**, and type in **search** to keep the notes holding every one of those words, in any order and any case (**ship release** finds *Ship the Release*). Each row is the same as on a Fleet card or the Project screen: tick it done, **⧉ copy**, **✎ edit**, **✕ delete**, and its due date. The choices last until you reload the page, so going to another screen and coming back keeps them. |
 | **`r`** | **Repeating** | Every schedule on every project in one place, grouped by project under its name and colour bar (click it to open the project), with how many there are across the top: a launch saved with Spawn's **repeat…**, a job you ran saved with its **⟳ repeat…**, and a message to an agent saved with the message box's **⟳ repeat…**. Each row is the Project screen's: its name, what it repeats (**⟳ job** or **⟳ message to developer**), its rule in words and when it next runs, and what its last time did (**started** with **its job**, **sent** with **its agent**, **waiting** for its agent to start, **skipped**, or **failed** and why). **▶ run now** runs it once at once, paused or not, and leaves its next time, and says *Skipped: it is being run now* if it already is; **❚❚ pause** / **▶ resume**; **edit** changes its name, its rule and its prompt or its text in place; **✕ cancel** asks first. **+ new** makes one here: **a message to an agent** (pick the project, then the agent, write the text and set the rule; helpers aren't offered, and two of one role in one job are told apart by the end of their ids, *developer · Nightly tests · a3f2*) or **a job like one you ran** (pick the project, then one of its jobs, newest first, keep or change its prompt and set the rule), or **set up a new launch in Spawn**. See [Repeat it on a rule](#repeat-it-on-a-rule). |
-| **`s`** | **Settings** | **Personas**: what each role is (see below); where Conductor keeps its data; how many agents run at once; how long an agent waits before each try when the model can't be reached (one to five waits in seconds, each from 1 to 1800, default **5, 15, 30, 60, 300**; how many there are is how many tries); a **daily budget** (then the status bar shows today's spend as a bar: green, yellow from 75%, red from 95%, and reaching it is a warning in Needs You, though nothing is stopped; it resets at local midnight); a **monthly budget** beside it (then the status bar shows **$X of $Y this month** in the same colours, and reaching it is a warning in Needs You; it resets on the 1st, in local time), and under it this month's spend with **match the AI gateway**, to set the month to the gateway's figure (see [Money](#6-money)); under it, a **monthly budget by provider**, one row each for Claude, each Claude route, Copilot and OpenRouter, with the month's spend beside a field (Claude and its routes in dollars; Copilot and OpenRouter in tokens, like **5M**; empty for none), which only warns too; what Spawn starts from (preset, model, git branch, interaction mode, the autonomy pills, effort, budget per agent per day); **Allowed always**, the rules you've granted (§10); **Terminal**: the font size (9 to 24, default 13; an open terminal redraws at the new size), the scrollback (1,000 to 100,000 lines, default 5,000) and the shell new terminals run (one of the shells this machine has: `$SHELL` and `/etc/shells`); theme (also switched from the right end of the status bar: system, light, dark); and resetting panel sizes and folds. Every setting is kept in `~/.conductor/settings.json`, so it's the same in every browser. |
+| **`s`** | **Settings** | **Personas**: what each role is (see below); where Conductor keeps its data; how many agents run at once; how long an agent waits before each try when the model can't be reached (one to five waits in seconds, each from 1 to 1800, default **5, 15, 30, 60, 300**; how many there are is how many tries); a **daily budget** (then the status bar shows today's spend as a bar: green, yellow from 75%, red from 95%, and reaching it is a warning in Needs You, though nothing is stopped; it resets at local midnight); a **monthly budget** beside it (Settings shows **$X of $Y this month**, and reaching it is a warning in Needs You; it resets on the 1st, in local time), and under it this month's spend with **match the AI gateway**, to set the month to the gateway's figure (see [Money](#6-money)); under it, a **monthly budget by provider**, one row each for Claude, each Claude route, Copilot and OpenRouter, with the month's spend beside a field (Claude and its routes in dollars; Copilot and OpenRouter in tokens, like **5M**; empty for none), which only warns too; what Spawn starts from (preset, model, git branch, interaction mode, the autonomy pills, effort, budget per agent per day); **Allowed always**, the rules you've granted (§10); **Terminal**: the font size (9 to 24, default 13; an open terminal redraws at the new size), the scrollback (1,000 to 100,000 lines, default 5,000) and the shell new terminals run (one of the shells this machine has: `$SHELL` and `/etc/shells`); theme (system, light, dark); and resetting panel sizes and folds. Every setting is kept in `~/.conductor/settings.json`, so it's the same in every browser. |
 | **`d`** | **Diagnostics** | The raw feed. Your first stop when something looks wrong. |
+
+Open **Shortcuts** in the status bar for the keyboard shortcuts.
 
 **The Terminal dock**, under every screen, holds the shells of the project you're on (the one the navigator highlights), each started in the project's folder. **Ctrl-`** opens and closes it from anywhere, a terminal included, and so does **▸ terminal** in the status bar; the Project screen's **▸ terminal** tab opens it too. The first time it opens for a project it opens a terminal; **+** opens another, and **×** on a tab ends that shell. **⧉ copy clean** copies a selection as markdown, with the screen's wraps and indent taken out, as on the Agent screen's terminal. Drag its top edge to make it taller; the height is remembered. Closing the dock, or moving to another project, doesn't end a shell: they are the daemon's, and a terminal opened in one browser tab is listed in the others. They end when you close them, when the project is removed, or when the daemon stops. They count toward the 16 live terminals with the Agent screen's.
 
@@ -1494,7 +1496,7 @@ who did it.
 Two things it deliberately keeps: the append-only event log, and the day's spend
 total. A removal isn't a refund, and the daily budget shouldn't reset because you tidied
 up. (An agent's own spend today goes with the agent: a removed agent has no budget left. Its
-project's spend, today, this month and in total, keeps what it spent, and so does the status bar's month.)
+project's spend, today, this month and in total, keeps what it spent.)
 
 If any agent in the project is still running, the removal is **refused** and names
 the ones in the way. Interrupt them on the Agent screen first — Conductor won't
@@ -1660,18 +1662,16 @@ once adds up quickly.
   set · cancel**: type the gateway's figure for this month and **set**. Conductor keeps the
   difference as a correction and counts on top of it, so the next spend adds to the gateway's
   figure. The line then says **this month $52.40 (corrected +$12.40 from $40.00 counted, set 9 Nov
-  14:05) · change · clear**. The status bar's month and the fleet's monthly budget use the
-  corrected figure, and the month in the status bar ends in a **\*** whose hover says by how much and
-  when. Only the fleet's month is corrected. Each engine's, route's and project's month, and
+  14:05) · change · clear**. The fleet's monthly budget uses the corrected figure. Each engine's, route's and project's month, and
   Metrics' days, stay as counted, and the **By provider** tables say so while there is a correction.
   **clear** goes back to the month as counted, and the 1st starts a new month with no correction.
 - **Or let Conductor read it from the gateway.** The gateway bills at its own rates, which run higher
   than the ones Claude Code counts with, so a figure you type drifts again from the next run. Under
   the month's line, set **the AI gateway's monthly budget** (e.g. `2000`). Conductor then asks the
-  gateway what is left of that budget, every 15 minutes, once when it starts and as soon as you set
-  the budget, and sets the month to the budget less what is left: the figure the gateway bills. The
+  gateway what is left of that budget, every 15 minutes, at the start of each month, when Conductor starts
+  and as soon as you set the budget. It sets the month to the budget less what is left. The
   line reads **this month $1221.25 (the AI gateway's: $778.75 left of $2,000.00, read 19:30; $1004.29
-  counted)**, and the status bar's **\*** hover says the same. **read now** reads it at once and says
+  counted)**. The status bar's **AI Gateway** item shows the remaining balance. **read now** reads it at once and says
   what happened. The question costs nothing: it asks for 0 tokens, which the gateway refuses before
   any model runs, and only if that answer says no balance does it ask for 1 token (a fraction of a
   cent). A read that fails leaves the month as last read, and a balance above the budget you set is a
@@ -1683,18 +1683,18 @@ once adds up quickly.
   route. A route is the prefix before `.anthropic.` in the model's name, so
   `us.anthropic.claude-sonnet-4-5` is **Claude · us**, and a model with none, such as `opus`, is
   **Claude · no prefix**; a `[1m]` on the end makes no difference. Reaching one is a **Monthly
-  budget** card naming it, and agents keep going. Claude's month is the status bar's month, unless
-  you set that to the gateway's (below). An
+  budget** card naming it, and agents keep going. An
   agent's spend counts under the model its run started on. What agents removed before this was
   added spent isn't counted for their engine, and an older agent's spend counts under the model it
   has now.
 - **Today's spend is in the status bar**, and in `make status`. It counts dollars only, so
   Copilot and OpenRouter agents, capped in tokens (§2, "Choose the engine"), add nothing
-  to it. After it the status bar shows **· $X this month** (or **$X of $Y this month**, coloured,
-  when there is a monthly budget, and ending in **\*** when it is set to the AI gateway's), and that
-  is its last figure. It shows no all-time total, which
-  was read as the month's. Each project's total is on its Fleet card and in Metrics' **By project**
-  table.
+  to it. Each project's total is on its Fleet card and in Metrics' **By project** table.
+- **Provider allowances in the status bar** show the AI Gateway monthly balance, ChatGPT weekly
+  percentage left, and Claude 5-hour and weekly percentages left when available. Open an allowance
+  for its local reset time, countdown, last reading and estimated pace. Red means 5% or less remains,
+  yellow means the allowance is projected to run out before reset, and green means it is on track.
+  Gray indicates stale or unavailable information. Each allowance is evaluated independently.
 - **Each project shows today $a · month $m · total $b**, on its Fleet card and in the Project screen's
   header and column, and Metrics' **By project** table has each one's monthly budget beside its month. Its total keeps what removed agents and jobs spent (from before this, it
   counts only the agents the project still had). An engine that reports no dollars adds its
@@ -1743,13 +1743,13 @@ jobs, agents by status, who's blocked and for how long, slots, spend. Its `build
 line gives the commit the daemon is running, when that commit was made, and when the
 daemon started.
 
-**Which code is running.** The right end of the status bar shows it as
-`branch@commit`, with a `*` when the daemon started with uncommitted changes. Hover
-over it for the commit date and the start time. **Diagnostics** (`d`) → **Build**
-shows the same, plus the Node version. The web app reloads itself when files change;
-the daemon doesn't. So after you pull or commit, the daemon keeps running the code it
-started with. Conductor checks for this every minute and turns the tag amber with a
-`⚠`. `make restart` fixes it.
+**Which code is running.** **Diagnostics** (`d`) → **Build** shows the commit, its date,
+the daemon's start time and the Node version. A `*` marks a daemon that started with
+uncommitted changes. If **Build** says the daemon is behind, `make restart` loads the current code.
+
+**Live updates.** The status bar shows **● Connected** when the live feed is open.
+When it reconnects, it marks updates as stale. **Diagnostics → Feed** shows the daemon's
+listening port, feed status and cursor sequence.
 
 | Symptom | Cause |
 |---|---|
@@ -1768,7 +1768,7 @@ started with. Conductor checks for this every minute and turns the tag amber wit
 | The dock icon says **Conductor moved** | The icon points into the checkout it was installed from. Run `make dock` from where the checkout is now. |
 | No dock icon on Linux | Pinning is GNOME's (stock Ubuntu). Elsewhere Conductor is in the app menu — pin it from there. `make dock` puts it back if it was removed. |
 | An agent **was waiting on a tool that is no longer there** (`tool_deferred_unavailable`) | It resumed onto a call to an MCP tool (Lucid, Jira…) before that server had reconnected, and the SDK won't run it. Conductor now moves the session past the lost call and carries on, telling the agent what the call was and what you decided. You'll see that note as an `auto` turn. If it can't, the failure says it could not be moved past the call. An agent that failed this way earlier recovers the same way: send it a message. |
-| A fix you just made isn't there | The status bar's build tag is amber: the daemon is still on the commit it started from. `make restart`. |
+| A fix you just made isn't there | Check **Diagnostics → Build**. If the daemon is behind, run `make restart`. |
 | An agent seems stuck | Check its sparkline. Flat means no tool calls — it may be thinking, or wedged. Open the Agent screen and read the tail; interrupt and redirect if needed. |
 | A decision didn't take | The card stays up saying the agent isn't unblocked yet until the daemon confirms. If it reports a failure, the agent really is still blocked. Conductor won't pretend otherwise. |
 | Numbers disagree between screens | Worth reporting. Every serious bug found while building this was caught exactly this way. |

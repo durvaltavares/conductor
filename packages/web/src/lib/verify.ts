@@ -85,15 +85,12 @@ import { SORTS, applyOrder, fleetSort, moveBefore, moveBy, parseOrder, sortFacts
 import { cardNote, dueLabel, dueState, localDate, noteAge, noteCount, wasEdited } from '../fleet/notewords.js';
 import {
   MONTHLY_KEY,
-  MONTH_CORRECTED_MARK,
-  MONTH_TITLE,
   OVER_AT,
   WARN_AT,
   agentPairWords,
   budgetProblem,
   dailyMeter,
   monthMeter,
-  monthWords,
   monthlyDraft,
   parseBudget,
   providerBudgetDraft,
@@ -1868,10 +1865,10 @@ console.log('\n· today and all-time totals for each agent, project and the flee
   // ── the status bar ──
   const shell = src('../shell/shell.tsx');
   check(
-    "the bar draws today's spend (with its meter) and then the month, and no all-time total (Amendment 187)",
-    /const \{ slots, costToday, costMonth, seq \} = useStatusBar\(\)/.test(shell) && /<DailySpend costToday=\{costToday\} costMonth=\{costMonth\} \/>/.test(shell) &&
-      /\{m\.label\}\s*<\/span>\s*\{month\}\s*<\/span>/.test(shell) && /today<\/span>\s*\{month\}\s*<\/span>/.test(shell) &&
-      !/costTotal|TOTAL_TITLE|totalWords/.test(shell) && !/costTotal/.test(src('./store.ts').split('export function useStatusBar')[1]!.split('\n}')[0]!),
+    "the bar keeps today's spend and its meter and puts provider allowances after it",
+    /const \{ slots, costToday \} = useStatusBar\(\)/.test(shell) &&
+      /<DailySpend costToday=\{costToday\} \/>\s*<Allowances live=/.test(shell) &&
+      /dailyMeter\(costToday, budget\)/.test(shell) && !/costMonth|costTotal|MonthFigure/.test(shell),
   );
 
   // ── a project's pair ──
@@ -1914,7 +1911,7 @@ console.log('\n· today and all-time totals for each agent, project and the flee
     'the new classes are drawn with tokens only',
     ['../fleet/fleet.css', '../shell/shell.css', '../agent/agent.css'].every((f) => {
       const css = src(f);
-      return ['.fl-card-spend', '.pj-headspend', '.pj-spendpair', '.sh-spend-pair', '.sh-spend-total', '.ag-budget-total']
+      return ['.fl-card-spend', '.pj-headspend', '.pj-spendpair', '.ag-budget-total']
         .map((c) => css.split(`${c} {`)[1]?.split('}')[0] ?? '')
         .every((body) => !/#[0-9a-f]{3,8}\b|rgb\(|hsl\(/i.test(body));
     }),
@@ -1989,15 +1986,13 @@ console.log("\n· a Fleet card's agents fold, start folded, are kept per card, a
   check('the toggle is drawn with tokens only, amber when one needs you', rules.every((b) => b !== '' && !/#[0-9a-f]{3,8}\b|rgb\(|hsl\(/i.test(b)) && /color: var\(--need\)/.test(rules[2]!));
 }
 
-console.log('\n39 · this month beside today, and a monthly budget beside the daily one (Amendment 182)');
+console.log('\n39 · this month and a monthly budget in Settings and Fleet (Amendment 182)');
 {
   const src = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8');
   check('the month meter keeps the daily colours: green, yellow from 75%, red from 95%', monthMeter(5, 10).tone === 'ok' && monthMeter(7.5, 10).tone === 'warn' && monthMeter(9.5, 10).tone === 'over' && monthMeter(30, 10).fraction === 1);
   check('it says spend of budget, this month', monthMeter(42.1, 100).label === '$42.10 of $100.00 this month', monthMeter(42.1, 100).label);
   check('under, what is left and that it resets on the 1st', monthMeter(40, 100).title === "40% of this month's budget, $60.00 left. Resets on the 1st.", monthMeter(40, 100).title);
   check('over, by how much, and that agents keep going', monthMeter(130, 100).title === "130% of this month's budget — $30.00 over. Agents keep going; it only warns.", monthMeter(130, 100).title);
-  check('with no monthly budget the bar says "· $X this month"', monthWords(40.1) === '· $40.10 this month' && monthWords(0) === '· $0.00 this month');
-  check('and its hover says from when', MONTH_TITLE === 'spent by every agent this month, from the 1st, in local time');
   const daemon = readFileSync(new URL('../../../daemon/src/daily.ts', import.meta.url), 'utf8');
   check("the monthly setting is the daemon's", MONTHLY_KEY === 'conductor.monthlyBudget' && daemon.includes("MONTHLY_KEY = 'conductor.monthlyBudget'"));
   const same = monthlyDraft('50', 50);
@@ -2010,24 +2005,13 @@ console.log('\n39 · this month beside today, and a monthly budget beside the da
   check("a project's pair carries its month when the daemon sends one", projectPairWords({ today: 1, month: 12.5, total: 40, tokensToday: 0, tokensMonth: 0, tokensTotal: 0 }).month === 'month $12.50');
   check('in tokens where nothing reported dollars', projectPairWords({ today: 0, month: 0, total: 0, tokensToday: 0, tokensMonth: 3_400, tokensTotal: 9_000 }).month === 'month 3.4k tok');
   check('and none from a daemon before it', projectPairWords({ today: 1, total: 2, tokensToday: 0, tokensTotal: 0 }).month === undefined);
-  const shell = src('../shell/shell.tsx');
-  // The figure itself is drawn by MonthFigure, beside its correction's mark (Amendment 206).
-  const figure = src('../shell/monthfix.tsx');
-  check(
-    'the status bar ends with the month, after today: the meter with a budget, the figure without, nothing from an older daemon; no total follows it (Amendment 187)',
-    /function MonthSpend\(\{ costMonth \}/.test(shell) && /parseBudget\(useSetting\(MONTHLY_KEY\)\)/.test(shell) && /if \(costMonth === null\) return null/.test(shell) &&
-      /<MonthFigure costMonth=\{costMonth\} budget=\{budget\}/.test(shell) &&
-      /title=\{monthTitle\(MONTH_TITLE, correction, now\)\}>\s*\{monthWords\(costMonth\)\}/.test(figure) && /className="sh-spend-month" data-tone=\{m\.tone\} title=\{monthTitle\(m\.title, correction, now\)\}/.test(figure) &&
-      /\{month\}\s*<\/span>/.test(shell) && !/\{month\}\s*\{total\}/.test(shell) && !/ total`/.test(src('../shell/spend.ts')),
-  );
-  const css = src('../shell/shell.css');
-  const month = ['.sh-spend-month {', ".sh-spend-month[data-tone='warn'] {", ".sh-spend-month[data-tone='over'] {"].map((c) => css.split(c)[1]?.split('}')[0] ?? '');
-  check("its colours are the daily meter's, tokens only", month.every((b) => b !== '' && !/#[0-9a-f]{3,8}\b|rgb\(|hsl\(/i.test(b)) && /var\(--need\)/.test(month[1]!) && /var\(--fail\)/.test(month[2]!), month.join(' | '));
+  const settings = src('../settings/route.tsx');
+  check('Settings still displays the monthly meter and a monthly figure without a budget',
+    /monthMeter\(spent, budget\)\.label/.test(settings) && /\$\{spent\.toFixed\(2\)\} spent this month/.test(settings));
   const store = src('./store.ts');
   check('a cost frame moves the month, and an older one leaves it', /if \(frame\.costMonth !== undefined\) s\.costMonth = frame\.costMonth/.test(store) && /s\.costMonth = snap\.costMonth \?\? null/.test(store));
   const card = src('../fleet/card.tsx');
   check("a Fleet card's Edit sets the project's monthly budget, and its footer reads the month", /monthlyDraft\(monthly, project\.monthlyBudgetUsd\)/.test(card) && /monthlyBudgetUsd/.test(card) && /\{spend\.month && ` · \$\{spend\.month\}`\}/.test(card));
-  const settings = src('../settings/route.tsx');
   check('Settings has the monthly budget beside the daily one', /function MonthlyField\(/.test(settings) && /writeSetting\(MONTHLY_KEY/.test(settings) && /<MonthlyField \/>/.test(settings));
 }
 
@@ -2861,11 +2845,11 @@ await (async () => {
   }
 })();
 
-console.log('\n52 · the fleet\'s month set to the AI gateway\'s: the status bar marks it and says by how much, Settings sets, changes and clears it, and the tables by provider say they are as counted (Amendment 206)');
+console.log('\n52 · the fleet\'s month set to the AI gateway\'s: Settings sets, changes and clears it, and the tables by provider say they are as counted (Amendment 206)');
 await (async () => {
   const src = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8');
   const text = (html: string): string => html.replace(/&#x27;/g, "'").replace(/&amp;/g, '&').replace(/&#10;/g, '\n');
-  const { MonthFigure, MonthCorrectionLine, ProviderCorrectionNote } = await import('../shell/monthfix.js');
+  const { MonthCorrectionLine, ProviderCorrectionNote } = await import('../shell/monthfix.js');
   const now = new Date(2026, 10, 9, 18, 0);
   const today: MonthCorrection = { month: '2026-11', usd: 12.4, gatewayUsd: 52.4, at: new Date(2026, 10, 9, 14, 5).toISOString() };
   const earlier: MonthCorrection = { ...today, at: new Date(2026, 10, 8, 14, 5).toISOString() };
@@ -2874,27 +2858,11 @@ await (async () => {
   check('a correction reads with its sign', signedMoney(12.4) === '+$12.40' && signedMoney(-3) === '−$3.00' && signedMoney(0) === '+$0.00');
   check('its hover says by how much, to match what, and when', monthCorrectionTitle(today, now) === 'corrected +$12.40 to match the AI gateway, set 14:05' && monthCorrectionTitle(earlier, now) === 'corrected +$12.40 to match the AI gateway, set 8 Nov 14:05');
 
-  // ── the status bar ──
-  const bar = (costMonth: number, budget: number | null, correction: MonthCorrection | null): string =>
-    text(renderToStaticMarkup(createElement(MonthFigure, { costMonth, budget, correction, now })));
-  const plain = bar(40, null, null);
-  check('uncorrected, the month is as it was: no mark, the same hover', plain === `<span class="sh-spend-total" title="${MONTH_TITLE}">· $40.00 this month</span>`, plain);
-  const fixed = bar(52.4, null, today);
-  check(
-    'corrected, the month is the corrected figure, ending in the mark',
-    fixed.includes('>· $52.40 this month<span class="sh-spend-mark">' + MONTH_CORRECTED_MARK + '</span></span>') && MONTH_CORRECTED_MARK === '*',
-    fixed,
-  );
-  check('and its hover says what the month is, then by how much and when', fixed.includes(`title="${MONTH_TITLE}\ncorrected +$12.40 to match the AI gateway, set 14:05"`), fixed);
-  const metered = bar(52.4, 50, today);
-  check(
-    'against a monthly budget too: the meter\'s colour and words, the mark, and the correction under its hover',
-    /^<span class="sh-spend-month" data-tone="over" title="105% of this month's budget — \$2\.40 over\. Agents keep going; it only warns\.\ncorrected \+\$12\.40 to match the AI gateway, set 14:05">· \$52\.40 of \$50\.00 this month<span class="sh-spend-mark">\*<\/span><\/span>$/.test(metered),
-    metered,
-  );
-  const shell = src('../shell/shell.tsx');
-  check('the status bar draws it from the store\'s correction', /const correction = useMonthCorrection\(\);/.test(shell) && /<MonthFigure costMonth=\{costMonth\} budget=\{budget\} correction=\{correction\} \/>/.test(shell));
-  check('the mark has its colour', /\.sh-spend-mark \{[^}]*color: var\(--live\);/.test(src('../shell/shell.css')));
+  const allowances = src('../shell/Allowances.tsx');
+  check('the footer uses only the current configured gateway budget and the balance read by the daemon',
+    /const correction = useMonthCorrection\(\)/.test(allowances) &&
+    /read\.budgetUsd === budget/.test(allowances) && /remaining: read\.leftUsd/.test(allowances) &&
+    /startsAt: Date\.parse\(read\.startsAt/.test(allowances) && !/costMonth|gatewayUsd/.test(allowances));
 
   // ── Settings, under the monthly budget ──
   const line = (correction: MonthCorrection | null, startOpen = false): string =>
@@ -2958,7 +2926,6 @@ await (async () => {
         monthCorrectionWords(1221.25, read, now) === "this month $1221.25 (the AI gateway's: $778.75 left of $2,000.00, read 14:05; $1004.25 counted)",
       monthCorrectionWords(1221.25, read, now),
     );
-    check('and the status bar\'s hover says the same under the month', bar(1221.25, null, read).includes("\nthe AI gateway's: $778.75 left of $2,000.00, read 14:05\""));
     check(
       "the gateway's budget as typed: dollars above 0, $ and commas allowed, empty for none",
       JSON.stringify(gatewayBudgetDraft('2000')) === '{"value":2000}' && JSON.stringify(gatewayBudgetDraft(' $2,000 ')) === '{"value":2000}' && JSON.stringify(gatewayBudgetDraft('')) === '{"value":null}' &&

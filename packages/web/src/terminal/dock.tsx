@@ -58,7 +58,7 @@ export function DockButton() {
   const up = dockShown(useSetting(DOCK_OPEN_KEY));
   return (
     <button type="button" className="tm-dockbtn" aria-pressed={up} onClick={toggleDock} title={`${up ? 'Close' : 'Open'} the terminal dock (Ctrl-\`)`}>
-      ▸ terminal <kbd>Ctrl-`</kbd>
+      ▸ terminal
     </button>
   );
 }

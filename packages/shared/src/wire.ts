@@ -510,6 +510,15 @@ export interface CodexUsageWindow {
 
 export interface CodexUsageResponse {
   windows: CodexUsageWindow[];
+  checkedAt?: string;
+  stale?: boolean;
+}
+
+export interface ClaudeUsageResponse {
+  fiveHour: CodexUsageWindow | null;
+  weekly: CodexUsageWindow | null;
+  checkedAt: string | null;
+  stale?: boolean;
 }
 
 export interface CreateJobRequest {
@@ -1236,7 +1245,7 @@ export interface MonthCorrection {
    * Set when it was read from the gateway's balance rather than typed (Amendment 247): what the gateway
    * said it had left, and the monthly budget `gatewayUsd` is that budget less.
    */
-  read?: { leftUsd: number; budgetUsd: number };
+  read?: { leftUsd: number; budgetUsd: number; startsAt?: string; resetsAt?: string };
 }
 
 /** POST /api/spend/gateway-balance (Amendment 247): the gateway's balance read now. */

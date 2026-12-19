@@ -36,19 +36,33 @@ function Diagnostics() {
   const servers = useServers();
 
   const [inspect, setInspect] = useState<string | null>(null);
+  const [build, setBuild] = useState<Build | null>(null);
+  const [buildNote, setBuildNote] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    getBuild().then((next) => {
+      if (!current) return;
+      setBuild(next);
+      setBuildNote(null);
+    }, (err: unknown) => {
+      if (current) setBuildNote(errorText(err));
+    });
+    return () => { current = false; };
+  }, [status]);
   const focused = inspect ?? agents[0]?.id ?? null;
   const events = useAgentEvents(focused);
   const spark = useSparkline(focused);
 
   return (
     <div style={{ padding: 20, display: 'grid', gap: 18, maxWidth: 1100 }}>
-      <BuildSection />
+      <BuildSection build={build} note={buildNote} />
 
       <section>
         <h2 style={h2}>Feed</h2>
         <div style={grid}>
           <Kv k="status" v={status} />
           <Kv k="cursor seq" v={String(seq)} />
+          {build?.port !== undefined && <Kv k="daemon port" v={String(build.port)} />}
           <Kv k="slots" v={`${slots.used}/${slots.total}`} />
           <Kv k="cost today" v={`$${costToday.toFixed(2)}`} />
         </div>
@@ -167,12 +181,7 @@ function Diagnostics() {
 }
 
 /** What the daemon is running, and since when (Amendment 38). */
-function BuildSection() {
-  const [build, setBuild] = useState<Build | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  useEffect(() => {
-    getBuild().then(setBuild, (err: unknown) => setNote(errorText(err)));
-  }, []);
+function BuildSection({ build, note }: { build: Build | null; note: string | null }) {
   return (
     <section>
       <h2 style={h2}>Build</h2>

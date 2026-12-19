@@ -12,18 +12,22 @@ import { addSpendToday, finishRun, getAgent, setAgentSession, setAgentUsage, sta
 import { toolLabel, toolSummary } from '../translate.js';
 import { serveCodexGithub } from './codex-github.js';
 import { array, type CodexConnection, codexRuntime, type Json, object, string } from './codex-client.js';
+import { UsageCache } from '../usage-cache.js';
 
 type End = { error?: string; interrupted?: boolean };
 const textInput = (text: string) => [{ type: 'text', text, text_elements: [] }];
 const errorLine = (err: unknown) => (err instanceof Error ? err.message : String(err)).split('\n')[0]!.slice(0, 400);
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
 
-async function requireChatGPT(client: CodexConnection): Promise<void> {
+async function requireChatGPT(client: CodexConnection): Promise<string | null> {
   const status = await client.call('account/read', { refreshToken: false });
-  if (object(status.account).type !== 'chatgpt') {
+  const account = object(status.account);
+  if (account.type !== 'chatgpt') {
     client.close();
     throw new Error('Run codex login as the Conductor daemon user and choose Sign in with ChatGPT.');
   }
+  const email = string(account.email);
+  return email ? JSON.stringify([email, account.planType, account.accountId, account.workspaceId]) : null;
 }
 
 export async function codexUnavailable(): Promise<string | null> {
@@ -47,14 +51,22 @@ function usageWindow(value: unknown): CodexUsageWindow | null {
   };
 }
 
-export async function codexUsage(): Promise<CodexUsageResponse> {
+const codexUsageCache = new UsageCache();
+let codexUsageInFlight: Promise<CodexUsageResponse> | undefined;
+
+export function codexUsage(): Promise<CodexUsageResponse> {
+  codexUsageInFlight ??= readCodexUsage().finally(() => { codexUsageInFlight = undefined; });
+  return codexUsageInFlight;
+}
+
+async function readCodexUsage(): Promise<CodexUsageResponse> {
   const client = await codexRuntime.client();
-  await requireChatGPT(client);
-  const response = await client.call('account/rateLimits/read', {});
-  const limits = object(object(response.rateLimitsByLimitId).codex ?? response.rateLimits);
-  return {
-    windows: [usageWindow(limits.primary), usageWindow(limits.secondary)].filter((window) => window !== null),
-  };
+  const account = await requireChatGPT(client);
+  return codexUsageCache.read(account, async () => {
+    const response = await client.call('account/rateLimits/read', {});
+    const limits = object(object(response.rateLimitsByLimitId).codex ?? response.rateLimits);
+    return [usageWindow(limits.primary), usageWindow(limits.secondary)].filter((window) => window !== null);
+  });
 }
 
 export async function codexModels(): Promise<ProviderModel[]> {
