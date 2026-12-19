@@ -506,6 +506,18 @@ export interface CodexUsageWindow {
   remainingPercent: number;
   durationMinutes: number | null;
   resetsAt: string | null;
+  history?: AllowanceReading[];
+}
+
+export interface AllowanceReading {
+  at: number;
+  remaining: number;
+}
+
+export interface GatewayAllowanceHistory {
+  /** Timestamp of the balance this history matches. */
+  checkedAt: number;
+  history: AllowanceReading[];
 }
 
 export interface CodexUsageResponse {

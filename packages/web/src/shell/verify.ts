@@ -34,7 +34,8 @@ import { NavFailureTag, NavTags, navTagWords, navTags } from './navtags.js';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { budgetOf, sumBudgets } from './autonomy.js';
-import { allowanceStatus, type AllowanceSample } from './spend.js';
+import { allowancePlot, allowanceStatus, type AllowanceSample } from './spend.js';
+import { AllowanceChart } from './AllowanceChart.js';
 import {
   DETAILS_KEY,
   NAV_OPEN_KEY,
@@ -807,6 +808,30 @@ console.log('\n· remaining provider allowances and the status bar');
   check('the old month turns stale exactly at reset and a new reading uses the new boundaries',
     allowanceStatus(beforeReset, reset - 1, 120_000).tone === 'low' && allowanceStatus(beforeReset, reset, 120_000).stale &&
     allowanceStatus(afterReset, reset + 1, 120_000).tone === 'steady');
+
+  const sparse = [{ at: halfway - 400_000, remaining: 1_900 }, { at: halfway - 60_000, remaining: 1_300 },
+    { at: start - 1, remaining: 2_000 }, { at: halfway + 1, remaining: 5 }];
+  const chart = allowancePlot(sample, sparse, halfway, 120_000)!;
+  check('measurements are separate across gaps and exclude earlier cycles and future values',
+    chart.points.length === 3 && chart.segments.length === 2 && chart.segments[0]?.length === 1 && chart.segments[1]?.length === 2);
+  check('Gateway forecast ends at reset with the projected dollar balance',
+    chart.forecast?.to.at === reset && chart.forecast.to.remaining === 400 && !chart.forecast.early);
+  const single = allowancePlot(fiveHours, [], halfway, 120_000)!;
+  check('a single fresh reading never draws a fabricated measured line, and the early forecast reaches zero before reset',
+    single.points.length === 1 && single.segments[0]?.length === 1 && single.forecast?.early === true &&
+    single.forecast.to.at < fiveHours.resetsAt && single.forecast.to.remaining === 0);
+  const onPace = allowancePlot({ ...week, remaining: 50 }, [], halfway, 120_000)!;
+  check('exactly on pace reaches zero at reset and full balance has a flat forecast',
+    onPace.forecast?.to.remaining === 0 && !onPace.forecast.early &&
+    allowancePlot({ ...week, remaining: 100 }, [], halfway, 120_000)?.forecast?.to.remaining === 100);
+  const old = allowancePlot({ ...sample, stale: true }, sparse, halfway, 120_000);
+  check('stale readings cannot add a point or forecast, and expired or unknown cycles have no chart',
+    old?.points.length === 2 && old.forecast === null && allowancePlot(sample, sparse, reset, 120_000) === null &&
+    allowancePlot(missingTiming, [], halfway, 120_000) === null);
+  const markup = renderToStaticMarkup(createElement(AllowanceChart, { label: 'AI Gateway', plot: chart, now: halfway, currency: true }));
+  check('the chart renders its reference, forecast, measurements and Now marker with a keyboard inspector and named values',
+    ['sh-allowance-guide', 'sh-allowance-measured', 'sh-allowance-forecast', '>Now<', 'type="range"',
+      'aria-valuetext="$1,200.00 left', 'Estimated balance at reset $400.00'].every((part) => markup.includes(part)));
 
   const shell = src('./shell.tsx');
   const css = src('./shell.css');

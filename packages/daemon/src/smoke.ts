@@ -19,7 +19,7 @@ import { request as httpRequest } from 'node:http';
 import Fastify from 'fastify';
 import { build } from './index.js';
 import { refuseNonLocal } from './guard.js';
-import { dbPath, openDb, openMemoryDb } from './db/index.js';
+import { dbPath, migrate, openDb, openMemoryDb } from './db/index.js';
 import { allowHome, conductorHome, declineHome, decideAtBoot, resetStorageForTest, saveMemoryHome } from './storage.js';
 import { forgetSettings, patchSettings, readSettings } from './settings.js';
 import { askFirst } from './setup.js';
@@ -33,10 +33,12 @@ import { registerSnapshotContributor } from './hub.js';
 import { trafficHistory } from './routes/traffic.js';
 import healthRoutes from './routes/health.js';
 import { balanceCorrection, balanceSources, readBalance } from './session/balance.js';
+import { allowanceAccount, pruneAllowanceHistory, readAllowanceHistory, recordAllowance, subscriptionAllowance, syncGatewayAllowanceBudget, type AllowanceCycle } from './session/allowance-history.js';
+import { codexRuntime } from './session/backends/codex-client.js';
 import { modelSources } from './session/models.js';
 import { setDayClock } from './session/store.js';
 import { UsageCache } from './session/usage-cache.js';
-import { DEFAULT_PORT, GATEWAY_BUDGET_KEY, MONTH_CORRECTION_KEY, parseMonthCorrection, type Alert, type ClaudeUsageResponse, type EventPayload, type Job, type ServerFrame, type TrafficHistory } from '@conductor/shared';
+import { DEFAULT_PORT, GATEWAY_BUDGET_KEY, MONTH_CORRECTION_KEY, parseMonthCorrection, type Alert, type ClaudeUsageResponse, type CodexUsageResponse, type CodexUsageWindow, type EventPayload, type GatewayAllowanceHistory, type Job, type ServerFrame, type TrafficHistory } from '@conductor/shared';
 
 const PORT = 7799;
 const SETUP_PORT = 7798;
@@ -537,6 +539,8 @@ async function main(): Promise<void> {
   check('a successful retry clears the stale flag', !recovered.stale && reads === 4);
 
   const original = modelSources.claudeUsage;
+  const fiveReset = new Date(Date.now() + 150 * 60_000).toISOString();
+  const weekReset = new Date(Date.now() + 5_040 * 60_000).toISOString();
   let closed = 0;
   let skippedBehaviors = false;
   const readClaude = () => app.inject('/api/providers/claude/usage');
@@ -561,16 +565,45 @@ async function main(): Promise<void> {
         return {
           subscription_type: 'pro', rate_limits_available: true, behaviors: null,
           session: { total_cost_usd: 0, total_api_duration_ms: 0, total_duration_ms: 0, total_lines_added: 0, total_lines_removed: 0, model_usage: {} },
-          rate_limits: { five_hour: { utilization: 60, resets_at: window.resetsAt }, seven_day: { utilization: 4, resets_at: null } },
+          rate_limits: { five_hour: { utilization: 60, resets_at: fiveReset }, seven_day: { utilization: 4, resets_at: weekReset } },
         };
       },
     });
     const subscription = (await readClaude()).json<ClaudeUsageResponse>();
-    check('Claude reports independent remaining values, retains missing reset metadata, skips transcript scanning, and closes',
-      subscription.fiveHour?.remainingPercent === 40 && subscription.fiveHour.resetsAt === window.resetsAt &&
-      subscription.weekly?.remainingPercent === 96 && subscription.weekly.resetsAt === null && skippedBehaviors && closed === 3);
+    check('Claude reports independent remaining values, skips transcript scanning, and closes',
+      subscription.fiveHour?.remainingPercent === 40 && subscription.fiveHour.resetsAt === fiveReset &&
+      subscription.weekly?.remainingPercent === 96 && subscription.weekly.resetsAt === weekReset && skippedBehaviors && closed === 3);
+    const chart = (await app.inject('/api/providers/claude/usage?history=1')).json<ClaudeUsageResponse>();
+    check('Claude history is requested separately and keeps the two windows distinct', subscription.fiveHour?.history === undefined &&
+      chart.fiveHour?.history?.length === 1 && chart.fiveHour.history[0]?.remaining === 40 &&
+      chart.weekly?.history?.length === 1 && chart.weekly.history[0]?.remaining === 96 && closed === 4);
   } finally {
     modelSources.claudeUsage = original;
+  }
+
+  const originalCodex = codexRuntime.client;
+  let email = 'first@example.invalid';
+  let codexReads = 0;
+  try {
+    codexRuntime.client = async () => ({
+      call: async (method) => {
+        if (method === 'account/read') return { account: { email, type: 'chatgpt' } };
+        codexReads++;
+        return { rateLimits: { secondary: { windowDurationMins: 10_080, resetsAt: Date.parse(weekReset) / 1000,
+          usedPercent: email.startsWith('first') ? 40 : 75 } } };
+      },
+      close() {}, watch() { return () => {}; }, reply() {}, rejectRequest() {},
+    });
+    const chart = async () => (await app.inject('/api/providers/codex/usage?history=1')).json<CodexUsageResponse>();
+    const original = await chart();
+    const cached = await chart();
+    email = 'second@example.invalid';
+    const switched = await chart();
+    check('ChatGPT history deduplicates cached samples and isolates accounts', codexReads === 2 &&
+      original.windows[0]?.history?.[0]?.remaining === 60 && cached.windows[0]?.history?.length === 1 &&
+      switched.windows[0]?.history?.length === 1 && switched.windows[0].history[0]?.remaining === 25);
+  } finally {
+    codexRuntime.client = originalCodex;
   }
 
   const tz = process.env.TZ;
@@ -604,6 +637,80 @@ async function main(): Promise<void> {
     balanceSources.left = gatewayBefore;
     if (tz === undefined) delete process.env.TZ;
     else process.env.TZ = tz;
+  }
+
+  const gatewayEnv = [process.env.ANTHROPIC_BASE_URL, process.env.ANTHROPIC_AUTH_TOKEN] as const;
+  try {
+    process.env.ANTHROPIC_BASE_URL = 'https://gateway.example.invalid';
+    process.env.ANTHROPIC_AUTH_TOKEN = 'allowance-test-first';
+    let gatewayReads = 0;
+    balanceSources.left = async () => { gatewayReads++; return 1_200; };
+    patchSettings({ [GATEWAY_BUDGET_KEY]: '2000' });
+    const db = openDb();
+    await readBalance(db);
+    const gateway = async () => (await app.inject('/api/spend/gateway-history')).json<GatewayAllowanceHistory | null>();
+    const initial = await gateway();
+    check('Gateway history reports the measured dollar balance without another provider read',
+      initial?.history.length === 1 && initial.history[0]?.remaining === 1_200 && gatewayReads === 1);
+    process.env.ANTHROPIC_AUTH_TOKEN = 'allowance-test-second';
+    check('Gateway credential changes hide the former account history immediately', await gateway() === null);
+    await readBalance(db);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await readBalance(db);
+    check('Gateway records more than one reading within a budget cycle', (await gateway())?.history.length === 2);
+    patchSettings({ [GATEWAY_BUDGET_KEY]: '2500' });
+    await readBalance(db);
+    patchSettings({ [GATEWAY_BUDGET_KEY]: '2000' });
+    await readBalance(db);
+    check('switching back to a former Gateway budget starts a separate series', (await gateway())?.history.length === 1);
+  } finally {
+    patchSettings({ [GATEWAY_BUDGET_KEY]: gatewaySettings[GATEWAY_BUDGET_KEY] ?? null,
+      [MONTH_CORRECTION_KEY]: gatewaySettings[MONTH_CORRECTION_KEY] ?? null });
+    balanceSources.left = gatewayBefore;
+    (['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'] as const).forEach((key, i) => {
+      const value = gatewayEnv[i];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    });
+  }
+
+  const historyDir = mkdtempSync(join(tmpdir(), 'conductor-allowance-history-'));
+  const historyFile = join(historyDir, 'history.db');
+  let historyDb = new DatabaseSync(historyFile);
+  try {
+    migrate(historyDb);
+    const at = Date.now();
+    const cycle: AllowanceCycle = { window: 'chatgpt-week', account: allowanceAccount(historyDb, 'private-account'), start: at - 60_000, reset: at + 60_000, budget: 100 };
+    const reading = { at, remaining: 30 };
+    recordAllowance(historyDb, cycle, reading, at);
+    recordAllowance(historyDb, cycle, { ...reading, remaining: 50 }, at);
+    recordAllowance(historyDb, cycle, { ...reading, at: cycle.reset }, cycle.reset);
+    const stale: CodexUsageWindow = { remainingPercent: 90, durationMinutes: 1, resetsAt: new Date(at + 30_000).toISOString() };
+    const result = subscriptionAllowance(historyDb, cycle.window, 'private-account', stale, new Date(at).toISOString(), true, true);
+    check('stale and expired readings are not written', result.history?.length === 0 && historyDb.prepare('SELECT count(*) AS n FROM allowance_samples').get()?.n === 1);
+    syncGatewayAllowanceBudget(historyDb, 2_000);
+    const gatewayAccount = allowanceAccount(historyDb, 'private-gateway', true);
+    historyDb.close();
+    historyDb = new DatabaseSync(historyFile);
+    const persisted = readAllowanceHistory(historyDb, cycle, at);
+    check('history survives reopening the database, deduplicates, and retains a stable opaque identity',
+      persisted.length === 1 && persisted[0]?.remaining === 30 && cycle.account === allowanceAccount(historyDb, 'private-account') &&
+      !readFileSync(historyFile).includes('private-account'));
+    check('the Gateway budget revision survives reopening the database and changes when a budget is restored',
+      !syncGatewayAllowanceBudget(historyDb, 2_000) && gatewayAccount === allowanceAccount(historyDb, 'private-gateway', true) &&
+      syncGatewayAllowanceBudget(historyDb, 2_500) && syncGatewayAllowanceBudget(historyDb, 2_000) &&
+      gatewayAccount !== allowanceAccount(historyDb, 'private-gateway', true));
+    check('history reads exclude other cycles and other window types', readAllowanceHistory(historyDb, { ...cycle, reset: cycle.reset + 1 }, at).length === 0 &&
+      readAllowanceHistory(historyDb, { ...cycle, window: 'claude-week' }, at).length === 0);
+    historyDb.exec(`WITH RECURSIVE samples(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM samples WHERE n < 40001)
+      INSERT INTO allowance_samples SELECT 'chatgpt-week', 'fixture', 0, 1, 100, ${at} - n, 50 FROM samples`);
+    pruneAllowanceHistory(historyDb, at);
+    check('history has an upper row bound', historyDb.prepare('SELECT count(*) AS n FROM allowance_samples').get()?.n === 40_000);
+    pruneAllowanceHistory(historyDb, at + 36 * 24 * 60 * 60_000);
+    check('history expires old rows', historyDb.prepare('SELECT count(*) AS n FROM allowance_samples').get()?.n === 0);
+  } finally {
+    historyDb.close();
+    rmSync(historyDir, { recursive: true, force: true });
   }
 
   await app.close();

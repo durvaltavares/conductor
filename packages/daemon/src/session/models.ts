@@ -34,6 +34,8 @@ import { query, type ModelInfo, type Query, type SDKUserMessage } from '@anthrop
 import type { ClaudeSourceResponse, ClaudeUsageResponse, CodexUsageWindow, EffortLevel, ModelCatalog, ModelOption, ModelTier, ProviderModelList } from '@conductor/shared';
 import { MODEL_NICKNAMES } from '@conductor/shared';
 import { UsageCache } from './usage-cache.js';
+import { allowanceAccount, subscriptionAllowance } from './allowance-history.js';
+import type { Db } from '../db/index.js';
 import type { BackendFactory } from './backend.js';
 import { recordWindows } from './windows.js';
 
@@ -165,6 +167,15 @@ export function claudeSource(): Promise<ClaudeSourceResponse> {
  */
 export const BALANCE_HEADERS = ['aigw-spend-remaining-cents', 'aigw-spend-remaining-before-cents'] as const;
 
+/** The gateway exposes no billing account ID. Use the endpoint and currently configured credential. */
+export function gatewayAllowanceAccount(db: Db): string | null {
+  const { base, headers } = endpoint(true);
+  const credential = headers.authorization ?? headers['x-api-key'];
+  const host = hostOf(base);
+  return credential && host && host !== 'api.anthropic.com'
+    ? allowanceAccount(db, JSON.stringify([base, credential]), true) : null;
+}
+
 /**
  * What the AI gateway has left of its budget, in dollars, or null when it doesn't say (Amendment 247).
  * Read from the headers of a message asking for 0 tokens, which the gateway refuses before it runs a
@@ -245,21 +256,26 @@ async function askClaudeCode(): Promise<ModelInfo[]> {
 }
 
 const claudeUsageCache = new UsageCache();
-let claudeUsageInFlight: Promise<ClaudeUsageResponse> | undefined;
+let claudeUsageInFlight: ReturnType<typeof readClaudeUsage> | undefined;
 
-export function claudeUsage(): Promise<ClaudeUsageResponse> {
+export async function claudeUsage(db: Db, includeHistory: boolean): Promise<ClaudeUsageResponse> {
   claudeUsageInFlight ??= readClaudeUsage().finally(() => { claudeUsageInFlight = undefined; });
-  return claudeUsageInFlight;
+  const { account, data } = await claudeUsageInFlight;
+  return { ...data,
+    fiveHour: subscriptionAllowance(db, 'claude-five-hour', account, data.fiveHour, data.checkedAt, data.stale, includeHistory),
+    weekly: subscriptionAllowance(db, 'claude-week', account, data.weekly, data.checkedAt, data.stale, includeHistory),
+  };
 }
 
-async function readClaudeUsage(): Promise<ClaudeUsageResponse> {
+async function readClaudeUsage(): Promise<{ account: string | null; data: ClaudeUsageResponse }> {
   const q = modelSources.claudeUsage();
   try {
     const usage = q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
-    if (typeof usage !== 'function') return { fiveHour: null, weekly: null, checkedAt: null };
+    const unavailable = { account: null, data: { fiveHour: null, weekly: null, checkedAt: null } };
+    if (typeof usage !== 'function') return unavailable;
     const account = await withTimeout(q.accountInfo(), 'Claude Code did not identify its account');
     if (account.apiProvider && account.apiProvider !== 'firstParty') {
-      return { fiveHour: null, weekly: null, checkedAt: null };
+      return unavailable;
     }
     const key = account.email ? JSON.stringify([account.email, account.organization, account.subscriptionType]) : null;
     const result = await claudeUsageCache.read(key, async () => {
@@ -275,12 +291,12 @@ async function readClaudeUsage(): Promise<ClaudeUsageResponse> {
       }
       return windows;
     });
-    return {
+    return { account: key, data: {
       fiveHour: result.windows.find((w) => w.durationMinutes === 300) ?? null,
       weekly: result.windows.find((w) => w.durationMinutes === 10_080) ?? null,
       checkedAt: result.checkedAt ?? null,
       ...(result.stale ? { stale: true } : {}),
-    };
+    } };
   } finally {
     q.close();
   }

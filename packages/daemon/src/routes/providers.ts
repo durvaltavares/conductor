@@ -22,6 +22,8 @@
  */
 
 import type { FastifyInstance } from 'fastify';
+import { openDb } from '../db/index.js';
+import { pruneAllowanceHistory } from '../session/allowance-history.js';
 import { codexUsage } from '../session/backends/codex.js';
 import { stopCodex } from '../session/backends/codex-client.js';
 import { copilotLogin, copilotQuota, openRouterKeyUsage, stopCopilotClients } from '../session/backends/copilot.js';
@@ -29,6 +31,8 @@ import { claudeSource, claudeUsage } from '../session/models.js';
 import { openRouterKeyStatus, setOpenRouterKey } from '../session/secrets.js';
 
 export default async function providerRoutes(app: FastifyInstance): Promise<void> {
+  const db = openDb();
+  pruneAllowanceHistory(db);
   app.addHook('onClose', async () => {
     stopCodex();
     await stopCopilotClients();
@@ -73,19 +77,19 @@ export default async function providerRoutes(app: FastifyInstance): Promise<void
     }
   });
 
-  app.get('/api/providers/codex/usage', async (_req, reply) => {
+  app.get<{ Querystring: { history?: string } }>('/api/providers/codex/usage', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     try {
-      return await codexUsage();
+      return await codexUsage(db, req.query.history === '1');
     } catch {
       return reply.code(503).send({ error: 'ChatGPT subscription usage is unavailable.' });
     }
   });
 
-  app.get('/api/providers/claude/usage', async (_req, reply) => {
+  app.get<{ Querystring: { history?: string } }>('/api/providers/claude/usage', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     try {
-      return await claudeUsage();
+      return await claudeUsage(db, req.query.history === '1');
     } catch {
       return reply.code(503).send({ error: 'Claude subscription usage is unavailable.' });
     }

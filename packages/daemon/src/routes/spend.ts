@@ -25,7 +25,7 @@ import { MONTH_CORRECTION_KEY, MONTH_CORRECTION_MAX, type GatewayBalanceResponse
 import { openDb } from '../db/index.js';
 import { broadcastSpend, costChanged } from '../daily.js';
 import { hub } from '../hub.js';
-import { readBalance, startBalance } from '../session/balance.js';
+import { gatewayHistory, readBalance, startBalance } from '../session/balance.js';
 import { costMonth, costMonthRaw, localMonth, monthCorrection } from '../session/store.js';
 import { onSettingsChanged, patchSettings } from '../settings.js';
 
@@ -61,5 +61,10 @@ export default async function spendRoutes(app: FastifyInstance): Promise<void> {
     const r = await readBalance(db);
     const answer: GatewayBalanceResponse = { ...r, costMonth: costMonth(db), counted: costMonthRaw(db), monthCorrection: monthCorrection() };
     return answer;
+  });
+
+  app.get('/api/spend/gateway-history', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return gatewayHistory(db);
   });
 }

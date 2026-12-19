@@ -1015,6 +1015,29 @@ summary:has(> .sh-nav-chev)::-webkit-details-marker {
 .sh-allowance[data-tone="fast"] summary { color: var(--need); }
 .sh-allowance[data-tone="low"] summary { color: var(--fail); }
 
+.sh-allowance-chart { --allowance-pace: var(--ink3); display: grid; gap: 6px; }
+.sh-allowance[data-tone="steady"] .sh-allowance-chart { --allowance-pace: var(--done); }
+.sh-allowance[data-tone="fast"] .sh-allowance-chart { --allowance-pace: var(--need); }
+.sh-allowance[data-tone="low"] .sh-allowance-chart { --allowance-pace: var(--fail); }
+.sh-allowance-plot { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px; }
+.sh-allowance-scale { display: flex; flex-direction: column; justify-content: space-between; padding-block: 1em 0; }
+.sh-allowance-plot svg { display: block; width: 100%; cursor: crosshair; }
+.sh-allowance-plot text { fill: var(--ink2); font-size: 10px; }
+.sh-allowance-axis, .sh-allowance-now { stroke: var(--ink3); }
+.sh-allowance-guide { stroke: var(--ink3); stroke-dasharray: 1 4; stroke-linecap: round; }
+.sh-allowance-measured, .sh-allowance-forecast { fill: none; stroke: var(--allowance-pace); stroke-width: 2; }
+.sh-allowance-forecast { stroke-dasharray: 5 4; }
+.sh-allowance-dot { fill: var(--allowance-pace); }
+.sh-allowance-times { display: flex; justify-content: space-between; gap: 4px; color: var(--ink2); }
+.sh-allowance-times span:last-child { text-align: end; }
+.sh-allowance-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.sh-allowance-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.sh-allowance-legend span::before { content: ''; width: 12px; border-top: 2px solid var(--allowance-pace); }
+.sh-allowance-legend .is-forecast::before { border-top-style: dashed; }
+.sh-allowance-legend .is-guide::before { border-top: 2px dotted var(--ink3); }
+.sh-allowance-inspect { display: grid; gap: 2px; }
+.sh-allowance-inspect input { width: 100%; margin: 0; }
+
 /* A provider down (Amendment 192): its agents wait for it. A click opens Needs You. */
 .sh-down {
   font: inherit;
