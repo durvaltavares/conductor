@@ -1373,6 +1373,23 @@ console.log('\nActions steps in the transcript (Amendment 235)');
   check('drawn as a block of its own colour, as what you typed is, and kept when the steps fold', /<ActionStepBlock key=\{b\.key\} block=\{b\} step=\{step\} \/>/.test(t) && /\(b\.kind === 'tool' && actionStep\(b\.tool\) !== null\)/.test(t) && /\.ag-actstep \{\s*--act: var\(--proj-sky\);/.test(css));
 }
 
+console.log('\n· one-shot agent commands');
+{
+  const source = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8');
+  const composer = source('./composer.tsx');
+  const commands = source('./AgentCommands.tsx');
+  const endpoints = source('./endpoints.ts');
+  check('Commands has its own row after When done and does not change autonomy',
+    composer.indexOf('<AgentCommands') > composer.indexOf('{WHEN_DONE_PILLS.map') &&
+    !/setAutonomy|sendMessage|shell command/.test(commands));
+  check('project-wide scopes are shown before the confirmation and the final report remains visible',
+    /<Scope plan=\{selection.plan\}/.test(commands) && /Confirm \{COMMAND_LABELS/.test(commands) &&
+    /aria-label="Command report"/.test(commands));
+  check('protected actions use dedicated plan, execution and progress endpoints',
+    endpoints.includes('commands/plan') && endpoints.includes('commands/${encodeURIComponent(id)}') &&
+    /isReadOnlyRole/.test(commands) && /deploymentKey/.test(commands) && /submitting.current/.test(commands));
+}
+
 console.log(
   failures === 0
     ? '\nTrack B agent: PASS — the terminal’s keys, path links, settings and dock hold (Amendment 141); agent markdown renders as a document and cannot become markup; the budget field sends what it shows; file links stay inside the worktree; an agent opens at its latest reply; pause and resume say what sleeping keeps, and ⏸ pause can say until when, its menu\'s times right across midnight, a paused agent\'s tab wearing the time it wakes (Amendment 205); a non-Claude agent shows only the controls its engine has, with its budget in tokens; its settings fold to one line; an orchestrator’s auto turns start folded, one you open stays open, and fold all reaches them; and it says when its finished helpers were removed; a working agent is told which of its changes its run took (Amendment 178).\n'

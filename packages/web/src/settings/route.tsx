@@ -9,6 +9,7 @@
  * Reserved slot: order 90, hotkey `9`.
  */
 
+import { AgentInstructions } from './AgentInstructions.js';
 import { useCallback, useEffect, useState } from 'react';
 import {
   BUDGET_ENGINES,
@@ -1302,6 +1303,9 @@ function Settings() {
         </Section>
         <Section title="Personas">
           <PersonasSection />
+        </Section>
+        <Section title="Agent Instructions">
+          <AgentInstructions />
         </Section>
         <Section title="Allowed always">
           <PermissionsSection />

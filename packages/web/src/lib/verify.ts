@@ -3175,9 +3175,9 @@ await (async () => {
 
   const screen = src('../agent/agent.tsx');
   check(
-    "the Agent screen shuts the box for a helper, and keeps the composer for anyone else",
+    "the Agent screen shuts the box and locks commands for a helper, and keeps the composer for anyone else",
     /const lockOf = lockedBy\(agent, agents, unlocked\);/.test(screen) &&
-      /<TermPanel agent=\{agent\} \/> : bottomTab === 'setup' \? <AgentSetup key=\{agent\.id\} agent=\{agent\} \/> : lockOf \? \(\s*<HelperLock orchestrator=\{lockOf\} onOpen=\{\(\) => openAgent\(lockOf\)\} onUnlock=\{\(\) => setUnlocked\(agent\.id\)\} \/>\s*\) : \(\s*<Composer agent=\{agent\} \/>/.test(screen),
+      /<TermPanel agent=\{agent\} \/> : bottomTab === 'setup' \? <AgentSetup key=\{agent\.id\} agent=\{agent\} \/> : lockOf \? \(\s*<>\s*<HelperLock orchestrator=\{lockOf\} onOpen=\{\(\) => openAgent\(lockOf\)\} onUnlock=\{\(\) => setUnlocked\(agent\.id\)\} \/>\s*<AgentCommands key=\{agent\.id\} agent=\{agent\} locked \/>\s*<\/>\s*\) : \(\s*<Composer agent=\{agent\} \/>/.test(screen),
   );
   check('…open goes to the orchestrator, unlock to this helper', /onOpen=\{\(\) => openAgent\(lockOf\)\}/.test(screen) && /onUnlock=\{\(\) => setUnlocked\(agent\.id\)\}/.test(screen));
   check(
@@ -4017,7 +4017,8 @@ console.log('\n65 · when done: commit, test, merge, push and clean up, per agen
   const strip = (css: string): string => css.replace(/\/\*[\s\S]*?\*\//g, '');
   const fold = src('../attention/attention.css');
   const foldCss = fold.slice(fold.indexOf('/* ── a stopped when-done Test'), fold.indexOf('/* ── the hand-off boxes'));
-  const shut = [src('../agent/agent.css'), src('../spawn/spawn.css')].map((c) => c.slice(c.lastIndexOf('/*'))).join('\n');
+  const shut = [src('../agent/agent.css'), src('../spawn/spawn.css')].flatMap((css) =>
+    strip(css).match(/\.(?:ag-pill\.is-shut|sp-pill\.is-step):disabled \{[^}]*\}/g) ?? []).join('\n');
   check('drawn in tokens only: the fold, and the shut pills dashed rather than faded',
     foldCss.length > 200 && !/#[0-9a-fA-F]{3,8}\b|rgb/.test(strip(foldCss)) && /\.ag-pill\.is-shut:disabled \{\s*opacity: 1;\s*border-style: dashed;/.test(shut) &&
       /\.sp-pill\.is-step:disabled \{\s*opacity: 1;[^}]*border-style: dashed;[^}]*color: var\(--ink3\);/.test(shut), shut);

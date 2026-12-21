@@ -2158,3 +2158,23 @@ transcript. A good agent keeps it current, and it's a much faster read.
 
 **Trust the amber and ignore the rest.** If the rail is dark, the fleet doesn't
 need you — go and do something else. That's the entire point.
+
+### Agent commands
+
+The bottom message bar's **Commands** row runs a one-shot operation. **Finalize my branches**
+checks the finished agent's exclusive, recorded worktree branch, runs the configured project tests,
+merges into the integration target and verifies the push to its configured origin. Project-wide
+finalization shows the exact eligible refs and target for confirmation. Shared and pending work,
+uncommitted edits whose ownership cannot be proven, and branches without workspace provenance
+stay where they are. For a verified worktree with only staged changes, the preview lists the staged paths and requires explicit confirmation. Conductor commits that reviewed index only.
+
+**Deploy** requires a deployment destination, command and verification command for the project
+under **Settings → Agent Instructions**. Deployment uses a separate checkout at the verified integration revision.
+**Preview cleanup** lists what is eligible without changing it. **Safe cleanup** removes only
+the agent's verified merged local branch and disposable worktree. It keeps jobs and conversations
+and preserves untracked, ignored or uncertain content. A later message can restore the cleaned
+worktree. Reports identify the revisions involved and where the command stopped.
+
+Global command guidance in Settings applies to future agent turns within the same permissions.
+These checks cover the daemon's Commands and automatic cleanup. Unrestricted terminal or shell
+access can perform operations outside those checks.

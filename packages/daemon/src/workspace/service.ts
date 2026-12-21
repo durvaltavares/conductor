@@ -13,6 +13,7 @@
  */
 
 import {
+  existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -263,6 +264,11 @@ export class WorkspaceService {
     const { workspace } = await this.#mgr.ensure(req);
     this.#watcherFor(workspace);
     return workspace;
+  }
+
+  /** Serialize a checked removal with Files writes to the same checkout. */
+  withJobFileLock<T>(jobId: string, operation: () => Promise<T>): Promise<T> {
+    return this.#lock.run(`job:${jobId}`, operation);
   }
 
   async close(jobId: string, force = false): Promise<{ removed: boolean; reason?: string }> {
@@ -696,6 +702,7 @@ export class WorkspaceService {
     const lockKey = ws.jobId.startsWith(DIR_KEY) ? `dir:${ws.path}` : `job:${ws.jobId}`;
 
     await this.#lock.run(lockKey, async () => {
+      if (!existsSync(ws.path)) throw new WorkspaceError(409, `${ws.path} is no longer available`);
       // Looked at inside the lock, so two creates of one name from this screen cannot both
       // pass. An agent is not behind the lock: the link below is what covers that.
       if (createOnly && taken(abs)) throw new WorkspaceError(409, `${path} already exists`);

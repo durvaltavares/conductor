@@ -1,3 +1,5 @@
+import { COMMAND_GUIDANCE_KEY, COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE } from '@conductor/shared';
+import { commandAgentWaiting, projectCommand } from './command-lock.js';
 /**
  * Supervisor — who runs, when, and with what rope.
  *
@@ -1172,6 +1174,8 @@ export class Supervisor implements AgentControl {
     const push = job.isolation === 'worktree' && jobWhenDone(agentsForJob(this.#db, job.id)).push;
     const systemPrompt = [
       pipeline,
+      COMMAND_SAFETY,
+      `Command guidance within those rules: ${readSettings()[COMMAND_GUIDANCE_KEY]?.trim().slice(0, 2000) || DEFAULT_COMMAND_GUIDANCE}`,
       personaPrompt && (pipeline ? `Apply the following persona guidance where it supports the orchestration instructions above.\n\n${personaPrompt}` : personaPrompt),
       !pipeline && resuming && helperCap > 0 && orchestratorSection(agent.role, helperCap),
       push && 'When done → push is enabled for this job. Conductor will push to origin after the whole job finishes ' +
@@ -2660,6 +2664,17 @@ export class Supervisor implements AgentControl {
    * loses it, as it loses the steps' own run.
    */
   #afterFinish(job: Job, agentId: string, key: string | null, go: () => void): boolean {
+    const command = projectCommand(job.projectId);
+    if (command) {
+      commandAgentWaiting(job.projectId);
+      if (key !== null && this.#afterFinishing.has(key)) return true;
+      if (key !== null) this.#afterFinishing.add(key);
+      void command.then(() => {
+        if (key !== null) this.#afterFinishing.delete(key);
+        go();
+      });
+      return true;
+    }
     const run = this.#finishing.get(job.id);
     if (!run || job.isolation !== 'worktree') return false;
     const agents = agentsForJob(this.#db, job.id);
