@@ -1,0 +1,55 @@
+import { useState } from 'react';
+import { COMMAND_GUIDANCE_KEY, COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE, commandDeployment, deploymentKey } from '@conductor/shared';
+import { useSetting, writeSetting } from '../lib/settings.js';
+import { useProjects } from '../lib/store.js';
+
+function Deployment({ projectId }: { projectId: string }) {
+  const key = deploymentKey(projectId);
+  const current = commandDeployment(useSetting(key));
+  const [draft, setDraft] = useState<typeof current>(null);
+  const value = draft ?? current ?? { destination: '', command: '', verify: '' };
+  return <div className="st-row">
+    <label className="st-field">Destination <input value={value.destination} maxLength={2000}
+      onChange={(e) => setDraft({ ...value, destination: e.target.value })} /></label>
+    <label className="st-field">Deployment command <input value={value.command} maxLength={2000}
+      onChange={(e) => setDraft({ ...value, command: e.target.value })} /></label>
+    <label className="st-field">Verification command <input value={value.verify} maxLength={2000}
+      onChange={(e) => setDraft({ ...value, verify: e.target.value })} /></label>
+    <div className="st-row">
+      <button className="st-pill" type="button" disabled={!draft || !commandDeployment(JSON.stringify(draft))}
+        onClick={() => { writeSetting(key, JSON.stringify(value)); setDraft(null); }}>Save deployment</button>
+      <button className="st-pill" type="button" disabled={!current}
+        onClick={() => { writeSetting(key, null); setDraft(null); }}>Remove deployment configuration</button>
+    </div>
+  </div>;
+}
+
+export function AgentInstructions() {
+  const saved = useSetting(COMMAND_GUIDANCE_KEY);
+  const [guidance, setGuidance] = useState<string | null>(null);
+  const projects = useProjects();
+  const [projectId, setProjectId] = useState('');
+  return <>
+    <p className="st-dim">{COMMAND_SAFETY}</p>
+    <label className="st-field">Global command guidance
+      <textarea className="st-text" rows={4} maxLength={2000} value={guidance ?? saved ?? DEFAULT_COMMAND_GUIDANCE}
+        onChange={(e) => setGuidance(e.target.value)} />
+    </label>
+    <div className="st-row">
+      <button className="st-pill" type="button" disabled={guidance === null}
+        onClick={() => { writeSetting(COMMAND_GUIDANCE_KEY, guidance?.trim() || null); setGuidance(null); }}>Save guidance</button>
+      <button className="st-pill" type="button"
+        onClick={() => { writeSetting(COMMAND_GUIDANCE_KEY, null); setGuidance(null); }}>Reset guidance to defaults</button>
+    </div>
+    <label className="st-field">Project deployment
+      <select className="ui-select" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+        <option value="">Choose a project</option>
+        {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
+    </label>
+    {projectId && <>
+      <p className="st-dim">The deployment and verification commands run in a separate checkout at the verified revision. Both receive the verified commit in <code>CONDUCTOR_DEPLOY_REVISION</code>.</p>
+      <Deployment key={projectId} projectId={projectId} />
+    </>}
+  </>;
+}

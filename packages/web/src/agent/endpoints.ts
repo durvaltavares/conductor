@@ -20,6 +20,9 @@ import { api } from '../lib/feed.js';
 import { explain, folderPresent, type Notice } from '../lib/errors.js';
 import type {
   Agent,
+  AgentCommand,
+  CommandPlan,
+  CommandRun,
   HandOffRequest,
   HelperSetup,
   Job,
@@ -261,4 +264,16 @@ export function queueWhenDone(agentId: string, text: string): Promise<{ message:
 /** Cancel a scheduled message, or clear one that failed. */
 export function cancelScheduled(id: string): Promise<unknown> {
   return api(`/api/scheduled/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function previewAgentCommand(agentId: string, command: AgentCommand): Promise<{ plan: CommandPlan; confirmation: string | null }> {
+  return api(agentPath(agentId, 'commands/plan'), { method: 'POST', body: { command } });
+}
+
+export function startAgentCommand(agentId: string, confirmation: string): Promise<CommandRun> {
+  return api(agentPath(agentId, 'commands'), { method: 'POST', body: { confirmation } });
+}
+
+export function readAgentCommand(agentId: string, id: string): Promise<CommandRun | null> {
+  return api(agentPath(agentId, `commands/${encodeURIComponent(id)}`));
 }

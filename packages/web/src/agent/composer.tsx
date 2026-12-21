@@ -1,3 +1,4 @@
+import { AgentCommands } from './AgentCommands.js';
 /**
  * The composer.  TRACK B.
  *
@@ -807,6 +808,8 @@ export function Composer({ agent }: { agent: Agent }) {
             </button>
           </div>
         </div>
+
+        <AgentCommands key={agent.id} agent={agent} />
 
         {later && (
           <LaterRow

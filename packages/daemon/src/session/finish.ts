@@ -40,6 +40,7 @@
  * are from what is stored, so a restart keeps them; only dismissals are stored elsewhere.
  */
 
+import { projectCommand } from './command-lock.js';
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import type { Agent, Alert, Job, WhenDone, WhenDoneResult, WhenDoneStep } from '@conductor/shared';
@@ -254,7 +255,11 @@ export function finishJob(db: Db, jobId: string, forgetJob: (jobId: string) => P
   return mine;
 }
 
+export function hasQueuedFinish(jobId: string): boolean { return chains.has(jobId); }
+
 async function finishOnce(db: Db, jobId: string, forgetJob: (jobId: string) => Promise<void>): Promise<Finish> {
+  const projectId = getJob(db, jobId)?.projectId;
+  if (projectId) await projectCommand(projectId);
   const job = getJob(db, jobId);
   if (!job || job.status !== 'done') return { outcome: 'none', why: 'the job is not done' };
   const key = `${jobId}@${job.endedAt ?? ''}`;
@@ -446,7 +451,7 @@ const STEPS: Record<WhenDoneStep, (c: StepCtx) => Promise<WhenDoneResult>> = {
     return { step: 'push', outcome: 'done', said: `pushed ${which} to ${state.remote}` };
   },
 
-  async cleanup({ job, repo }) {
+  async cleanup({ db, job, repo }) {
     const state = await listBranches(repo);
     const b = state.branches.find((x) => x.name === job.branch);
     if (!b) return { step: 'cleanup', outcome: 'skipped', said: `${job.branch} is already gone` };
@@ -457,7 +462,9 @@ const STEPS: Record<WhenDoneStep, (c: StepCtx) => Promise<WhenDoneResult>> = {
         said: `didn't clean up: ${b.name} isn't merged into ${state.target}${b.ahead > 0 ? ` (${b.ahead} commit${b.ahead === 1 ? '' : 's'} ${state.target} doesn't have)` : ''}, so its folder and branch were kept`,
       };
     }
-    await cleanUpMerged(repo, b.name);
+    await cleanUpMerged(repo, b.name, async () => {
+      if (startedAgain(db, job.id, job.endedAt)) throw new BranchError(409, STARTED_AGAIN);
+    });
     return { step: 'cleanup', outcome: 'done', said: 'cleaned up the folder and branch' };
   },
 };
@@ -581,7 +588,7 @@ export function testEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * open: that output has `TEST_GRACE_MS` more to arrive before the tail is read. A timeout stops
  * the group the same way.
  */
-export function runTestCommand(command: string, cwd: string, timeoutMs = TEST_TIMEOUT_MS): Promise<TestRun> {
+export function runTestCommand(command: string, cwd: string, timeoutMs = TEST_TIMEOUT_MS, revision?: string): Promise<TestRun> {
   const shell = chosenShell();
   const started = Date.now();
   // Enough bytes for the tail and not the whole run: cut from the front when it grows.
@@ -596,7 +603,7 @@ export function runTestCommand(command: string, cwd: string, timeoutMs = TEST_TI
     let done = false;
     const child = spawn(shell.file, [...shell.args, '-c', command], {
       cwd,
-      env: testEnv(process.env),
+      env: { ...testEnv(process.env), ...(revision ? { CONDUCTOR_DEPLOY_REVISION: revision } : {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });
@@ -699,6 +706,7 @@ function parseSteps(raw: string | null): WhenDoneResult[] {
  * of its agents put the folder back by itself; a folder that went missing any other way is refused.
  */
 export function cleanedByFinish(db: Db, jobId: string): boolean {
+  if (db.prepare('SELECT 1 FROM command_cleanups WHERE job_id = ?').get(jobId)) return true;
   // A row still running counts once its clean-up is recorded done: the folder went, whatever comes after.
   const r = row<{ cleaned: number; steps: string | null; restored_at: string | null }>(
     db.prepare('SELECT cleaned, steps, restored_at FROM job_finishes WHERE job_id = ? ORDER BY id DESC LIMIT 1').get(jobId),
@@ -708,6 +716,7 @@ export function cleanedByFinish(db: Db, jobId: string): boolean {
 
 /** The folder a clean-up took away is back: messages go on as for any other folder. */
 export function markRestored(db: Db, jobId: string): void {
+  db.prepare('DELETE FROM command_cleanups WHERE job_id = ?').run(jobId);
   db.prepare(
     `UPDATE job_finishes SET restored_at = ? WHERE id = (SELECT id FROM job_finishes WHERE job_id = ? ORDER BY id DESC LIMIT 1)`,
   ).run(new Date().toISOString(), jobId);

@@ -1,3 +1,6 @@
+import { deploymentKey, type AgentCommand, type CommandPlan, type CommandRun } from '@conductor/shared';
+import { WorkspaceStore } from '../workspace/store.js';
+import { recoverAgentCommands, readCommand, saveCommand } from './agent-commands.js';
 /**
  * Validator checks for Amendment 219 (and what it kept of 144): when a job settles done, the steps
  * its agents asked for run in order, commit → test → merge → push → clean up, each only if the one
@@ -12,7 +15,7 @@
 
 import { fakeClaudeOutcome } from './verify-turn-fixture.js';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -143,6 +146,8 @@ async function main(): Promise<void> {
   /** A job on its own worktree and branch, with `commits` files committed there. */
   const prepare = (id: string, commits: Record<string, string>): void => {
     git(ROOT, 'worktree', 'add', '-q', '-b', `conductor/${id}`, wt(id), 'main');
+    new WorkspaceStore(db).upsert({ jobId: id, projectId, repoPath: ROOT, path: wt(id), branch: `conductor/${id}`, isolation: 'worktree',
+      baseRef: git(ROOT, 'rev-parse', 'main'), createdAt: new Date().toISOString(), removedAt: null });
     for (const [file, text] of Object.entries(commits)) {
       writeFileSync(join(wt(id), file), text);
       git(wt(id), 'add', '--', file);
@@ -653,6 +658,160 @@ async function main(): Promise<void> {
   prepare('job_own2', { 'own2.txt': 'own2\n' });
   await run('job_own2', steps({ merge: true, push: true }));
   check('once you pushed them, the next one pushes what it merged', bare('main') === git(ROOT, 'rev-parse', 'main') && /pushed main to origin\.$/.test(noteOf('agt_job_own2') ?? ''), noteOf('agt_job_own2'));
+
+  console.log('\n21 · scoped agent commands using disposable repositories and a fake deployment');
+  const commandRoot = join(SCRATCH, 'commands');
+  const commandBare = join(SCRATCH, 'commands-origin.git');
+  mkdirSync(commandRoot);
+  mkdirSync(commandBare);
+  writeFileSync(join(commandRoot, '.gitignore'), '.conductor/\n');
+  git(commandRoot, 'init', '-q', '-b', 'main');
+  git(commandRoot, 'add', '.gitignore');
+  git(commandRoot, 'commit', '-m', 'command fixture');
+  git(commandBare, 'init', '--bare', '-q');
+  git(commandRoot, 'remote', 'add', 'origin', commandBare);
+  git(commandRoot, 'push', '-u', 'origin', 'main');
+  const commandProject = (await send<{ project: { id: string } }>('POST', '/api/projects', { path: commandRoot, name: 'commands fixture' })).body.project.id;
+  const commandWorktree = (id: string) => join(commandRoot, '.conductor', 'wt', id);
+  const setCommandTest = (testCommand: string | null) => send('PATCH', `/api/projects/${commandProject}`, { testCommand });
+  const hasCommandBranch = (branch: string) => gitOk(commandRoot, 'rev-parse', '--verify', `refs/heads/${branch}`);
+  const commandOrigin = () => git(commandBare, 'rev-parse', 'refs/heads/main');
+  const keptCommand = (id: string) => getJob(db, id)?.status === 'done' && getAgent(db, `agt_${id}`) !== undefined;
+  const prepareCommandFixture = (id: string, commits: Record<string, string>) => {
+    git(commandRoot, 'worktree', 'add', '-q', '-b', `conductor/${id}`, commandWorktree(id), 'main');
+    for (const [file, data] of Object.entries(commits)) {
+      writeFileSync(join(commandWorktree(id), file), data);
+      git(commandWorktree(id), 'add', '--', file);
+      git(commandWorktree(id), 'commit', '-q', '-m', file);
+    }
+  };
+  await setCommandTest(null);
+  const commandPath = (id: string) => `/api/agents/agt_${id}/commands`;
+  const proposal = (id: string, command: AgentCommand) =>
+    send<{ plan: CommandPlan; confirmation: string | null }>('POST', `${commandPath(id)}/plan`, { command });
+  const launch = (id: string, confirmation: string | null) => send<CommandRun>('POST', commandPath(id), { confirmation });
+  const finishCommand = async (id: string, run: CommandRun) => {
+    if (!run.id || !await until(() => readCommand(db, `agt_${id}`, run.id)?.state !== 'running', 60_000)) {
+      throw new Error(`fixture command did not finish: ${JSON.stringify(run)}`);
+    }
+    return readCommand(db, `agt_${id}`, run.id)!;
+  };
+  const owned = (id: string, role = 'builder', provider: 'claude' | 'codex' = 'claude') => {
+    const baseRef = git(commandRoot, 'rev-parse', 'main');
+    prepareCommandFixture(id, { [`${id}.txt`]: `${id}\n` });
+    insertJob(db, { id, projectId: commandProject, prompt: id, isolation: 'worktree', worktreePath: commandWorktree(id), branch: `conductor/${id}`, status: 'done', budgetUsd: null });
+    insertAgent(db, { id: `agt_${id}`, jobId: id, projectId: commandProject, role, provider, model: 'fixture', sdkSessionId: null, status: 'done',
+      blockMode: null, costUsd: 0, inputTokens: 0, outputTokens: 0, dependsOn: [], autonomy: DEFAULT_AUTONOMY });
+    new WorkspaceStore(db).upsert({ jobId: id, projectId: commandProject, repoPath: commandRoot, path: commandWorktree(id), branch: `conductor/${id}`, isolation: 'worktree',
+      baseRef, createdAt: new Date().toISOString(), removedAt: null });
+  };
+  owned('cmd_one');
+  const noDeploy = await proposal('cmd_one', 'deploy');
+  check('deploy is unavailable without an explicit project configuration', /Configure deployment/.test(noDeploy.body.plan.reason ?? '') && !noDeploy.body.confirmation);
+  const unmerged = await proposal('cmd_one', 'preview-cleanup');
+  check('unmerged work is preserved in cleanup preview', unmerged.body.plan.skipped.length === 1 && !unmerged.body.confirmation && existsSync(commandWorktree('cmd_one')));
+  owned('cmd_two');
+  const mine = await proposal('cmd_one', 'finalize');
+  check('scoped finalization previews exactly the requesting owner’s branch', mine.body.plan.eligible.map((b) => b.jobId).join() === 'cmd_one');
+  const startedCommand = await launch('cmd_one', mine.body.confirmation);
+  check('a confirmation cannot be used twice', (await launch('cmd_one', mine.body.confirmation)).status === 409);
+  const done = await finishCommand('cmd_one', startedCommand.body);
+  check('scoped merge pushes the intended revision only and preserves the other worktree', done.state === 'done' &&
+    commandOrigin() === git(commandRoot, 'rev-parse', 'main') && !gitOk(commandRoot, 'show', 'main:cmd_two.txt') && existsSync(commandWorktree('cmd_two')), JSON.stringify(done));
+
+  owned('cmd_shared');
+  insertAgent(db, { id: 'agt_cmd_shared_other', jobId: 'cmd_shared', projectId: commandProject, role: 'builder', provider: 'claude', model: 'fixture',
+    sdkSessionId: null, status: 'done', blockMode: null, costUsd: 0, inputTokens: 0, outputTokens: 0, dependsOn: [], autonomy: DEFAULT_AUTONOMY });
+  const all = await proposal('cmd_one', 'finalize-all');
+  check('project-wide preview names exact eligible refs and preserves shared branches', all.body.plan.eligible.some((b) => b.jobId === 'cmd_two') &&
+    all.body.plan.skipped.some((b) => b.branch === 'conductor/cmd_shared'));
+  const merged = await finishCommand('cmd_one', (await launch('cmd_one', all.body.confirmation)).body);
+  check('project-wide finalization verifies the pushed target and keeps ambiguous work', merged.state === 'done' &&
+    gitOk(commandRoot, 'show', 'main:cmd_two.txt') && !gitOk(commandRoot, 'show', 'main:cmd_shared.txt') && existsSync(commandWorktree('cmd_shared')), JSON.stringify(merged));
+
+  owned('cmd_read', 'reviewer');
+  owned('cmd_denied', 'builder', 'codex');
+  check('read-only and provider-denied requests are refused by the daemon',
+    !(await proposal('cmd_read', 'finalize')).body.confirmation && !(await proposal('cmd_denied', 'finalize')).body.confirmation);
+
+  const key = deploymentKey(commandProject);
+  await send('PATCH', '/api/settings', { settings: { [key]: JSON.stringify({
+    destination: 'fixture', command: 'test "$(git rev-parse HEAD)" = "$CONDUCTOR_DEPLOY_REVISION"', verify: 'test -n "$CONDUCTOR_DEPLOY_REVISION"',
+  }) } });
+  const deploy = await proposal('cmd_one', 'deploy');
+  const deployed = await finishCommand('cmd_one', (await launch('cmd_one', deploy.body.confirmation)).body);
+  check('standalone deploy uses the verified revision and checks the deployment', deployed.state === 'done' && deployed.report.some((line) => line.startsWith('Verify deployment')), JSON.stringify(deployed));
+
+  const cleanup = await proposal('cmd_one', 'cleanup');
+  mkdirSync(join(commandWorktree('cmd_one'), '.conductor'));
+  writeFileSync(join(commandWorktree('cmd_one'), '.conductor', 'unique'), 'ignored unique artifact');
+  check('an ignored file added after preview invalidates the cleanup confirmation', (await launch('cmd_one', cleanup.body.confirmation)).status === 409 &&
+    readFileSync(join(commandWorktree('cmd_one'), '.conductor', 'unique'), 'utf8') === 'ignored unique artifact');
+  const ignored = await proposal('cmd_one', 'preview-cleanup');
+  check('preview is read-only and explains ignored artifacts', !ignored.body.confirmation && /ignored/.test(ignored.body.plan.skipped[0]?.why ?? '') && hasCommandBranch('conductor/cmd_one'));
+  rmSync(join(commandWorktree('cmd_one'), '.conductor', 'unique'));
+  rmdirSync(join(commandWorktree('cmd_one'), '.conductor'));
+  const safe = await proposal('cmd_one', 'cleanup');
+  const cleaned = await finishCommand('cmd_one', (await launch('cmd_one', safe.body.confirmation)).body);
+  check('safe cleanup deletes the verified merged ref and worktree while keeping records', cleaned.state === 'done' && keptCommand('cmd_one') &&
+    !hasCommandBranch('conductor/cmd_one') && !existsSync(commandWorktree('cmd_one')) && existsSync(commandWorktree('cmd_two')), JSON.stringify(cleaned));
+
+  owned('cmd_failure');
+  await setCommandTest('exit 9');
+  const failTest = await proposal('cmd_failure', 'finalize');
+  const beforeFailed = commandOrigin();
+  const failed = await finishCommand('cmd_failure', (await launch('cmd_failure', failTest.body.confirmation)).body);
+  check('a failed test prevents merge, push, deploy and cleanup', failed.state === 'failed' && commandOrigin() === beforeFailed &&
+    !gitOk(commandRoot, 'show', 'main:cmd_failure.txt') && existsSync(commandWorktree('cmd_failure')));
+  await setCommandTest(null);
+  await send('PATCH', '/api/settings', { settings: { [key]: JSON.stringify({ destination: 'fixture', command: 'exit 8', verify: 'exit 0' }) } });
+  const badDeploy = await proposal('cmd_failure', 'finalize-deploy');
+  const failedDeploy = await finishCommand('cmd_failure', (await launch('cmd_failure', badDeploy.body.confirmation)).body);
+  check('failed deployment preserves worktrees and never runs verification or cleanup', failedDeploy.state === 'failed' &&
+    failedDeploy.report.some((line) => line.includes('Pushed and verified')) && !failedDeploy.report.some((line) => line.startsWith('Verify deployment')) && existsSync(commandWorktree('cmd_failure')), JSON.stringify(failedDeploy));
+  owned('cmd_moved');
+  await setCommandTest('echo concurrent >> cmd_moved.txt');
+  const moves = await proposal('cmd_moved', 'finalize');
+  const moved = await finishCommand('cmd_moved', (await launch('cmd_moved', moves.body.confirmation)).body);
+  check('worktree edits during testing stop the merge and are preserved', moved.state === 'failed' &&
+    readFileSync(join(commandWorktree('cmd_moved'), 'cmd_moved.txt'), 'utf8').includes('concurrent') && !gitOk(commandRoot, 'show', 'main:cmd_moved.txt'), JSON.stringify(moved));
+  const fixtureCheckout = failedDeploy.report.find((line) => line.startsWith('Deployment checkout '))?.split(' ')[2];
+  if (fixtureCheckout) git(commandRoot, 'worktree', 'remove', '--', fixtureCheckout);
+  await setCommandTest(null);
+  owned('cmd_conflict');
+  writeFileSync(join(commandRoot, 'cmd_conflict.txt'), 'other change\n');
+  git(commandRoot, 'add', 'cmd_conflict.txt');
+  git(commandRoot, 'commit', '-m', 'another deliverable');
+  git(commandRoot, 'push', 'origin', 'main');
+  const conflictPlan = await proposal('cmd_conflict', 'finalize');
+  const conflictRun = await finishCommand('cmd_conflict', (await launch('cmd_conflict', conflictPlan.body.confirmation)).body);
+  check('conflicts leave both copies and the remote unchanged', conflictRun.state === 'failed' &&
+    git(commandRoot, 'show', 'main:cmd_conflict.txt') === 'other change' && existsSync(commandWorktree('cmd_conflict')) && commandOrigin() === git(commandRoot, 'rev-parse', 'main'));
+  owned('cmd_stage');
+  const stagedPath = join(commandWorktree('cmd_stage'), 'staged.txt');
+  writeFileSync(stagedPath, 'reviewed\n');
+  git(commandWorktree('cmd_stage'), 'add', '--', 'staged.txt');
+  const stagedPlan = await proposal('cmd_stage', 'finalize');
+  check('a solely staged index is previewed for explicit provenance confirmation', stagedPlan.body.plan.eligible[0]?.stagedPaths?.join() === 'staged.txt');
+  writeFileSync(stagedPath, 'changed after preview\n');
+  git(commandWorktree('cmd_stage'), 'add', '--', 'staged.txt');
+  check('a different staged blob invalidates the original confirmation', (await launch('cmd_stage', stagedPlan.body.confirmation)).status === 409);
+  const reviewedPlan = await proposal('cmd_stage', 'finalize');
+  const reviewed = await finishCommand('cmd_stage', (await launch('cmd_stage', reviewedPlan.body.confirmation)).body);
+  check('finalize commits only the confirmed index before merging and verifies its push', reviewed.state === 'done' &&
+    git(commandRoot, 'show', 'main:staged.txt') === 'changed after preview' && reviewed.report.some((line) => line.startsWith('Committed the reviewed index')), JSON.stringify(reviewed));
+  owned('cmd_reject');
+  const hook = join(commandBare, 'hooks', 'pre-receive');
+  writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const rejectPlan = await proposal('cmd_reject', 'finalize');
+  const beforeReject = commandOrigin();
+  const rejected = await finishCommand('cmd_reject', (await launch('cmd_reject', rejectPlan.body.confirmation)).body);
+  rmSync(hook);
+  check('a rejected push keeps the local merge and source worktree', rejected.state === 'failed' &&
+    commandOrigin() === beforeReject && gitOk(commandRoot, 'show', 'main:cmd_reject.txt') && existsSync(commandWorktree('cmd_reject')));
+  saveCommand(db, 'agt_cmd_failure', commandProject, { ...failedDeploy, id: 'interrupted-fixture', state: 'running', current: 'Deploying' });
+  recoverAgentCommands(db);
+  check('interrupted commands are reported after restart and never replayed', readCommand(db, 'agt_cmd_failure', 'interrupted-fixture')?.state === 'interrupted');
 
   // ───────────────────────────────────────────────────────────────────────────
   await until(() => sup.slots.used === 0);

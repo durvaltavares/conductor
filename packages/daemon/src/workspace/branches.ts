@@ -80,6 +80,8 @@ export interface BranchJobs {
    * Absent where there is no workspace service; the folder is still removed.
    */
   closeJob?: (jobId: string) => Promise<void>;
+  disposable?: (job: BranchJob) => boolean;
+  withFileLock?: <T>(jobId: string, operation: () => Promise<T>) => Promise<T>;
 }
 
 export interface BranchRepo {
@@ -103,6 +105,7 @@ export interface BranchRepo {
    * an agent that can reach it is (`project-repo.ts`).
    */
   rootLive: boolean;
+  protectedBranches?: readonly string[];
   /** Store `branch` as the project's default, and mark it chosen (Amendment 117). */
   setDefault: (branch: string) => void;
   /** The project's jobs, and how to forget one (Amendment 143). */
@@ -650,16 +653,17 @@ export async function previewMerge(
 
 type MergeOutcome = { sha: string } | { conflict: string[] };
 
-async function mergeOne(cwd: string, target: string, branch: string): Promise<MergeOutcome> {
+async function mergeOne(cwd: string, target: string, branch: string, revision?: string): Promise<MergeOutcome> {
   try {
     await git(cwd, [
       'merge',
       '--no-ff',
       '--no-edit',
+      '--no-overwrite-ignore',
       '-m',
       `Merge branch '${branch}' into ${target}`,
       '--',
-      heads(branch),
+      revision ?? heads(branch),
     ]);
   } catch (err) {
     const files = (await git(cwd, ['diff', '--name-only', '--diff-filter=U']).catch(() => ''))
@@ -826,7 +830,7 @@ interface Deleted {
  * dirty folder itself too), `git worktree prune`, and `git branch -d -- <name>` (never `-D`).
  * Nothing here talks to a remote.
  */
-async function deleteOne(repo: BranchRepo, state: BranchesResponse, name: string, jobsMode: 'refuse' | 'forget' | 'keep'): Promise<Deleted> {
+async function checkDelete(repo: BranchRepo, state: BranchesResponse, name: string, jobsMode: 'refuse' | 'forget' | 'keep') {
   const b = known(state, name);
   const target = state.target;
   if (b.isTarget) throw new BranchError(409, `${b.name} is the branch everything is compared with; it isn't deleted here`);
@@ -871,26 +875,69 @@ async function deleteOne(repo: BranchRepo, state: BranchesResponse, name: string
   const owner = jobs[0];
   if (owner && jobsMode === 'refuse') throw new BranchError(409, ownedSentence(owner.id));
 
-  // Past every check. The job goes first, as the Project screen's ✕ removes it; or, kept, its
-  // workspace is closed, which removes the folder itself when it can.
+  if (jobsMode === 'keep') {
+    if (repo.protectedBranches?.includes(name)) throw new BranchError(409, `${name} is a protected branch`);
+    if (jobs.length !== 1 || (path !== null && jobs[0]?.worktreePath !== path)) {
+      throw new BranchError(409, `${name} has no exclusive disposable job worktree`);
+    }
+    if (repo.jobs.disposable && !repo.jobs.disposable(jobs[0]!)) throw new BranchError(409, `${name} has pending work or uncertain workspace provenance`);
+    if (path) await checkDisposableWorktree(path);
+  }
+  return { b, path, cwd, jobs };
+}
+
+/** Read only. Refuse even ignored, nested, or otherwise unverified work. */
+export async function checkDisposableWorktree(path: string): Promise<void> {
+  // Git status can hide changes on skip-worktree or assume-unchanged paths.
+  const tracked = await git(path, ['ls-files', '-v', '-z']);
+  if (tracked.split('\0').some((file) => /^[Sa-z] /.test(file)) ||
+      (await git(path, ['ls-files', '--stage', '-z'])).split('\0').some((file) => file.startsWith('160000 '))) {
+    throw new BranchError(409, `${path} contains hidden index entries or submodules`);
+  }
+  if (await git(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored', '--ignore-submodules=none'])) {
+    throw new BranchError(409, `${path} contains modified, untracked or ignored files`);
+  }
+  // The dry-run also notices empty directories and nested repositories.
+  if (await git(path, ['clean', '-n', '-d', '-x'])) throw new BranchError(409, `${path} contains files or directories outside the commit`);
+}
+
+export async function previewSafeCleanup(repo: BranchRepo, branch: string): Promise<void> {
+  await checkDelete(repo, await listBranches(repo), branch, 'keep');
+}
+
+async function deleteOne(repo: BranchRepo, state: BranchesResponse, name: string, jobsMode: 'refuse' | 'forget' | 'keep', guard?: () => Promise<void>): Promise<Deleted> {
+  const { b, path, cwd, jobs } = await checkDelete(repo, state, name, jobsMode);
+  await guard?.();
+  // Explicit job deletion uses its existing route. Safe cleanup keeps the record.
   const forgot: string[] = [];
   for (const j of jobs) {
-    if (jobsMode === 'keep') {
-      await repo.jobs.closeJob?.(j.id);
-      continue;
-    }
+    if (jobsMode === 'keep') continue;
     await repo.jobs.forgetJob(j.id);
     forgot.push(j.id);
   }
   if (path && existsSync(path)) {
-    try {
-      await git(repo.root, ['worktree', 'remove', '--', path]);
-    } catch (err) {
-      if (err instanceof GitError) throw new BranchError(409, `git wouldn't remove ${path}; the branch stays`, err.stderr.trim() || undefined);
-      throw err;
-    }
+    const remove = async () => {
+      if (jobsMode === 'keep') {
+        if (repo.jobs.disposable && !repo.jobs.disposable(jobs[0]!)) throw new BranchError(409, 'Workspace ownership or activity changed.');
+        await checkDisposableWorktree(path);
+      }
+      try {
+        await git(repo.root, ['worktree', 'remove', '--', path]);
+      } catch (err) {
+        if (err instanceof GitError) throw new BranchError(409, `git wouldn't remove ${path}; the branch stays`, err.stderr.trim() || undefined);
+        throw err;
+      }
+    };
+    if (jobsMode === 'keep' && repo.jobs.withFileLock) await repo.jobs.withFileLock(jobs[0]!.id, remove);
+    else await remove();
   }
-  await git(repo.root, ['worktree', 'prune']);
+  if (jobsMode === 'keep') {
+    for (const j of jobs) await repo.jobs.closeJob?.(j.id);
+    if ((await git(repo.root, ['rev-parse', heads(b.name)])).trim() !== b.head ||
+        !await gitOk(repo.root, ['merge-base', '--is-ancestor', heads(b.name), heads(state.target)])) {
+      throw new BranchError(409, `${b.name} or its integration target changed; the branch was kept`);
+    }
+  } else await git(repo.root, ['worktree', 'prune']);
   try {
     const out = await gitBoth(cwd, ['branch', '-d', '--', b.name]);
     return { branch: b.name, forgot, output: said(out) };
@@ -921,18 +968,19 @@ export function mergedBranches(state: BranchesResponse): BranchInfo[] {
  * branch is refused with its sentence and `git branch -d` is never `-D`. Daemon-internal, not a
  * wire action: from the Branches screen, a job-owned branch still goes only with its job.
  */
-export async function cleanUpMerged(repo: BranchRepo, branch: string): Promise<BranchActionResult> {
+export async function cleanUpMerged(repo: BranchRepo, branch: string, guard?: () => Promise<void>): Promise<BranchActionResult> {
   return locks.run(`branches:${repo.root}`, async () => {
-    const d = await deleteOne(repo, await listBranches(repo), branch, 'keep');
+    const d = await deleteOne(repo, await listBranches(repo), branch, 'keep', guard);
     return { ok: true, merged: [], removed: [d.branch], forgotJobs: [], ...(d.output ? { output: d.output } : {}), branches: await listBranches(repo) };
   });
 }
 
 /** Run one action under the repo's lock, and answer with the state after it. */
-export async function branchAction(repo: BranchRepo, action: BranchAction): Promise<BranchActionResult> {
+export async function branchAction(repo: BranchRepo, action: BranchAction, guard?: () => Promise<void>, revision?: string): Promise<BranchActionResult> {
   return locks.run(`branches:${repo.root}`, async () => {
     const before = await listBranches(repo);
-    const result = await act(repo, before, action);
+    await guard?.();
+    const result = await act(repo, before, action, revision);
     return { ...result, branches: await listBranches(repo) };
   });
 }
@@ -941,6 +989,7 @@ async function act(
   repo: BranchRepo,
   state: BranchesResponse,
   action: BranchAction,
+  revision?: string,
 ): Promise<Omit<BranchActionResult, 'branches'>> {
   const { root, target } = repo;
 
@@ -950,7 +999,8 @@ async function act(
       const cwd = await intoCheckout(state, p.into);
       refuseEmpty(p);
       const into = p.into.name;
-      const out = await mergeOne(cwd, into, p.from.name);
+      if (revision !== undefined && revision !== p.from.head) throw new BranchError(409, `${p.from.name} changed after confirmation`);
+      const out = await mergeOne(cwd, into, p.from.name, revision);
       if ('conflict' in out) return { ok: false, merged: [], into, conflict: { branch: p.from.name, files: out.conflict } };
       return { ok: true, merged: [p.from.name], into, sha: out.sha };
     }
@@ -1084,4 +1134,62 @@ async function act(
       return { ok: true, merged: [], removed, kept, forgotJobs };
     }
   }
+}
+
+/** Pin the source object and use the same configured push endpoint for verification. */
+export async function commandRemote(repo: BranchRepo): Promise<string> {
+  const urls = (await git(repo.root, ['remote', 'get-url', '--push', '--all', 'origin'])).trim().split('\n');
+  if (urls.length !== 1 || !/^(https:\/\/|ssh:\/\/|git@|\/)/.test(urls[0]!)) {
+    throw new BranchError(409, 'Configure a single supported origin push endpoint.');
+  }
+  return urls[0]!;
+}
+
+export async function commandRemoteTip(repo: BranchRepo, endpoint: string, branch: string): Promise<string> {
+  const ref = heads(branch);
+  const out = await git(repo.root, ['ls-remote', '--exit-code', '--refs', '--', endpoint, ref], { env: sshEnv(), timeoutMs: REMOTE_TIMEOUT_MS });
+  const [sha, got] = out.trim().split('\t');
+  if (!sha || got !== ref) throw new BranchError(409, 'Origin did not report the expected target ref.');
+  return sha;
+}
+
+export async function pushCommandRevision(repo: BranchRepo, endpoint: string, sha: string, before: string, guard: () => Promise<void>): Promise<void> {
+  await locks.run(`branches:${repo.root}`, async () => {
+    if (await commandRemote(repo) !== endpoint || await commandRemoteTip(repo, endpoint, repo.target) !== before) {
+      throw new BranchError(409, 'Origin changed after the plan was confirmed.');
+    }
+    await guard();
+    await git(repo.root, ['-c', 'push.followTags=false', 'push', '--', endpoint, `${sha}:${heads(repo.target)}`],
+      { env: sshEnv(), timeoutMs: REMOTE_TIMEOUT_MS });
+    if (await commandRemoteTip(repo, endpoint, repo.target) !== sha) throw new BranchError(409, 'Origin did not verify the pushed revision.');
+  });
+}
+
+/** An exact Git index snapshot for an explicitly reviewed command commit. Read only. */
+export async function commandIndex(path: string): Promise<{ raw: string; paths: string[] } | null> {
+  const entries = (await git(path, ['ls-files', '-v', '-z'])).split('\0');
+  if (entries.some((entry) => /^[Sa-z] /.test(entry))) return null;
+  const status = (await git(path, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none']))
+    .split('\0').filter(Boolean);
+  if (status.some((entry) => !/^[AMDT] /.test(entry))) return null;
+  const raw = await git(path, ['diff', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames']);
+  if (raw.split('\0').some((entry, index) => index % 2 === 0 && /^:(?:160000 \d+|\d+ 160000) /.test(entry))) return null;
+  return raw ? { raw, paths: status.map((entry) => entry.slice(3)) } : null;
+}
+
+/** Commit only the confirmed index. This path never stages worktree files. */
+export async function commitCommandIndex(repo: BranchRepo, item: { path: string; name: string; head: string }, raw: string, guard: () => Promise<void>): Promise<string> {
+  return locks.run(`branches:${repo.root}`, async () => {
+    await guard();
+    if ((await git(item.path, ['symbolic-ref', 'HEAD'])).trim() !== heads(item.name) ||
+        (await git(item.path, ['rev-parse', 'HEAD'])).trim() !== item.head ||
+        (await commandIndex(item.path))?.raw !== raw) throw new BranchError(409, 'The staged content or branch changed after confirmation.');
+    await git(item.path, ['commit', '-m', 'Finalize reviewed changes']);
+    const revised = (await git(item.path, ['rev-parse', 'HEAD'])).trim();
+    const committed = await git(item.path, ['diff', '--raw', '-z', '--no-abbrev', '--no-renames', item.head, revised]);
+    if (committed !== raw || (await git(item.path, ['rev-parse', 'HEAD^'])).trim() !== item.head) {
+      throw new BranchError(409, 'The local commit differed from the reviewed index. It was kept for review.');
+    }
+    return revised;
+  });
 }

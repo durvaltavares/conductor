@@ -20,11 +20,13 @@ import { branchTargetKey } from '@conductor/shared';
 import type { Db } from '../db/index.js';
 import { hub } from '../hub.js';
 import { readSettings } from '../settings.js';
-import { agentsForJob, defaultBranchIsSet, getProject, jobsForProject, setDefaultBranch } from '../session/store.js';
+import { agentsForJob, defaultBranchIsSet, getJob, getProject, getRerunPending, jobsForProject, pendingRequests, setDefaultBranch } from '../session/store.js';
 import { BranchError, openRepo, type BranchJob, type BranchLookup, type BranchRepo } from './branches.js';
 import type { ChangeSet } from './changes.js';
 import { git, isRepo, repoRoot } from './git.js';
 import { workspace } from './service.js';
+import { WorkspaceStore } from './store.js';
+import { listScheduled } from '../session/schedule.js';
 import { buildTree } from './tree.js';
 
 /** An agent in one of these is on its branch: nothing may move that branch under it. */
@@ -107,7 +109,7 @@ async function openOwn(db: Db, project: Project, forgetJob: (jobId: string) => P
     if (updated) hub().broadcast({ type: 'entities', projects: [updated] });
   };
   const { lookup, forget } = lookupFor(db, project);
-  return openRepo(project.id, project.path, project.defaultBranch, lookup, chosen, defaultBranchSet, rootLive, setDefault, {
+  const repo = await openRepo(project.id, project.path, project.defaultBranch, lookup, chosen, defaultBranchSet, rootLive, setDefault, {
     jobs: () => jobsOf(db, project.id),
     forgetJob: async (jobId) => {
       try {
@@ -118,6 +120,19 @@ async function openOwn(db: Db, project: Project, forgetJob: (jobId: string) => P
     },
     // Amendment 219's clean-up keeps the job: its workspace is closed as `workspace().close`
     // closes it (the watcher stopped, the folder removed, the record marked removed).
+    withFileLock: (jobId, operation) => workspace().withJobFileLock(jobId, operation),
+    disposable: (entry) => {
+      const job = getJob(db, entry.id);
+      const ws = new WorkspaceStore(db).get(entry.id);
+      const agents = agentsForJob(db, entry.id);
+      const ids = new Set(agents.map((agent) => agent.id));
+      return job?.isolation === 'worktree' && job.status === 'done' && ws?.isolation === 'worktree' &&
+        ws.projectId === project.id && ws.repoPath === repo.root && ws.branch === entry.branch &&
+        ws.path === entry.worktreePath && agents.length > 0 &&
+        agents.every((a) => a.status === 'done' && !a.blockMode && !getRerunPending(db, a.id)) &&
+        !pendingRequests(db).some((request) => ids.has(request.agentId)) &&
+        !listScheduled(db).some((message) => message.error === null && ids.has(message.agentId));
+    },
     closeJob: async (jobId) => {
       try {
         await workspace().close(jobId);
@@ -130,6 +145,8 @@ async function openOwn(db: Db, project: Project, forgetJob: (jobId: string) => P
       }
     },
   });
+  repo.protectedBranches = [project.defaultBranch];
+  return repo;
 }
 
 /**

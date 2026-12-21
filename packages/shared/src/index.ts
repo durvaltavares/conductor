@@ -14,3 +14,4 @@ export * from './headings.js';
 export * from './personas.js';
 export * from './recurring.js';
 export * from './whendone.js';
+export * from './agent-commands.js';

@@ -1,3 +1,4 @@
+import { checkDisposableWorktree } from './branches.js';
 /**
  * Amendment 109 verify — the Branches API, end to end, against throwaway repos (ADR 0008 § Testing).
  *
@@ -1217,6 +1218,21 @@ async function main(): Promise<void> {
   }
 
   // ───────────────────────────────────────────────────────────────────────────
+  const disposable = join(ROOT, 'safe-cleanup-fixture');
+  mkdirSync(disposable);
+  sh(disposable, 'init', '-q');
+  writeFileSync(join(disposable, '.gitignore'), '*.key\n');
+  commitFile(disposable, 'deliverable.txt', 'committed\n', 'deliverable');
+  sh(disposable, 'add', '.gitignore');
+  sh(disposable, 'commit', '-m', 'ignore rules');
+  await checkDisposableWorktree(disposable);
+  const refused = async () => checkDisposableWorktree(disposable).then(() => false, () => true);
+  writeFileSync(join(disposable, 'unique.key'), 'preserve\n');
+  check('safe cleanup refuses ignored content and preview leaves it on disk', await refused() && existsSync(join(disposable, 'unique.key')));
+  rmSync(join(disposable, 'unique.key'));
+  sh(disposable, 'update-index', '--assume-unchanged', 'deliverable.txt');
+  check('safe cleanup refuses entries that Git status could hide', await refused());
+
   ws.close();
   await app.close();
   rmSync(ROOT, { recursive: true, force: true });
