@@ -294,6 +294,14 @@ function Branches() {
         {resp && (
           <span className="br-remote" title={resp.remote ? `the remote pushes go to` : 'this repo has no remote called origin'}>
             {resp.remote ? `⇅ ${resp.remote}` : 'no origin'}
+            {resp.remoteUrl && (
+              <>
+                {' · '}
+                <a href={resp.remoteUrl} target="_blank" rel="noreferrer" title={`Open ${resp.remoteUrl} in a new tab`}>
+                  ↗ {resp.remoteUrl.replace(/^https?:\/\//, '')}
+                </a>
+              </>
+            )}
           </span>
         )}
         {loading && <span className="br-quiet">reading…</span>}

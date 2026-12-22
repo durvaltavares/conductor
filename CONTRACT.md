@@ -200,6 +200,20 @@ path; and precedence is `deny` > `defer` > `ask` > `allow`.
 because Amendment 148 was published first from another session. Their commit messages keep the
 old numbers.*
 
+### Amendment 248 — **The Branches header links origin's web page**
+
+Asked 16 Dec: *"how do i show the url to the repo"*, in Conductor's UI. Nothing showed it: the Branches header said
+only `⇅ origin`. The listing now reads `git remote get-url origin` and gives its web page as
+`BranchesResponse.remoteUrl` (`remoteWebUrl`, `workspace/branches.ts`): `https://host/owner/repo` for an https,
+`ssh://` or `git@host:` remote, `.git` dropped, an SSH alias read to its real host by `ssh -G` (so
+`git@work.github.com:owner/repo` is `https://github.com/owner/repo`), and any user or token in an https remote
+left out. A local origin, or none, is null. The header shows it after `⇅ origin` as **↗ github.com/owner/repo**,
+opening in a new tab (`branches/route.tsx`, `.br-remote a`). For whichever repo the header has picked.
+
+**Verified:** `workspace/verify-branches.ts` §1: the scratch repo's local origin has none; https, a token in it,
+`git@`, an alias, `ssh://` on 443 and a nested group each give the page, and a path or `file://` none.
+`branches/verify.ts` §13: the header links it, in a new tab, without `https://`, styled under `.br-remote`.
+
 ### Amendment 247 — **The fleet's month is read from the AI gateway's balance**
 
 Asked 16 Dec: *"why is my cost this month so different then AI Gateway"*, then *"add the fix"*. Conductor prices
