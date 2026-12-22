@@ -32,7 +32,7 @@ import type { AgentStatus, Isolation } from '@conductor/shared';
 import { readFileSync } from 'node:fs';
 import { EventLog } from '../eventlog.js';
 import { GitError, git } from './git.js';
-import { FORCE_SENTENCE, resolveTarget } from './branches.js';
+import { FORCE_SENTENCE, remoteWebUrl, resolveTarget } from './branches.js';
 import { patchSettings } from '../settings.js';
 import { branchTargetKey } from '@conductor/shared';
 
@@ -473,6 +473,20 @@ async function main(): Promise<void> {
   const L = list.body;
   check('target is the project default branch', L.target === 'main');
   check('remote is origin', L.remote === 'origin', String(L.remote));
+  check('a local origin has no web page (Amendment 248)', L.remoteUrl === null, String(L.remoteUrl));
+  {
+    const alias = async (host: string) => (host === 'work.github.com' ? 'github.com' : host);
+    const page = (url: string) => remoteWebUrl(url, alias);
+    check('an https origin is its page, .git dropped', await page('https://github.com/owner/repo.git') === 'https://github.com/owner/repo');
+    const token = await page('https://user:ghp_SECRET@github.com/owner/repo.git');
+    check('a user and token in an https origin never reach the page', token === 'https://github.com/owner/repo', String(token));
+    check('git@host:owner/repo is https://host/owner/repo', await page('git@github.com:owner/repo.git') === 'https://github.com/owner/repo');
+    check('an SSH alias is its real host', await page('git@work.github.com:owner/repo.git') === 'https://github.com/owner/repo');
+    check('ssh:// with a port, and GitHub over 443, is github.com', await page('ssh://git@ssh.github.com:443/owner/repo.git') === 'https://github.com/owner/repo');
+    check('a nested group path is kept', await page('https://gitlab.example.com/group/sub/repo') === 'https://gitlab.example.com/group/sub/repo');
+    const local = await Promise.all(['/srv/git/repo.git', '../origin.git', 'file:///srv/repo.git', ORIGIN].map(page));
+    check('a local path or file:// has none', local.every((u) => u === null), JSON.stringify(local));
+  }
   check(
     'targetCheckout is the repo, clean',
     L.targetCheckout?.path === REPO && L.targetCheckout.clean === true,

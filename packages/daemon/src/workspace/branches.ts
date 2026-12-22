@@ -19,7 +19,9 @@
  * Nothing newer than git 2.30 is used.
  */
 
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { promisify } from 'node:util';
 import type {
   BranchTargetSource,
   BranchAction,
@@ -31,6 +33,8 @@ import type {
 } from '@conductor/shared';
 import { GitError, git, gitBoth, gitOk, isRepo, listWorktrees, repoRoot } from './git.js';
 import { KeyedLock } from './lock.js';
+
+const exec = promisify(execFile);
 
 /** Push and fetch give up after this long: a remote that never answers is a 504. */
 export const REMOTE_TIMEOUT_MS = 60_000;
@@ -331,6 +335,35 @@ async function originNames(root: string): Promise<string[]> {
     .filter((n) => n.length > 0 && n !== 'HEAD');
 }
 
+/**
+ * Origin's web page (Amendment 248): `https://host/owner/repo` for an https, `ssh://` or
+ * `git@host:` remote, `.git` dropped; null for a local path or anything else. A user or token
+ * in an https remote is left out. An SSH host is what `hostOf` makes of it: `ssh -G` reads an
+ * alias (`Host work.github.com`) to its real host.
+ */
+export async function remoteWebUrl(url: string, hostOf: (alias: string) => Promise<string> = sshHostname): Promise<string | null> {
+  const page = (base: string, path: string): string | null => {
+    const repo = path.replace(/\/+$/, '').replace(/\.git$/i, '');
+    return /^[\w.-]+(\/[\w.-]+)+$/.test(repo) ? `${base}/${repo}` : null;
+  };
+  const web = /^(https?):\/\/(?:[^@/]*@)?([^@/]+)\/(.+)$/i.exec(url);
+  if (web) return page(`${web[1]!.toLowerCase()}://${web[2]}`, web[3]!);
+  const ssh = /^ssh:\/\/(?:[^@/]*@)?([\w.-]+)(?::\d+)?\/(.+)$/i.exec(url) ?? /^(?:[^@/:]*@)?([\w.-]+):(?!\/)(.+)$/.exec(url);
+  if (!ssh) return null;
+  const host = await hostOf(ssh[1]!);
+  return page(`https://${host === 'ssh.github.com' ? 'github.com' : host}`, ssh[2]!);
+}
+
+/** The host `ssh` would connect to for `alias`, or `alias` itself when it can't say. */
+async function sshHostname(alias: string): Promise<string> {
+  try {
+    const { stdout } = await exec('ssh', ['-G', alias], { timeout: 3_000 });
+    return /^hostname (\S+)\r?$/m.exec(stdout)?.[1] ?? alias;
+  } catch {
+    return alias;
+  }
+}
+
 /** Origin's branches with no local branch of the same name, sorted (Amendment 139). Pure. */
 export function remoteOnlyNames(origin: readonly string[], local: readonly string[]): string[] {
   const have = new Set(local);
@@ -413,13 +446,14 @@ async function rootBranchOf(path: string): Promise<string | null> {
 
 export async function listBranches(repo: BranchRepo): Promise<BranchesResponse> {
   const { root, target } = repo;
-  const [refs, where, remotes, rootBranch, rootClean, origin] = await Promise.all([
+  const [refs, where, remotes, rootBranch, rootClean, origin, remoteUrl] = await Promise.all([
     readRefs(root),
     checkouts(root),
     git(root, ['remote']),
     rootBranchOf(repo.path),
     trackedClean(repo.path).catch(() => undefined),
     originNames(root),
+    git(root, ['remote', 'get-url', 'origin']).then((url) => remoteWebUrl(url.trim()), () => null),
   ]);
   const hasTarget = refs.some((r) => r.name === target);
   const targetRef = heads(target);
@@ -491,6 +525,7 @@ export async function listBranches(repo: BranchRepo): Promise<BranchesResponse> 
     target,
     ...(repo.targetFrom ? { targetFrom: repo.targetFrom } : {}),
     remote: remotes.split('\n').some((l) => l.trim() === 'origin') ? 'origin' : null,
+    remoteUrl,
     targetCheckout,
     branches,
     rootBranch,

@@ -470,6 +470,14 @@ console.log('\n12 · every repo Files shows, picked in the header (N4)');
   check('owners come from ownersIn', /ownersIn\(resp, b, jobs, project\.id\)/.test(route));
 }
 
+console.log('\n13 · origin links to its web page (Amendment 248)');
+{
+  const route = src('./route.tsx');
+  check('the header links remoteUrl beside ⇅ origin, only when there is one', /\{resp\.remote \? `⇅ \$\{resp\.remote\}` : 'no origin'\}\s*\{resp\.remoteUrl && \(/.test(route));
+  check('it opens in a new tab, and reads without https://', /<a href=\{resp\.remoteUrl\} target="_blank" rel="noreferrer"/.test(route) && /↗ \{resp\.remoteUrl\.replace\(\/\^https\?:\\\/\\\/\/, ''\)\}/.test(route));
+  check('the link is styled under .br-remote', /\.br-remote a \{/.test(src('./branches.css')));
+}
+
 console.log('\n6 · the status bar and nav.ts');
 {
   // 1–7 when Branches was the last screen; Metrics (8, Amendment 122) made it 1–8.

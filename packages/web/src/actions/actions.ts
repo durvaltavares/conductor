@@ -10,20 +10,8 @@ import { actionAgentIdle } from '@conductor/shared';
 
 import type { ActionGroup, ActionGroupStatus, ActionItem, ActionStatus, Agent, Job, Project } from '@conductor/shared';
 import { agentLabelsOf } from '../agent/tabs.js';
-import { actionEditable } from '@conductor/shared';
+import { ACTION_STATUSES, actionEditable } from '@conductor/shared';
 import { moveBefore } from '../fleet/order.js';
-
-export const FILTER_STATUS_LABELS: Record<ActionItem['status'], string> = {
-  new: 'Unassigned',
-  assigned: 'Assigned',
-  active: 'Active',
-  hold: 'On hold',
-  closed: 'Completed',
-};
-
-export function filterItems(items: ActionItem[], status: ActionStatus | null): ActionItem[] {
-  return status === null ? items : items.filter((item) => item.status === status);
-}
 
 export const ITEM_STATUS: Record<ActionStatus, string> = {
   new: 'New',
@@ -32,6 +20,36 @@ export const ITEM_STATUS: Record<ActionStatus, string> = {
   hold: 'Hold',
   closed: 'Closed',
 };
+
+// ── filtering by status (Action #28) ─────────────────────────────────────────
+/*
+ * The statuses the list shows: none chosen is every status, else an item shows when its status is any of
+ * them. Kept in ACTION_STATUSES' order, so the chosen ones read the same however they were ticked.
+ */
+
+export type StatusPick = readonly ActionStatus[];
+
+/** The items whose status is any of those chosen; every item when none is. */
+export function filterItems<I extends Pick<ActionItem, 'status'>>(items: readonly I[], statuses: StatusPick): I[] {
+  return statuses.length === 0 ? [...items] : items.filter((item) => statuses.includes(item.status));
+}
+
+/** Add or remove one status. Removing the last, or choosing all five, is every status again. */
+export function toggleStatus(statuses: StatusPick, status: ActionStatus): StatusPick {
+  const next = ACTION_STATUSES.filter((s) => (s === status ? !statuses.includes(s) : statuses.includes(s)));
+  return next.length === ACTION_STATUSES.length ? [] : next;
+}
+
+/** The chosen statuses in words, "New or Active", for an empty list to say what it looked for. */
+export function statusWords(statuses: StatusPick): string {
+  return statuses.length === 0 ? 'any status' : statuses.map((s) => ITEM_STATUS[s]).join(' or ');
+}
+
+/** The selection with every item the filter now hides taken out, so a bulk command never reaches one. */
+export function keepPicked(picked: ReadonlySet<string>, visible: readonly Pick<ActionItem, 'id'>[]): ReadonlySet<string> {
+  const shown = new Set(visible.map((i) => i.id));
+  return [...picked].every((id) => shown.has(id)) ? picked : new Set([...picked].filter((id) => shown.has(id)));
+}
 
 export const GROUP_STATUS: Record<ActionGroupStatus, string> = {
   new: 'New',
@@ -152,6 +170,42 @@ export function pickLabel(projects: readonly Pick<Project, 'id' | 'name'>[], pic
   const shown = pickedProjects(projects, pick);
   if (shown.length === 0) return 'No projects';
   return shown.length === 1 ? shown[0]!.name : `${shown.length} projects`;
+}
+
+// ── filtering All projects by project (Action #27) ─────────────────────────
+/*
+ * Under All projects, the projects whose Actions the page shows, kept as a setting: none is All, else the
+ * ids ticked as JSON. It only hides projects from the page: the navigator, the one-project view, the project
+ * a new group goes to and every Action stay as they are.
+ */
+
+export const ACTIONS_PROJECTS_KEY = 'conductor.actionsProjects';
+
+/** The stored filter, or All for none or anything that is not a list of ids. */
+export function projectPick(raw: string | null): ProjectPick {
+  if (raw === null) return 'all';
+  try {
+    const ids: unknown = JSON.parse(raw);
+    return Array.isArray(ids) && ids.every((x) => typeof x === 'string') ? ids : 'all';
+  } catch {
+    return 'all';
+  }
+}
+
+/** What is stored for a filter: nothing for All. */
+export function pickSetting(pick: ProjectPick): string | null {
+  return pick === 'all' ? null : JSON.stringify(pick);
+}
+
+/** The projects whose name holds the search, any case, in the order given. */
+export function matchProjects<P extends Pick<Project, 'name'>>(projects: readonly P[], query: string): P[] {
+  const q = query.trim().toLocaleLowerCase();
+  return q ? projects.filter((p) => p.name.toLocaleLowerCase().includes(q)) : [...projects];
+}
+
+/** Why the filtered page is empty: nothing ticked, or only projects that have since gone. */
+export function pickEmptyWords(pick: ProjectPick): string {
+  return pick !== 'all' && pick.length > 0 ? 'The projects chosen are no longer here.' : 'No projects chosen.';
 }
 
 /**

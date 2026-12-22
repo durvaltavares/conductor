@@ -15,8 +15,8 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ActionDependencies, ActionGroup, ActionItem, ActionStatus, Agent, Project, ProjectColor } from '@conductor/shared';
-import { ACTION_DESCRIPTION_MAX, ACTION_NAME_MAX, ACTION_STATUSES, actionAgentIdle, actionDeleteRefusal, actionGroupDeleteRefusal, actionMoveRefusal } from '@conductor/shared';
+import type { ActionDependencies, ActionGroup, ActionItem, Agent, Project, ProjectColor } from '@conductor/shared';
+import { ACTION_DESCRIPTION_MAX, ACTION_NAME_MAX, actionAgentIdle, actionDeleteRefusal, actionGroupDeleteRefusal, actionMoveRefusal } from '@conductor/shared';
 import type { ScreenDef } from '../lib/screens.js';
 import { useAgents, useJobs, useProjects } from '../lib/store.js';
 import { useRoute } from '../shell/Navigator.js';
@@ -31,13 +31,20 @@ import { useCommand, type CommandHandle } from '../agent/endpoints.js';
 import {
   GROUP_STATUS,
   ITEM_STATUS,
-  FILTER_STATUS_LABELS,
   filterItems,
+  keepPicked,
+  statusWords,
+  type StatusPick,
   PRIORITIES,
   addTarget,
   agentLabelMap,
   agentName,
   ACTIONS_SORT_KEY,
+  ACTIONS_PROJECTS_KEY,
+  pickEmptyWords,
+  pickLabel,
+  pickedProjects,
+  projectPick,
   ITEM_SORTS,
   itemSort,
   sortItems,
@@ -68,6 +75,8 @@ import {
   startItem,
   unassign,
 } from './endpoints.js';
+import { ProjectFilter } from './projectfilter.js';
+import { StatusFilter } from './statusfilter.js';
 import './actions.css';
 
 function Notice({ cmd }: { cmd: CommandHandle }) {
@@ -448,21 +457,25 @@ function ItemRow({
   );
 }
 
-function GroupPane({ project, group, agents, itemId, sort }: { project: Project; group: ActionGroup; agents: Agent[]; itemId?: string; sort: ItemSort }) {
+function GroupPane({ project, group, agents, itemId, sort, statuses, onStatuses }: { project: Project; group: ActionGroup; agents: Agent[]; itemId?: string; sort: ItemSort; statuses: StatusPick; onStatuses: (statuses: StatusPick) => void }) {
   const cmd = useCommand();
   const adding = useCommand();
   const allAgents = useAgents();
   const jobs = useJobs();
   const labels = useMemo(() => agentLabelMap(allAgents, project.id, jobs), [allAgents, jobs, project.id]);
   const [renaming, setRenaming] = useState<string | null>(null);
-  const [status, setStatus] = useState<ActionStatus | null>(null);
-  const visible = filterItems(group.items, status);
-  const canDrag = sort === 'order' && status === null;
+  // The screen's status filter (Action #28): an item shows when its status is any of those chosen.
+  const visible = filterItems(group.items, statuses);
+  const canDrag = sort === 'order' && statuses.length === 0;
   // Bulk commands use only the selected rows still visible in this group.
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const chosen = visible.filter((i) => picked.has(i.id));
   const canAssign = chosen.every((item) => canEdit(item) || stalledItem(item, allAgents));
   const [dragging, setDragging] = useState<string | null>(null);
+  // A row the filter hides leaves the selection, and a change of filter drops a drag under way.
+  const visibleIds = visible.map((i) => i.id).join();
+  useEffect(() => setPicked((was) => keepPicked(was, visible)), [visibleIds]);
+  useEffect(() => setDragging(null), [statuses]);
   const owner = agentName(labels, group.agentId);
   return (
     <section className="ac-pane">
@@ -535,25 +548,7 @@ function GroupPane({ project, group, agents, itemId, sort }: { project: Project;
 
       {group.items.length > 0 && (
         <div className="ac-pickbar">
-          <label className="ac-quiet">Status{' '}
-            <select
-              className="ac-pick"
-              aria-label="Filter Actions by status"
-              value={status ?? ''}
-              onChange={(e) => {
-                setStatus(ACTION_STATUSES.find((s) => s === e.target.value) ?? null);
-                setPicked(new Set());
-                setDragging(null);
-              }}
-            >
-              <option value="">All statuses</option>
-              {ACTION_STATUSES.map((status) => (
-                <option key={status} value={status}>
-                  {FILTER_STATUS_LABELS[status]}
-                </option>
-              ))}
-            </select>
-          </label>
+          <StatusFilter statuses={statuses} onChange={onStatuses} />
           <button type="button" className="ac-btn" onClick={() => setPicked(new Set(visible.map((i) => i.id)))} disabled={visible.length === 0} title="Select every visible item">
             select all
           </button>
@@ -576,7 +571,7 @@ function GroupPane({ project, group, agents, itemId, sort }: { project: Project;
                   labels={labels}
                 />
               )}
-              {!canAssign && <span className="ac-quiet">Select Unassigned, Assigned, or stalled Active items to assign.</span>}
+              {!canAssign && <span className="ac-quiet">Select New, Assigned, or stalled Active items to assign.</span>}
               <DeleteButton
                 what={`${chosen.length} item${chosen.length === 1 ? '' : 's'}: ${chosen.map((i) => `#${i.number}`).join(', ')}`}
                 label={`delete selected (${chosen.length})`}
@@ -598,7 +593,14 @@ function GroupPane({ project, group, agents, itemId, sort }: { project: Project;
       {group.items.length === 0 ? (
         <p className="ac-empty">Nothing in {group.name} yet. Add what to do above; an agent works them top to bottom.</p>
       ) : (
-        visible.length === 0 ? <p className="ac-empty">No Actions match this status.</p> : <ol
+        visible.length === 0 ? (
+          <p className="ac-empty">
+            Nothing in {group.name} is {statusWords(statuses)}.{' '}
+            <button type="button" className="ac-btn" onClick={() => onStatuses([])}>
+              All statuses
+            </button>
+          </p>
+        ) : <ol
           className="ac-items"
           onDragOver={(e) => {
             if (dragging) e.preventDefault();
@@ -631,15 +633,28 @@ function GroupPane({ project, group, agents, itemId, sort }: { project: Project;
  * project's groups, each group's items with their #, priority, status and agent. A project's name, or an
  * item, goes back to the one-project view on it.
  */
-function AllActions({ projects, agents, colors, sort }: { projects: Project[]; agents: Agent[]; colors: ReadonlyMap<string, ProjectColor>; sort: ItemSort }) {
+function AllActions({ projects, agents, colors, sort, statuses, onStatuses }: { projects: Project[]; agents: Agent[]; colors: ReadonlyMap<string, ProjectColor>; sort: ItemSort; statuses: StatusPick; onStatuses: (statuses: StatusPick) => void }) {
   const jobs = useJobs();
   const back = (projectId: string, groupId?: string, itemId?: string): void => {
     writeSetting(ACTIONS_ALL_KEY, null);
     openActions(projectId, groupId, itemId);
   };
+  // The same status filter as one project's (Action #28), over the projects shown; a group's count is all its items.
+  const matching = projects.reduce((n, p) => n + groupsOf(p).reduce((m, g) => m + filterItems(g.items, statuses).length, 0), 0);
   return (
     <div className="ac-all">
-      {projects.map((p) => {
+      <div className="ac-pickbar">
+        <StatusFilter statuses={statuses} onChange={onStatuses} />
+      </div>
+      {statuses.length > 0 && matching === 0 && (
+        <p className="ac-empty">
+          Nothing in {projects.length === 1 ? projects[0]!.name : 'these projects'} is {statusWords(statuses)}.{' '}
+          <button type="button" className="ac-btn" onClick={() => onStatuses([])}>
+            All statuses
+          </button>
+        </p>
+      )}
+      {(statuses.length === 0 || matching > 0) && projects.map((p) => {
         const groups = groupsOf(p);
         const labels = agentLabelMap(agents, p.id, jobs);
         return (
@@ -655,9 +670,9 @@ function AllActions({ projects, agents, colors, sort }: { projects: Project[]; a
                   <span className={`ac-status is-${groupBlocked(g, agents) ? 'blocked' : g.status}`}>{groupBlocked(g, agents) ? 'Blocked' : GROUP_STATUS[g.status]}</span>
                   <span className="ac-quiet">{progress(g)}</span>
                 </button>
-                {g.items.length > 0 && (
+                {filterItems(g.items, statuses).length > 0 && (
                   <ol className="ac-allitems">
-                    {sortItems(g.items, sort).map((i) => {
+                    {sortItems(filterItems(g.items, statuses), sort).map((i) => {
                       const blocked = blockedWhy(i, agents);
                       const stalled = stalledItem(i, agents);
                       const waits = i.status !== 'closed' && i.waitingOn?.length ? i.waitingOn.map((n) => `#${n}`).join(', ') : null;
@@ -701,7 +716,12 @@ function Actions() {
   const allProjects = allOn(useSetting(ACTIONS_ALL_KEY));
   // How the items are listed (Amendment 243): your order, or by #, name, status or priority. Kept as a setting.
   const sort = itemSort(useSetting(ACTIONS_SORT_KEY));
+  // Which statuses both views show (Action #28): none chosen is every status.
+  const [statuses, setStatuses] = useState<StatusPick>([]);
   const ordered = useNavOrderedProjects();
+  // Which projects the combined view shows (Action #27): All, or those ticked, in the left menu's order still.
+  const pick = projectPick(useSetting(ACTIONS_PROJECTS_KEY));
+  const listed = pickedProjects(ordered, pick);
   const one = allProjects ? undefined : (projects.find((p) => p.id === wanted) ?? projects.find((p) => p.id === scope));
   const colors = useMemo(() => projectColors(projects), [projects]);
   const shown = one ? [one] : projects;
@@ -740,6 +760,7 @@ function Actions() {
         >
           {allProjects ? '✓ All projects' : 'All projects'}
         </button>
+        {!one && projects.length > 0 && <ProjectFilter projects={ordered} pick={pick} />}
         <label className="ac-quiet ac-sortlab">
           sort
           <select
@@ -757,7 +778,7 @@ function Actions() {
           </select>
         </label>
         {/* Whose: the navigator says (Amendment 236). */}
-        <span className="ac-quiet">{one ? one.name : 'all projects'}</span>
+        <span className="ac-quiet">{one ? one.name : pick === 'all' ? 'all projects' : pickLabel(ordered, pick)}</span>
         {!one && (
           <>
             <span className="ac-quiet">· add a group to</span>
@@ -802,7 +823,18 @@ function Actions() {
       </div>
 
       {projects.length > 0 && !one ? (
-        <AllActions projects={ordered} agents={agents} colors={colors} sort={sort} />
+        listed.length > 0 ? (
+          <AllActions projects={listed} agents={agents} colors={colors} sort={sort} statuses={statuses} onStatuses={setStatuses} />
+        ) : (
+          <div className="ac-all">
+            <p className="ac-empty">
+              {pickEmptyWords(pick)}{' '}
+              <button type="button" className="ac-btn" onClick={() => writeSetting(ACTIONS_PROJECTS_KEY, null)}>
+                show all projects
+              </button>
+            </p>
+          </div>
+        )
       ) : projects.length === 0 ? (
         <p className="ac-empty">No projects yet. Add one on Fleet.</p>
       ) : (
@@ -844,7 +876,7 @@ function Actions() {
           <Splitter orientation="vertical" grow={1} label="Resize the groups column" {...column.handle} />
           {/* Keyed by the item too, so a link to another item of the same group opens that one. */}
           {here ? (
-            <GroupPane key={`${here.group.id}:${itemId ?? ''}`} project={here.project} group={here.group} agents={givable} itemId={itemId} sort={sort} />
+            <GroupPane key={`${here.group.id}:${itemId ?? ''}`} project={here.project} group={here.group} agents={givable} itemId={itemId} sort={sort} statuses={statuses} onStatuses={setStatuses} />
           ) : (
             <p className="ac-empty">No groups yet in {shown.length === 1 ? shown[0]!.name : 'these projects'}. Choose a project and name one above.</p>
           )}

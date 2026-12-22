@@ -11,7 +11,11 @@
 import { readFileSync } from 'node:fs';
 import type { ActionGroup, ActionItem, Agent } from '@conductor/shared';
 import { actionDeleteRefusal, actionGroupDeleteRefusal, actionGroupStatus, alertIsStatus } from '@conductor/shared';
-import { addTarget, agentLabelMap, agentName, itemSort, sortItems, blockedWhy, groupBlocked, stalledItem, assignable, canEdit, dropOrder, groupsOf, holdMove, filterItems, pickLabel, pickWith, pickedProjects, progress, togglePick, toldWords } from './actions.js';
+import { addTarget, agentLabelMap, agentName, itemSort, sortItems, blockedWhy, groupBlocked, stalledItem, assignable, canEdit, dropOrder, groupsOf, holdMove, filterItems, pickLabel, pickWith, pickedProjects, progress, togglePick, toldWords, projectPick, pickSetting, matchProjects, pickEmptyWords, toggleStatus, statusWords, keepPicked } from './actions.js';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { FilterList, ProjectFilter } from './projectfilter.js';
+import { StatusFilter } from './statusfilter.js';
 import { navActionId, navId, navTree } from '../shell/navtree.js';
 import { inScope, liveScope } from '../shell/scope.js';
 import { alertTitle } from '../shell/describe.js';
@@ -163,9 +167,9 @@ check('each item has a box to select it', /className="ac-pickbox"/.test(scr) && 
 check('Select all uses the filtered rows, and delete selected asks first', /setPicked\(new Set\(visible\.map\(\(i\) => i\.id\)\)\)/.test(scr) && /select all/.test(scr) && /label=\{`delete selected \(\$\{chosen\.length\}\)`\}/.test(scr) && /<DeleteButton[\s\S]{0,200}what=\{`\$\{chosen\.length\} item/.test(scr));
 const selectable = [item(1, 'new'), item(2, 'assigned'), item(3, 'active'), item(4, 'hold'), item(5, 'closed'), item(6, 'closed')];
 check('the group filter shows all items or only items with the chosen status',
-  filterItems(selectable, null).length === selectable.length &&
-  selectable.slice(0, 4).every((i) => filterItems(selectable, i.status).map((a) => a.id).join() === i.id) &&
-  filterItems(selectable, 'closed').map((i) => i.id).join() === 'i5,i6');
+  filterItems(selectable, []).length === selectable.length &&
+  selectable.slice(0, 4).every((i) => filterItems(selectable, [i.status]).map((a) => a.id).join() === i.id) &&
+  filterItems(selectable, ['closed']).map((i) => i.id).join() === 'i5,i6');
 check('bulk assignment sends just the selected visible items',
   /const chosen = visible\.filter/.test(scr) && /assign\(project\.id, agentId, \{ itemIds: chosen\.map\(\(item\) => item\.id\) \}\)/.test(scr));
 check('in one call, which the daemon checks whole', /deleteItems\(project\.id, chosen\.map\(\(i\) => i\.id\)\)/.test(scr) && /\/items\/delete`, \{ method: 'POST', body: \{ itemIds \} \}/.test(src('./endpoints.ts')));
@@ -234,7 +238,7 @@ check('dragged by a splitter, as the Project screen\'s column, its width kept as
 console.log('\n17 · All projects on Actions and Needs you (Amendment 238)');
 const rt = src('./route.tsx');
 check('Actions has its own All projects switch, kept as a setting', /aria-pressed=\{allProjects\}/.test(rt) && /writeSetting\(ACTIONS_ALL_KEY, allProjects \? null : 'true'\)/.test(rt));
-check('on, every project\'s Actions on one page, in the left menu\'s order, each item going back to its project', /<AllActions projects=\{ordered\} agents=\{agents\} colors=\{colors\} sort=\{sort\} \/>/.test(rt) && /const ordered = useNavOrderedProjects\(\);/.test(rt) && /writeSetting\(ACTIONS_ALL_KEY, null\);\s*openActions\(projectId, groupId, itemId\);/.test(rt));
+check('on, every project\'s Actions on one page, in the left menu\'s order, each item going back to its project', /<AllActions projects=\{listed\} agents=\{agents\} colors=\{colors\} sort=\{sort\} statuses=\{statuses\} onStatuses=\{setStatuses\} \/>/.test(rt) && /const ordered = useNavOrderedProjects\(\);/.test(rt) && /const listed = pickedProjects\(ordered, pick\);/.test(rt) && /writeSetting\(ACTIONS_ALL_KEY, null\);\s*openActions\(projectId, groupId, itemId\);/.test(rt));
 check('the left menu\'s order is the navigator\'s own', /navProjects\(projects, rawSort, rawOrder, agents, pending, spent\)/.test(src('../shell/navorder.ts')));
 const atnSrc = src('../attention/route.tsx');
 check('Needs you has the switch in every head, and its alerts go per project in that order', (atnSrc.match(/\{allSwitch\}/g) ?? []).length === 3 && /const chosen = liveScope\(useScope\(\), projects\);\s*const scope = allProjects \? null : chosen;/.test(atnSrc) && /needsByProject\(needs, ordered\)/.test(atnSrc));
@@ -270,8 +274,86 @@ check('by status: active, assigned, new, hold, closed', sortedIds('status') === 
 check('by priority, P1 first, ties by #', sortedIds('priority') === '2,4,3,1');
 check('a stored sort, or your order for anything else', itemSort('priority') === 'priority' && itemSort('nonsense') === 'order' && itemSort(null) === 'order');
 const r22 = src('./route.tsx');
-check('the menu is in the head, kept as a setting, and both views use it', /aria-label="sort the items"/.test(r22) && /writeSetting\(ACTIONS_SORT_KEY, e\.target\.value === 'order' \? null : e\.target\.value\)/.test(r22) && /sortItems\(visible, sort\)/.test(r22) && /sortItems\(g\.items, sort\)/.test(r22));
-check('dragging only in unfiltered manual order, with the grip shown only then', /const canDrag = sort === 'order' && status === null/.test(r22) && /canDrag=\{canDrag\}/.test(r22) && /draggable=\{canDrag && !editing\}/.test(r22) && /\{canDrag && \(\s*<span className="ac-grip"/.test(r22));
+check('the menu is in the head, kept as a setting, and both views use it', /aria-label="sort the items"/.test(r22) && /writeSetting\(ACTIONS_SORT_KEY, e\.target\.value === 'order' \? null : e\.target\.value\)/.test(r22) && /sortItems\(visible, sort\)/.test(r22) && /sortItems\(filterItems\(g\.items, statuses\), sort\)/.test(r22));
+check('dragging only in unfiltered manual order, with the grip shown only then', /const canDrag = sort === 'order' && statuses\.length === 0;/.test(r22) && /canDrag=\{canDrag\}/.test(r22) && /draggable=\{canDrag && !editing\}/.test(r22) && /\{canDrag && \(\s*<span className="ac-grip"/.test(r22));
+
+console.log('\n23 · filter All projects by project (Action #27)');
+{
+  const nav = [ps[2]!, ps[0]!, ps[1]!]; // the left menu's order: gamma, alpha, beta
+  const navIds = nav.map((p) => p.id);
+  const shownIds = (raw: string | null) => pickedProjects(nav, projectPick(raw)).map((p) => p.id).join();
+  check('by default every project, in the left menu\'s order', shownIds(null) === 'c,a,b');
+  check('one project chosen ("only"): it alone, still in the combined view', shownIds(pickSetting(['b'])) === 'b');
+  check('several: unticking one from All leaves the rest, in the left menu\'s order, not the order ticked', shownIds(pickSetting(togglePick('all', 'a', navIds))) === 'c,b' && shownIds(pickSetting(['b', 'c'])) === 'c,b');
+  check('reset: All is stored as nothing, so every project shows again', pickSetting('all') === null && shownIds(pickSetting('all')) === 'c,a,b');
+  check('a stored filter is read back; anything that is not a list of ids is All', JSON.stringify(projectPick('["b","a"]')) === '["b","a"]' && projectPick('nonsense') === 'all' && projectPick('[1]') === 'all' && projectPick('{}') === 'all');
+  check('search: any case, part of a name, in the left menu\'s order; blank is every one', matchProjects(nav, 'ET').map((p) => p.id).join() === 'b' && matchProjects(nav, 'A').map((p) => p.id).join() === 'c,a,b' && matchProjects(nav, '  ').length === 3);
+  check('no match: none', matchProjects(nav, 'zz').length === 0);
+  check('none ticked: no project shown, and says so', shownIds('[]') === '' && pickEmptyWords([]) === 'No projects chosen.');
+  check('a removed project is never shown, and only removed ones says so', shownIds('["a","gone"]') === 'a' && shownIds('["gone"]') === '' && pickEmptyWords(['gone']) === 'The projects chosen are no longer here.');
+  check('ticking another drops a removed one from the filter', JSON.stringify(togglePick(['a', 'gone'], 'b', navIds)) === '["a","b"]');
+
+  const list = (pick: Parameters<typeof pickSetting>[0], query: string) => renderToStaticMarkup(createElement(FilterList, { projects: nav, pick, query, onPick: () => {} }));
+  const one = list(['b'], '');
+  check('the list: every project in the left menu\'s order, the chosen one ticked', (one.match(/<li /g) ?? []).length === 3 && one.indexOf('gamma') < one.indexOf('alpha') && one.indexOf('alpha') < one.indexOf('beta') && (one.match(/checked=""/g) ?? []).length === 1 && /checked=""\/><span>beta<\/span>/.test(one), one);
+  check('each with a real checkbox, and an "only" button named for it', (one.match(/type="checkbox"/g) ?? []).length === 3 && /aria-label="only beta"/.test(one));
+  check('under All every box is ticked', (list('all', '').match(/checked=""/g) ?? []).length === 3);
+  check('searching narrows the list', (list('all', 'et').match(/<li /g) ?? []).length === 1 && /beta/.test(list('all', 'et')));
+  check('no match says so, with what was searched', /No project matches “zz”\./.test(list('all', ' zz ')));
+  const btn = (pick: Parameters<typeof pickSetting>[0]) => renderToStaticMarkup(createElement(ProjectFilter, { projects: nav as never, pick }));
+  check('closed, under All: one button, not lit, no reset', /<\/i> filter projects<\/button>/.test(btn('all')) && !/is-on/.test(btn('all')) && !/✕ all/.test(btn('all')));
+  check('filtered: the button names the selection, lit, with a one-click ✕ all beside it', /class="ac-btn ac-pfilter-btn is-on"[^>]*><i class="sh-nav-chev" aria-hidden="true"><\/i> 2 projects<\/button>/.test(btn(['a', 'b'])) && /<\/i> beta<\/button>/.test(btn(['b'])) && /✕ all/.test(btn(['b'])) && /<\/i> No projects<\/button>/.test(btn([])));
+  check('a real button saying it opens a popover, and whether it is open, with the one fold chevron', /aria-haspopup="dialog" aria-expanded="false"/.test(btn('all')) && /<i class="sh-nav-chev" aria-hidden="true"><\/i>/.test(btn('all')));
+
+  const pf = src('./projectfilter.tsx');
+  check('keyboard: Escape closes it and gives the focus back; Enter in the search ticks the first match', /if \(e\.key !== 'Escape'\) return;\s*setOpen\(false\);\s*button\.current\?\.focus\(\);/.test(pf) && /e\.key === 'Enter' \? matchProjects\(projects, query\)\[0\]/.test(pf));
+  check('touch: a tap outside closes it, the search does not pop the keyboard, and rows are finger-sized', /addEventListener\('pointerdown', onDown\)/.test(pf) && /autoFocus=\{!coarse\}/.test(pf) && /@media \(pointer: coarse\) \{\s*\.ac-pfilter-opt,\s*\.ac-pfilter-only \{\s*min-height: 40px;/.test(src('./actions.css')));
+  check('it writes only its own setting', (pf.match(/writeSetting\(/g) ?? []).length === 1 && /writeSetting\(ACTIONS_PROJECTS_KEY, pickSetting\(pick\)\)/.test(pf) && !/setScope|openActions|ACTIONS_ALL_KEY/.test(pf));
+
+  const r27 = src('./route.tsx');
+  check('beside the All projects switch, only in the combined view', /\{allProjects \? '✓ All projects' : 'All projects'\}\s*<\/button>\s*\{!one && projects\.length > 0 && <ProjectFilter projects=\{ordered\} pick=\{pick\} \/>\}/.test(r27));
+  check('switching back: the one-project view still follows the navigator, whatever the filter', /const one = allProjects \? undefined : \(projects\.find\(\(p\) => p\.id === wanted\) \?\? projects\.find\(\(p\) => p\.id === scope\)\);/.test(r27));
+  check('a new group\'s project is not the filter\'s: it is chosen from every project', /const shown = one \? \[one\] : projects;/.test(r27) && /const to = one \? one\.id : addTarget\(projects, shown, target\);/.test(r27) && /<option value="">choose a project…<\/option>\s*\{projects\.map\(/.test(r27));
+  check('an empty filter says why, with one click to show every project', /\{pickEmptyWords\(pick\)\}/.test(r27) && /onClick=\{\(\) => writeSetting\(ACTIONS_PROJECTS_KEY, null\)\}/.test(r27));
+  check('the head names the selection', /\{one \? one\.name : pick === 'all' \? 'all projects' : pickLabel\(ordered, pick\)\}/.test(r27));
+}
+
+console.log('\n24 · several statuses at once (Action #28)');
+{
+  const its = [item(1, 'new'), item(2, 'assigned'), item(3, 'active'), item(4, 'hold'), item(5, 'closed'), item(6, 'closed')];
+  const shown = (statuses: Parameters<typeof filterItems>[1]) => filterItems(its, statuses).map((i) => i.id).join();
+  const activeNew = toggleStatus(toggleStatus([], 'active'), 'new');
+  check('Active + New shows both and nothing else, kept in one order however ticked', shown(activeNew) === 'i1,i3' && JSON.stringify(activeNew) === '["new","active"]');
+  check('a single status', JSON.stringify(toggleStatus([], 'hold')) === '["hold"]' && shown(['hold']) === 'i4');
+  check('removing one keeps the rest', JSON.stringify(toggleStatus(activeNew, 'new')) === '["active"]' && shown(toggleStatus(activeNew, 'new')) === 'i3');
+  check('clearing the last is every status again', toggleStatus(['active'], 'active').length === 0 && shown(toggleStatus(['active'], 'active')) === 'i1,i2,i3,i4,i5,i6');
+  const five = (['new', 'assigned', 'active', 'hold'] as const).reduce<Parameters<typeof filterItems>[1]>((s, x) => toggleStatus(s, x), []);
+  check('choosing all five is every status, not a filter', toggleStatus(five, 'closed').length === 0 && shown(five) === 'i1,i2,i3,i4');
+  check('no match: none, and the words say what was looked for', filterItems(its.slice(4), activeNew).length === 0 && statusWords(activeNew) === 'New or Active' && statusWords([]) === 'any status');
+
+  const proj = (id: string, statuses: ActionItem['status'][]) => ({ id, name: id, actions: [group(id, statuses.map((st, n) => ({ ...item(n + 1, st), id: `${id}${n}` })))] }) as never as Parameters<typeof groupsOf>[0] & { id: string; name: string };
+  const projs = [proj('p', ['new', 'active', 'closed']), proj('q', ['active', 'hold'])];
+  const combined = (pick: Parameters<typeof pickedProjects>[1], statuses: Parameters<typeof filterItems>[1]) =>
+    pickedProjects(projs, pick).flatMap((p) => groupsOf(p).flatMap((g) => filterItems(g.items, statuses))).map((i) => i.id).join();
+  check('with the project filter: the statuses chosen, only in the projects chosen', combined(['q'], ['active']) === 'q0' && combined('all', ['active']) === 'p1,q0' && combined(['p'], activeNew) === 'p0,p1' && combined(['q'], ['closed']) === '');
+
+  const picked = new Set(['i1', 'i5']);
+  check('a selected row the filter hides leaves the selection; nothing hidden keeps it as it was', JSON.stringify([...keepPicked(picked, filterItems(its, ['new']))]) === '["i1"]' && keepPicked(picked, its) === picked);
+
+  const bar = (statuses: Parameters<typeof filterItems>[1]) => renderToStaticMarkup(createElement(StatusFilter, { statuses, onChange: () => {} }));
+  const none = bar([]);
+  check('the filter: All statuses and the five, as toggle buttons in a named group', /role="group" aria-label="Filter Actions by status"/.test(none) && (none.match(/<button /g) ?? []).length === 6 && /aria-pressed="true"[^>]*>All statuses/.test(none) && (none.match(/aria-pressed="false"/g) ?? []).length === 5 && ['New', 'Assigned', 'Active', 'Hold', 'Closed'].every((w) => none.includes(`>${w}</button>`)));
+  const two = bar(activeNew);
+  check('chosen ones are lit and say ✕ to take them off; All statuses is the reset', /aria-pressed="false"[^>]*>All statuses/.test(two) && /class="ac-btn ac-chip is-on" aria-pressed="true" title="Stop showing New">New<span aria-hidden="true"> ✕<\/span>/.test(two) && /aria-pressed="true" title="Stop showing Active">Active<span/.test(two) && (two.match(/aria-pressed="true"/g) ?? []).length === 2);
+
+  const r28 = src('./route.tsx');
+  check('one filter, held by the screen, in both views', /const \[statuses, setStatuses\] = useState<StatusPick>\(\[\]\);/.test(r28) && (r28.match(/<StatusFilter statuses=\{statuses\} onChange=\{onStatuses\} \/>/g) ?? []).length === 2 && /statuses=\{statuses\} onStatuses=\{setStatuses\} \/>/.test(r28) && /sort=\{sort\} statuses=\{statuses\} onStatuses=\{setStatuses\} \/>/.test(r28));
+  check('All projects shows only matching items, sorted as chosen; a group still counts all its items', /\{sortItems\(filterItems\(g\.items, statuses\), sort\)\.map/.test(r28) && /<span className="ac-quiet">\{progress\(g\)\}<\/span>/.test(r28));
+  check('no match says so in both views, with All statuses to reset', (r28.match(/is \{statusWords\(statuses\)\}\.\{' '\}\s*<button type="button" className="ac-btn" onClick=\{\(\) => onStatuses\(\[\]\)\}>\s*All statuses/g) ?? []).length === 2);
+  check('bulk: hidden rows leave the selection, and commands take only the visible ones', /useEffect\(\(\) => setPicked\(\(was\) => keepPicked\(was, visible\)\), \[visibleIds\]\);/.test(r28) && /const chosen = visible\.filter\(\(i\) => picked\.has\(i\.id\)\);/.test(r28));
+  check('drag: only in manual order with every status, and a change of filter drops a drag', /const canDrag = sort === 'order' && statuses\.length === 0;/.test(r28) && /useEffect\(\(\) => setDragging\(null\), \[statuses\]\);/.test(r28));
+  check('the old single-status picker is gone', !/<select[^>]*aria-label="Filter Actions by status"/.test(r28) && !/FILTER_STATUS_LABELS/.test(r28 + src('./actions.ts')));
+}
 
 console.log(
   failures === 0

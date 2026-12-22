@@ -515,6 +515,108 @@
   font-weight: 600;
 }
 
+/* Filtering All projects by project (Action #27): lit as the switch is while it hides any, ✕ all beside it. */
+.ac-pfilter-btn.is-on,
+.ac-pfilter-btn.is-on:hover:not(:disabled) {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--proj-sky) 22%, transparent);
+  border-color: var(--proj-sky);
+}
+
+/* Fixed, as the Fleet card's menu is: the head scrolls sideways and would clip it. */
+.ac-pfilter-pop {
+  position: fixed;
+  z-index: 60;
+  width: 288px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line2);
+  border-radius: 7px;
+  background: var(--surf2);
+  box-shadow: 0 6px 22px var(--shadow);
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+}
+
+.ac-pfilter-pop .ac-input {
+  flex: none;
+}
+
+.ac-pfilter-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.ac-pfilter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ac-pfilter-opt {
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink2);
+  cursor: pointer;
+}
+
+.ac-pfilter-opt:hover {
+  color: var(--ink);
+}
+
+.ac-pfilter-opt span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ac-pfilter-only {
+  padding: 1px 6px;
+}
+
+.ac-pfilter-none {
+  white-space: normal;
+  padding: 4px 2px;
+}
+
+/* A finger needs more room than a pointer. */
+@media (pointer: coarse) {
+  .ac-pfilter-opt,
+  .ac-pfilter-only {
+    min-height: 40px;
+  }
+}
+
+/* Filtering by status (Action #28): one toggle each, a chosen one lit as the switches are. */
+.ac-sfilter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.ac-chip.is-on,
+.ac-chip.is-on:hover:not(:disabled) {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--proj-sky) 22%, transparent);
+  border-color: var(--proj-sky);
+}
+
+@media (pointer: coarse) {
+  .ac-chip {
+    min-height: 40px;
+  }
+}
+
 .ac-all {
   flex: 1;
   min-height: 0;

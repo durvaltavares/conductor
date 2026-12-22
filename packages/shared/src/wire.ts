@@ -1491,6 +1491,11 @@ export interface BranchesResponse {
   targetFrom?: BranchTargetSource;
   /** 'origin' when the repo has it, else null. */
   remote: string | null;
+  /**
+   * Origin's web page, `https://github.com/owner/repo` (Amendment 248), any user or token in
+   * its URL left out. Null for a local origin or none; absent from an older daemon.
+   */
+  remoteUrl?: string | null;
   /** Where a merge into the target would run, and whether it has no tracked changes. */
   targetCheckout: { path: string; clean: boolean } | null;
   /** The target first, then by tip time, newest first. */
