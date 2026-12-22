@@ -523,11 +523,11 @@ export function handOffLine(waited: boolean): string {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** What an orchestrator is told about the job it runs, on top of the prompt and brief. */
-export function orchestratorSection(role: string, cap: number): string {
+export function orchestratorSection(role: string, cap: number, helperModel?: string | null): string {
   return [
     `You orchestrate this ${role} work. You may start up to ${cap} helper agent${cap === 1 ? '' : 's'} with the ` +
       '`start_helper` tool, each with its own part of the task. They work in this same folder, at the same time, ' +
-      'with the same model and permissions you have.',
+      (helperModel ? `with model ${helperModel} and the same permissions you have.` : 'with the same model and permissions you have.'),
     'Split the work into parts that can run in parallel without touching the same files, start a helper for each, ' +
       "and then end your turn. When they have all finished you'll be told what each one reported; then check their " +
       'work, combine it, and start more if something is left. `list_helpers` shows their status and slot usage across all jobs. Do the parts ' +

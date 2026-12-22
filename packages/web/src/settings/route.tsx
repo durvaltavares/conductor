@@ -39,6 +39,7 @@ import { chooseTheme, useTheme, type ThemeChoice } from '../shell/theme.js';
 import { AGENT_INSPECTOR, AGENT_NEEDS, PREVIEW_DOCK, PROJECT_COLUMN, PROJECT_DOCK, QUEUE_PANEL, TERMINAL_DOCK } from '../shell/panels.js';
 import { EFFORTS, MODES, PILLS, WHEN_DONE_PILLS } from '../spawn/autonomy.js';
 import { PRESETS } from '../spawn/presets.js';
+import { DEVELOPMENT_MODES } from '../spawn/development.js';
 import { BUILT_IN, LAUNCH_KEYS, launchDefaults, launchPatch, type LaunchDefaults } from '../spawn/defaults.js';
 import { METHODS } from '../spawn/launch.js';
 import {
@@ -753,10 +754,19 @@ function LaunchSection() {
     <>
       <p className="st-dim">What Spawn starts from. You can still change any of it for one launch.</p>
       <div className="st-field">
+        <span>development default</span>
+        <div className="st-pills">
+          {DEVELOPMENT_MODES.map((choice) => (
+            <button key={choice.id} type="button" className="st-pill" title={choice.description}
+              aria-pressed={d.development === choice.id} onClick={() => put({ development: choice.id })}>{choice.label}</button>
+          ))}
+        </div>
+      </div>
+      <div className="st-field">
         <span>who works on it</span>
         <div className="st-pills">
           {PRESETS.map((p) => (
-            <button key={p.id} type="button" className="st-pill" aria-pressed={d.preset === p.id} onClick={() => put({ preset: p.id })}>
+            <button key={p.id} type="button" className="st-pill" aria-pressed={d.development === 'manual' && d.preset === p.id} onClick={() => put({ preset: p.id, development: 'manual' })}>
               {p.label}
             </button>
           ))}

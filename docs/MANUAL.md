@@ -326,9 +326,26 @@ Spawn. Jobs that were launched with it are unchanged.
 
 ### Choose who works on it
 
+For new development jobs on Claude and Codex, choose a mode in **Spawn**. **Parallel** is the
+initial default. **Settings → Launch defaults** lets you save a preference. Spawn follows a
+project's saved single-agent role or persona until you choose a mode for that launch.
+
+- **Fast** runs one developer with targeted tests on Claude Sonnet or Codex GPT-6.2 Sol.
+- **Parallel** starts a lead developer in a new worktree at high effort, with up to three
+  helpers on independent scopes. Claude uses Opus 5.5 for the lead and helpers. Codex uses
+  GPT-6.3 Astra for the lead and GPT-6.2 Sol for its helpers. The lead integrates the work
+  and runs shared checks once.
+- **Thorough** runs an ordered developer, validator, reviewer, and scribe pipeline. The
+  lead verifies the integrated result and runs the configured project checks.
+- **Manual** opens the usual presets and saved setups.
+
+The launch preview shows models, helper limits, and isolation. Each helper uses a fleet
+slot and its own allowance. Choose a listed alternative if a model or the requested effort
+is unavailable. The launch keeps your permissions, budgets, and When done choices.
+
 | Preset | |
 |---|---|
-| **full build pipeline** | architect designs it, then developer builds it, validator tests what was built, reviewer judges it against the plan, and scribe records it, one after another. The reviewer and the scribe are also handed the architect's plan. The default. |
+| **full build pipeline** | architect designs it, then developer builds it, validator tests what was built, reviewer judges it against the plan, and scribe records it, one after another. The reviewer and the scribe are also handed the architect's plan. The default preset in Manual. |
 | **orchestrated pipeline** | the **orchestrator** starts developer, validator, reviewer and scribe one at a time, reads what each did, writes the next one's brief, sends work back when a review fails, and asks you when it is unsure. You choose the roles it may start. See "An orchestrated pipeline" below. |
 | **bug fix** | debugger finds the root cause, developer fixes it. |
 | **review only** | one reviewer. Judges a change; reports findings. |

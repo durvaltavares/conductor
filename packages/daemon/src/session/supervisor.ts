@@ -1177,7 +1177,7 @@ export class Supervisor implements AgentControl {
       COMMAND_SAFETY,
       `Command guidance within those rules: ${readSettings()[COMMAND_GUIDANCE_KEY]?.trim().slice(0, 2000) || DEFAULT_COMMAND_GUIDANCE}`,
       personaPrompt && (pipeline ? `Apply the following persona guidance where it supports the orchestration instructions above.\n\n${personaPrompt}` : personaPrompt),
-      !pipeline && resuming && helperCap > 0 && orchestratorSection(agent.role, helperCap),
+      !pipeline && resuming && helperCap > 0 && orchestratorSection(agent.role, helperCap, getHelperModel(this.#db, agent.id)),
       push && 'When done → push is enabled for this job. Conductor will push to origin after the whole job finishes ' +
         'and any earlier enabled steps succeed. Leave the push to Conductor and finish your turn without calling ' +
         'github_push or git push. The GitHub push tool defers to the configured finish workflow.',
@@ -1245,7 +1245,7 @@ export class Supervisor implements AgentControl {
     if (hand) parts.push(`\n${hand}`);
     if (brief?.trim()) parts.push(`\nYour role is ${agent.role}. ${brief.trim()}`);
     if (agent.helperCap && !agent.pipelineRoles?.length) {
-      parts.push(`\n${orchestratorSection(agent.role, agent.helperCap)}`);
+      parts.push(`\n${orchestratorSection(agent.role, agent.helperCap, getHelperModel(this.#db, agent.id))}`);
     }
     return parts.join('\n').trim();
   }

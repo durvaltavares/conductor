@@ -442,6 +442,10 @@ export function useFeedStatus(): FeedStatus {
   return useSelect('status', (s) => s.status);
 }
 
+export function useSnapshotReady(): boolean {
+  return useSelect('snapshotReady', (s) => s.generation > 0);
+}
+
 export function useProjects(): Project[] {
   return useSelect('projects', (s) => s.projects);
 }

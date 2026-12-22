@@ -10,9 +10,11 @@ import type { Autonomy, EffortLevel } from '@conductor/shared';
 import { DEFAULT_BUDGET_USD, DEFAULT_EFFORT, DEFAULT_MODE, EFFORTS, MODES, PILLS, WHEN_DONE_PILLS, defaultPills, whenDonePillId, type PillState } from './autonomy.js';
 import { DEFAULT_METHOD, methodFrom, type Method } from './launch.js';
 import { DEFAULT_PRESET, PRESETS } from './presets.js';
+import { developmentDefault, type DevelopmentMode } from './development.js';
 
 export const LAUNCH_KEYS = {
   preset: 'conductor.launch.preset',
+  development: 'conductor.launch.development',
   isolation: 'conductor.launch.isolation',
   pills: 'conductor.launch.pills',
   budget: 'conductor.launch.budget',
@@ -23,6 +25,7 @@ export const LAUNCH_KEYS = {
 
 export interface LaunchDefaults {
   preset: string;
+  development: DevelopmentMode;
   /** Which git methodology a launch starts on (Amendment 115), kept in `conductor.launch.isolation`. */
   method: Method;
   pills: PillState;
@@ -37,6 +40,7 @@ export interface LaunchDefaults {
 
 export const BUILT_IN: LaunchDefaults = {
   preset: DEFAULT_PRESET,
+  development: 'parallel',
   method: DEFAULT_METHOD,
   pills: defaultPills(),
   budget: String(DEFAULT_BUDGET_USD),
@@ -55,6 +59,7 @@ export function launchDefaults(read: (key: string) => string | null): LaunchDefa
   const mode = read(LAUNCH_KEYS.mode);
   return {
     preset: PRESETS.some((p) => p.id === preset) ? preset! : BUILT_IN.preset,
+    development: developmentDefault(read(LAUNCH_KEYS.development), PRESETS.some((p) => p.id === preset) ? preset : null),
     method: methodFrom(isolation),
     pills: parsePills(read(LAUNCH_KEYS.pills)),
     budget: budget !== null && (budget === '' || (Number.isFinite(Number(budget)) && Number(budget) > 0)) ? budget : BUILT_IN.budget,
@@ -93,6 +98,7 @@ export function launchPatch(d: LaunchDefaults): Record<string, string | null> {
   const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
   return {
     [LAUNCH_KEYS.preset]: d.preset === BUILT_IN.preset ? null : d.preset,
+    [LAUNCH_KEYS.development]: d.development === BUILT_IN.development && (d.preset === BUILT_IN.preset || d.preset === 'single') ? null : d.development,
     [LAUNCH_KEYS.isolation]: d.method === BUILT_IN.method ? null : d.method,
     [LAUNCH_KEYS.pills]: same(d.pills, BUILT_IN.pills) ? null : JSON.stringify(d.pills),
     [LAUNCH_KEYS.budget]: d.budget === BUILT_IN.budget ? null : d.budget,

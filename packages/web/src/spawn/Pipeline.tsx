@@ -39,11 +39,13 @@ export function Pipeline({
   tiers,
   claude,
   model,
+  claudeCatalog,
   codexCatalog,
   onChange,
   helpers,
   onHelpers,
   stacks,
+  fixedRoles = false,
 }: {
   listed: readonly ListedRole[];
   personas: readonly Persona[];
@@ -55,6 +57,8 @@ export function Pipeline({
   claude: boolean;
   /** The one model every role runs on, off Claude. */
   model: string;
+  fixedRoles?: boolean;
+  claudeCatalog?: ModelCatalog['models'] | undefined;
   codexCatalog?: ProviderModelList['models'];
   onChange: (next: ListedRole[]) => void;
   /** The helpers it may start in all, as this launch sends them (`helpersInAll`), and the place to choose (Amendment 151). */
@@ -156,7 +160,8 @@ export function Pipeline({
                         )
                       }
                     >
-                      {exact && <option value={exact}>{exact}</option>}
+                      {exact && !claudeCatalog?.some(({ id }) => id === exact) && <option value={exact}>{exact}</option>}
+                      {claudeCatalog?.map(({ id }) => <option key={id} value={id}>{id}</option>)}
                       {TIERS.map((t) => (
                         <option key={t} value={t}>
                           {t}
@@ -180,6 +185,7 @@ export function Pipeline({
                   ) : (
                     <span className="sp-pipe-model">{model || 'pick a model above'}</span>
                   )}
+                  {!fixedRoles && <>
                   <span>
                     <button type="button" className="sp-ghost" aria-label={`Move ${l.id} up`} disabled={i === 0} onClick={() => onChange(moveListedRole(listed, i, i - 1))}>↑</button>
                     <button type="button" className="sp-ghost" aria-label={`Move ${l.id} down`} disabled={i === listed.length - 1} onClick={() => onChange(moveListedRole(listed, i, i + 1))}>↓</button>
@@ -193,6 +199,7 @@ export function Pipeline({
                   >
                     ×
                   </button>
+                  </>}
                 </div>
                 {note && <div className="sp-rownote sp-pipe-rownote">{note}</div>}
               </Fragment>
@@ -203,7 +210,7 @@ export function Pipeline({
       ) : (
         <div className="sp-pipe-note">No helper roles selected.</div>
       )}
-      {offered.length > 0 && listed.length < PIPELINE_ROLES_MAX && (
+      {!fixedRoles && offered.length > 0 && listed.length < PIPELINE_ROLES_MAX && (
         <select
           className="ui-select sp-pipe-add"
           value=""
