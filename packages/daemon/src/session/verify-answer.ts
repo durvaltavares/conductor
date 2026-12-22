@@ -703,7 +703,7 @@ async function main(): Promise<void> {
     return {
       async call(method, params = {}) {
         if (method === 'account/read') return { account: { type: 'chatgpt' } };
-        if (method === 'model/list') return { data: ['gpt-6.2-astra', 'gpt-6.2-sol'].map((model) => ({ model })) };
+        if (method === 'model/list') return { data: ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra'].map((model) => ({ model })) };
         if (method === 'thread/start' || method === 'thread/resume') {
           config = params;
           const { conductor } = (params.config as { mcp_servers: { conductor: { url: string; enabled: boolean } } }).mcp_servers;
@@ -916,6 +916,49 @@ async function main(): Promise<void> {
       await until(() => !supervisor().isBusy(standalone.body.agents[0]!.id));
       check(`${provider}: inspecting again reports the freed fleet slot`,
         (await helpersNow()).includes('Fleet slots now: 0 of 1 in use across all jobs (1 free).'));
+
+      const fast = await send<{ agents: { id: string }[] }>('POST', '/api/jobs', {
+        projectId, prompt: 'Run a targeted legend test.', isolation: 'worktree',
+        agents: [{ role: 'developer', provider, model: workerModel, autonomy: DEFAULT_AUTONOMY }],
+      });
+      if (fast.status !== 201) throw new Error(`Fast fixture refused for ${provider}: ${JSON.stringify(fast.body)}`);
+      const fastId = fast.body.agents[0]!.id;
+      const fastTurn = await next(fastId);
+      const fastTools = await send<{ result: { tools: { name: string }[] } }>('POST', `/mcp/agents/${fastId}`, {
+        jsonrpc: '2.0', id: 1, method: 'tools/list',
+      });
+      check(`${provider}: Fast uses the worker model without helper tools`, fastTurn.model === workerModel &&
+        !fastTools.body.result.tools.some(({ name }) => name === 'start_helper' || name === 'list_helpers'));
+      fastTurn.finish();
+      await until(() => !supervisor().isBusy(fastId));
+
+      const parallelModel = codex ? 'gpt-6.3-astra' : 'claude-opus-5-5';
+      const parallel = await send<{ agents: { id: string }[]; job: { worktreePath: string } }>('POST', '/api/jobs', {
+        projectId, prompt: 'Develop the legend and independent API tests.', isolation: 'worktree',
+        agents: [{ role: 'developer', provider, model: parallelModel, helpers: 3,
+          brief: 'Run shared checks once at the integration level instead of asking each helper to repeat full CI.',
+          ...(codex ? { helperModel: workerModel } : {}), autonomy: { ...DEFAULT_AUTONOMY, effort: 'high' } }],
+      });
+      if (parallel.status !== 201) throw new Error(`Parallel fixture refused for ${provider}: ${JSON.stringify(parallel.body)}`);
+      const parallelId = parallel.body.agents[0]!.id;
+      const parallelTurn = await next(parallelId);
+      const setup = await send<HelperSetup>('GET', `/api/agents/${parallelId}/helper-setup`);
+      check(`${provider}: Parallel lead receives three plain helpers, disjoint scopes and one integration pass`,
+        parallelTurn.model === parallelModel && parallelTurn.helperToolsEnabled && setup.body.helpers === 3 &&
+        setup.body.helperRoles.length === 0 && parallelTurn.prompt.includes('without touching the same files') &&
+        parallelTurn.prompt.includes('Run shared checks once at the integration level'));
+      const workerStart = await send<{ result: { isError?: boolean } }>('POST', `/mcp/agents/${parallelId}`, {
+        jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name: 'start_helper', arguments: { task: 'Own only api.test.ts and run its targeted tests.', name: 'api' } },
+      });
+      if (workerStart.body.result.isError) throw new Error(`Parallel fixture could not start a worker for ${provider}`);
+      parallelTurn.finish();
+      const parallelWorker = await next(helpersOf(db, parallelId).at(-1)!.id);
+      check(`${provider}: Parallel runs the worker on its intended model in the lead worktree`,
+        parallelWorker.model === (codex ? workerModel : parallelModel) && parallelWorker.cwd === parallel.body.job.worktreePath);
+      parallelWorker.finish();
+      (await next(parallelId, parallelTurn)).finish();
+      await until(() => !supervisor().isBusy(parallelId));
     }
   } finally {
     codexRuntime.client = originalCodexClient;

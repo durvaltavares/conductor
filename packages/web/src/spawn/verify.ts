@@ -1,3 +1,4 @@
+import { developmentCodexModel, developmentOrdinaryHelpers, developmentPreset, parallelClaudeModel, preferredDevelopment, unavailableDevelopmentModels, type GuidedDevelopment } from './development.js';
 /**
  * Track A verification — the Spawn screen's pure logic.
  *
@@ -857,7 +858,7 @@ console.log('\n15 · an engine other than Claude (Amendment 80)');
   ).find((x) => x.helpers);
   check('a named Codex helper uses the worker default instead of the generic helper model',
     named?.helperRoles?.[0]?.model === CODEX_PIPELINE_WORKER && named.helperModel === undefined);
-  check('Spawn offers the helpers\' model on Codex once a row has helpers', /codex && Object\.values\(helpers\)\.some\(\(n\) => n > 0\)/.test(readFileSync(new URL('./route.tsx', import.meta.url), 'utf8')) && /same as the orchestrator/.test(readFileSync(new URL('./route.tsx', import.meta.url), 'utf8')));
+  check('Spawn offers the helpers\' model on Codex once a row has helpers', /codex && Object\.values\(helpers\)\.some\(\(n\) => n > 0\)/.test(readFileSync(new URL('./route.tsx', import.meta.url), 'utf8')) && /same as the lead/.test(readFileSync(new URL('./route.tsx', import.meta.url), 'utf8')));
 
   const unattended = specsOn(
     base.map((s) => ({ ...s, autonomy: { ...s.autonomy, mode: 'dontAsk' } })),
@@ -878,19 +879,20 @@ console.log('\n15 · an engine other than Claude (Amendment 80)');
 
   const src = readFileSync(new URL('./route.tsx', import.meta.url), 'utf8');
   check('Spawn sends the specs through specsOn, and the job cap through jobBudgetUsd',
-    /specsOn\(\s*toAgentSpecs\(preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll\),/.test(src) &&
-    /roleModels: codexModels/.test(src) && /const jobBudget = jobBudgetUsd\(budgetPerAgent, specs\.length, caps\);/.test(src) && /budgetUsd: jobBudget,/.test(src));
+    /specsOn\(\s*toAgentSpecs\(preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll\)[\s\S]*?\.map\(/.test(src) &&
+    /roleModels: guided \? undefined : codexModels/.test(src) && /const jobBudget = jobBudgetUsd\(budgetPerAgent, specs\.length, caps\);/.test(src) && /budgetUsd: jobBudget,/.test(src));
   check('the engine defaults to Claude, and one that can\'t launch is off with its reason shown', /useState\(CLAUDE\)/.test(src) && /disabled=\{id !== CLAUDE && why !== null\}/.test(src) && /\{providerLabel\(p\.id\)\}: \{p\.unavailable\}/.test(src));
   check("the model picker follows the engine: Claude's catalog, else the engine's visible list or an id when it cannot list", /\{claude \? \(\s*<div className="sp-efforts">\s*<span className="ui-lab">model<\/span>\s*<ModelSelect/.test(src) && /useProviderModels\(claude \? null : provider\)/.test(src) && /<ProviderModelSelect/.test(src) && /theirs\.list\?\.note/.test(src));
   check('the budget field is dollars or tokens, by costUsd, its hint saying it warns and never stops (Amendment 180)', !/ceilingWords/.test(src) && /has\.budget === 'usd' \? \(\s*<span\s+className="sp-pill"\s+aria-pressed=\{budgetPerAgent !== null\}\s+title=\{`[^`]*per day[^`]*never stops it[^`]*`\}\s*>\s*⏱ budget per agent per day \$/.test(src) && /value=\{budgetTok\}/.test(src));
   check(
     "Spawn offers the chosen model's efforts, and moves a choice it doesn't take, saying so (Amendment 190)",
-    /effortsFor\(claude \? undefined : theirs\.list\?\.models\.find\(\(m\) => m\.id === resolvedEngineModel\)\?\.efforts\)/.test(src) &&
+    /engineCatalog\?\.find\(\(model\) => model\.id === id\)\?\.efforts/.test(src) &&
+      /if \(!guided\) return claude \? effortsFor\(undefined\) : effortsOf\(resolvedEngineModel\)/.test(src) &&
       /\{offered\.map\(\(e\) => \(/.test(src) && !/\{EFFORTS\.map\(/.test(src) &&
       /const to = nearestEffort\(effort, offered\);\s*if \(to === effort\) return;\s*setEffort\(to\);\s*setEffortMoved\(/.test(src) &&
       /effortMoved\.model === resolvedEngineModel && \(\s*<div className="sp-cf-note">\{effortMoved\.line\}<\/div>/.test(src),
   );
-  check('effort, helpers and plan mode show only where the engine has them', /\{has\.effort && \(\s*<div className="sp-efforts">\s*<span className="ui-lab">effort/.test(src) && /\{has\.helpers && (!r\.orchestrates && r\.role !== listsUnder && )?\(\s*<select/.test(src) && /codex \? CODEX_MODES : MODES\.filter\(\(m\) => offersMode\(m\.id, caps\)\)/.test(src));
+  check('effort, helpers and plan mode show only where the engine has them', /\{has\.effort && \(\s*<div className="sp-efforts">\s*<span className="ui-lab">effort/.test(src) && /\{has\.helpers && !guided && !r\.orchestrates && r\.role !== listsUnder && \(\s*<select/.test(src) && /codex \? CODEX_MODES : MODES\.filter\(\(m\) => offersMode\(m\.id, caps\)\)/.test(src));
 }
 
 console.log('\n16 · fewer built-in personas, and the full pipeline reads the plan (Amendment 84)');
@@ -1207,7 +1209,7 @@ console.log('\n19 · a git methodology per launch, and two gaps in Spawn left by
   const wire = readFileSync(new URL('../../../shared/src/wire.ts', import.meta.url), 'utf8');
   check("Spawn's pills are the three choices", /\{METHODS\.map\(\(m, i\) => \{/.test(route) && /onClick=\{\(\) => setMethod\(m\.id\)\}/.test(route) && !/branch in place/.test(route) && !/const ISOLATIONS/.test(route));
   check('(2) shows a name field, and only (2)', /\{method === 'named' && \(\s*<div className="sp-branchrow">/.test(route) && /id="sp-branch"/.test(route));
-  check('the launch checks its name, roles, models, pipeline and method', /\(waitForInstructions \|\| prompt\.trim\(\)\.length > 0\) &&\s*projectId !== null &&\s*!busy &&\s*modelsReady &&\s*!customBad &&\s*!singleBad &&\s*pipelineBlocked === null &&\s*methodOk &&\s*stacksWhy === null;/.test(route) && /const methodOk = methodReady\(method, branchName, refused\);/.test(route));
+  check('the launch checks its name, roles, models, pipeline and method', /\(waitForInstructions \|\| prompt\.trim\(\)\.length > 0\) &&\s*projectId !== null &&\s*!busy &&\s*modelsReady &&\s*!customBad &&\s*!singleBad &&\s*pipelineBlocked === null &&\s*methodOk &&\s*stacksWhy === null;/.test(route) && /const methodOk = !\(parallel && needsGit\) && methodReady\(method, branchName, refused\);/.test(route));
   check("the project's default branch is among the names it will not take", /const refused = useMemo\(\(\) => \(selected \? \[selected\.defaultBranch\] : \[\]\), \[selected\]\);/.test(route));
   check('what is sent is launchBody, by launchRequest, with the method and the name', /const launchInput: LaunchInput \| null = useMemo\([\s\S]*?\{\s*projectId,\s*title,\s*prompt,\s*waitForInstructions,\s*method,\s*branch: branchName,/.test(route) && /const request = launchRequest\(launchInput, stacks\);/.test(route) && /return n <= 1 \? \{ path: '\/api\/jobs', body: bodies\[0\]! \}/.test(readFileSync(new URL('./launch.ts', import.meta.url), 'utf8')));
   check('a folder with no git moves the launch to (1), and back to what it had', /forced\.current = method;\s*setMethod\('in_place'\);/.test(route) && /setMethod\(back\);/.test(route));
@@ -1510,13 +1512,13 @@ console.log('\n21 · orchestrated stacks: one agent runs the others, with the ro
   // What Spawn shows.
   const route = readFileSync(new URL('./route.tsx', import.meta.url), 'utf8');
   check('Spawn lists the roles under the row, and marks the orchestrator only on that row', /listsRoles && r\.role === listsUnder && \(\s*<Pipeline/.test(route) && /\{r\.orchestrates && <OrchestratorMark \/>\}/.test(route) && /\$\{r\.orchestrates \? ' is-orch' : ''\}/.test(route));
-  check('the row\'s "+ up to N helpers" is not offered on it, nor on the lone architect it becomes: the list sets the cap, and one agent has no orchestrator affordance', /has\.helpers && !r\.orchestrates && r\.role !== listsUnder/.test(route));
+  check('the row\'s "+ up to N helpers" is not offered on it, nor on the lone architect it becomes: the list sets the cap, and one agent has no orchestrator affordance', /has\.helpers && !guided && !r\.orchestrates && r\.role !== listsUnder/.test(route));
   check('the list is state of this launch: a preset change puts the default back', /setListedEdit\(null\)/.test(route) && /listedEdit \?\? defaultListed\(personas\)/.test(route));
-  check('an engine that cannot start helpers lists none', /has\.helpers \? \(listedEdit \?\? defaultListed\(personas\)\) : \[\]/.test(route));
+  check('an engine that cannot start helpers lists none', /has\.helpers \? \(\(thorough \? thoroughRoles : listedEdit\) \?\? defaultListed\(personas\)\) : \[\]/.test(route));
   check('a launch waits for a tier with no model, as it does for a row', /missingListed\.length === 0/.test(route) && /unresolvedListed\(listed, tiers\)/.test(route));
   const picker = readFileSync(new URL('./Pipeline.tsx', import.meta.url), 'utf8');
   check('the list can remove a role, change a tier and add one, and says how work is sent back', /withoutRole\(listed, l\.id\)/.test(picker) && /withTier\(listed, l\.id/.test(picker) && /withRole\(listed, e\.target\.value/.test(picker) && /sendBackWords\(\)/.test(picker));
-  check('the role select shows the exact id it runs on, over the tiers, and picking it keeps it (Amendment 155)', /value=\{l\.model \?\? l\.tier\}/.test(picker) && /\{exact && <option value=\{exact\}>\{exact\}<\/option>\}/.test(picker) && /withModel\(listed, l\.id, e\.target\.value\)/.test(picker));
+  check('the role select shows the exact id it runs on, over the tiers, and picking it keeps it (Amendment 155)', /value=\{l\.model \?\? l\.tier\}/.test(picker) && /\{exact && !claudeCatalog\?\.some\(\(\{ id \}\) => id === exact\) && <option value=\{exact\}>\{exact\}<\/option>\}/.test(picker) && /withModel\(listed, l\.id, e\.target\.value\)/.test(picker));
   check('its row note still reads the role as its tier, as Amendment 147 has it', /rowOverrides\(\{ role: l\.id, model: l\.tier, does: '', brief: '' \}, pills, mode, personas\)/.test(picker));
   check('an empty helper list is visible and prevents launching or scheduling the pipeline',
     picker.includes('No helper roles selected.') && route.includes('Add at least one helper role to launch this pipeline.') &&
@@ -1653,7 +1655,7 @@ console.log('\n23 · a Custom setup can orchestrate, and saves the roles it list
   check('the list goes under the Custom row that orchestrates, on an engine with helpers', /isCustom\s*\?\s*\(orchestratorRow\(custom\)\?\.role \?\? null\)/.test(route) && /!has\.helpers\s*\?\s*null/.test(route) && /listsRoles && r\.role === listsUnder && \(\s*<Pipeline/.test(route));
   check("the tick is offered only where helpers are, as the preset's list is", /orchestrable=\{has\.helpers\}/.test(route));
   check('saving takes the list, and loading puts it back (the default for one saved before)', /setupOf\(name, custom, ownPicks, listedEdit \?\? defaultListed\(personas\), codexModels\)/.test(route) && /setListedEdit\(s\.listed \? \[\.\.\.s\.listed\] : null\)/.test(route));
-  check('the pipeline launch guard covers a Custom row that opts into orchestration', route.includes('const pipelineBlocked = ownRows.orchestrated && !stacked'));
+  check('the pipeline launch guard covers a Custom row that opts into orchestration', route.includes('ownRows.orchestrated && !stacked'));
   const editor = readFileSync(new URL('./CustomSetup.tsx', import.meta.url), 'utf8');
   check('each Custom row has the tick, which sets one orchestrator through withOrchestrator', /\{orchestrable && \(\s*<label className="sp-corch"/.test(editor) && /onChange=\{\(e\) => onChange\(withOrchestrator\(roles, i, e\.target\.checked\)\)\}/.test(editor) && /checked=\{r\.orchestrates === true\}/.test(editor));
   const picker = readFileSync(new URL('./Pipeline.tsx', import.meta.url), 'utf8');
@@ -1874,7 +1876,7 @@ console.log('\n27 · an orchestrated stack chooses its helpers in all, and sends
   const route = readFileSync(new URL('./route.tsx', import.meta.url), 'utf8');
   const picker = readFileSync(new URL('./Pipeline.tsx', import.meta.url), 'utf8');
   check('Spawn shows a "helpers in all" select on the listed roles, styled as the helpers picker', /className="ui-select sp-helpers sp-pipe-helpers"/.test(picker) && /aria-label="Helpers in all"/.test(picker) && /helperChoices\(listed\)/.test(picker) && /in all/.test(picker) && /onHelpers\(Number\(e\.target\.value\)\)/.test(picker));
-  check('it defaults to helperCapFor and is sent as helpers', /const inAll = helpersInAll\(listed, pipeHelpers\)/.test(route) && /toAgentSpecs\(preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll\)/.test(route) && /helpers=\{inAll\}/.test(route) && /onHelpers=\{setPipeHelpers\}/.test(route));
+  check('it defaults to helperCapFor and is sent as helpers', /const inAll = helpersInAll\(listed, thorough \? thoroughCap : pipeHelpers\)/.test(route) && /toAgentSpecs\(preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll\)/.test(route) && /helpers=\{inAll\}/.test(route) && /onHelpers=\{thorough \? setThoroughCap : setPipeHelpers\}/.test(route));
   check('it is kept for the launch as the per-role helpers are: a preset change puts the default back', /useState<number \| null>\(null\)/.test(route) && /setHelpers\(\{\}\);\s*setListedEdit\(null\);\s*setPipeHelpers\(null\);/.test(route));
   check('a Custom setup that orchestrates shows the same, under its row', /listsRoles && r\.role === listsUnder && \(\s*<Pipeline[\s\S]*?helpers=\{inAll\}/.test(route));
   check('the plan\'s words say lanes: a role and a name, sent back at most twice each', /Each piece of work is a lane, a role and a name/.test(sendBackWords()) && /send a lane's work back/.test(sendBackWords()) && !/send a role's work back/.test(sendBackWords()));
@@ -1947,7 +1949,7 @@ console.log('\n29 · "one agent" launches the role and persona you pick, remembe
 
   const route = readFileSync(new URL('./route.tsx', import.meta.url), 'utf8');
   const roleRow = readFileSync(new URL('./RoleRow.tsx', import.meta.url), 'utf8');
-  check('Spawn shows a RoleRow for one agent, and for no other preset', /\{presetId === SINGLE_ID && \(\s*<div className="sp-single">[\s\S]*?<RoleRow/.test(route) && (route.match(/<RoleRow\b/g) ?? []).length === 1 && /const base = presetId === SINGLE_ID \? singlePreset\(singlePick\) : presetById\(presetId\)/.test(route));
+  check('Spawn shows a RoleRow for one agent, and for no other preset', /\{presetId === SINGLE_ID && \(\s*<div className="sp-single">[\s\S]*?<RoleRow/.test(route) && (route.match(/<RoleRow\b/g) ?? []).length === 1 && /const base = guidedPreset \?\? \(presetId === SINGLE_ID \? singlePreset\(singlePick\) : presetById\(presetId\)/.test(route));
   check('without a brief field, since the prompt is its brief', !/<RoleRow[^>]*onBrief/.test(route.slice(route.indexOf('<RoleRow'), route.indexOf('/>', route.indexOf('<RoleRow')))) && /\{onBrief && \(\s*<textarea/.test(roleRow));
   check('it reads and writes the project\'s setting, and blocks a launch it cannot run', /useSetting\(projectId \? singleKey\(projectId\) : ''\)/.test(route) && /writeSetting\(singleKey\(projectId\), singleSetting\(next\)\)/.test(route) && /!customBad &&\s*!singleBad &&\s*pipelineBlocked === null &&\s*methodOk/.test(route));
 }
@@ -2025,6 +2027,57 @@ console.log('\nCodex and Claude use the same ordered orchestrated setup');
   check('Spawn lists the roles and supplies the provider catalog, with accessible ordering controls',
     /listsRoles && r\.role === listsUnder && \(\s*<Pipeline/.test(route) &&
     /codexCatalog: engineCatalog/.test(route) && picker.includes('Move ${l.id} up') && picker.includes('Move ${l.id} down'));
+}
+
+console.log('\nDevelopment modes');
+{
+  const key = LAUNCH_KEYS.development;
+  check('new and interim single-agent defaults are Parallel, and a saved review preset stays Manual',
+    BUILT_IN.development === 'parallel' &&
+    launchDefaults((k) => k === LAUNCH_KEYS.preset ? 'single' : null).development === 'parallel' &&
+    launchDefaults((k) => k === LAUNCH_KEYS.preset ? 'review' : null).development === 'manual');
+  for (const mode of ['fast', 'parallel', 'thorough', 'manual'] as const) {
+    const patch = launchPatch({ ...BUILT_IN, development: mode, preset: 'analysis' });
+    check(`${mode} preference survives reload without changing the saved manual role preset`,
+      launchDefaults((k) => patch[k] ?? null).development === mode &&
+      launchDefaults((k) => patch[k] ?? null).preset === 'analysis');
+  }
+  check('invalid preferences fall back and a saved single non-developer role or persona is preserved',
+    launchDefaults((k) => k === key ? 'bogus' : null).development === 'parallel' &&
+    preferredDevelopment('parallel', { role: 'analyst' }) === 'manual' &&
+    preferredDevelopment('thorough', { role: 'developer', persona: 'reviewer' }) === 'manual');
+  const opus = 'eu.anthropic.claude-opus-5-5';
+  const sonnet = 'claude-sonnet-5';
+  const catalog = { models: [{ id: opus, label: 'Opus 5.5', claude: true }, { id: sonnet, label: 'Sonnet', claude: true }],
+    tiers: { opus, sonnet }, source: 'gateway' as const, fetchedAt: '' };
+  check('Parallel finds a catalog-specific Opus 5.5 id and never treats a different Opus as a substitute',
+    parallelClaudeModel(catalog) === opus && parallelClaudeModel({ ...catalog, models: catalog.models.slice(1), tiers: { sonnet } }) === undefined);
+  const manualHelpers = { developer: 6 };
+  for (const mode of ['fast', 'parallel', 'thorough'] as const satisfies readonly GuidedDevelopment[]) {
+    const preset = developmentPreset(mode);
+    const listed = mode === 'thorough' ? defaultListed() : [];
+    const plain = developmentOrdinaryHelpers(mode, manualHelpers);
+    const claudeSpecs = toAgentSpecs(preset, BUILT_IN.pills, 50, 'high', {}, catalog.tiers, plain, 'plan', undefined, listed);
+    const codexSpecs = specsOn(claudeSpecs, { provider: 'codex', caps: { ...ALL_ON, costUsd: false },
+      model: developmentCodexModel(mode), helperModel: mode === 'parallel' ? CODEX_PIPELINE_WORKER : undefined, budgetTokens: 1234 });
+    const a = claudeSpecs[0]!, b = codexSpecs[0]!;
+    const cap = mode === 'parallel' ? 3 : mode === 'thorough' ? helperCapFor(listed) : undefined;
+    check(`${mode} emits one Claude lead and one Codex lead in their respective launches with the correct helper limits and safe mode`,
+      claudeSpecs.length === 1 && codexSpecs.length === 1 &&
+      a.role === (mode === 'thorough' ? 'orchestrator' : 'developer') && a.role === b.role &&
+      a.helpers === cap && b.helpers === cap && a.model === (mode === 'fast' ? sonnet : opus) &&
+      b.model === (mode === 'fast' ? 'gpt-6.2-sol' : 'gpt-6.3-astra') && b.autonomy.budgetTokens === 1234 &&
+      b.autonomy.mode === 'plan' && b.autonomy.allowGithub !== true && a.autonomy.budgetUsd === 50);
+    check(`${mode} distinguishes the plain helpers and named pipelines on both providers`,
+      (mode === 'thorough'
+        ? [a, b].every((spec) => spec.helperRoles?.map(({ id }) => id).join() === 'developer,validator,reviewer,scribe' && !spec.helperModel)
+        : !a.helperRoles && !b.helperRoles && !a.helperModel && b.helperModel === (mode === 'parallel' ? 'gpt-6.2-sol' : undefined)));
+  }
+  check('moving to Manual restores its own helper setting and moving to Fast clears Parallel helpers',
+    developmentOrdinaryHelpers(null, manualHelpers) === manualHelpers && Object.keys(developmentOrdinaryHelpers('fast', manualHelpers)).length === 0);
+  check('model validation catches missing leads and workers and allows deliberate catalog picks',
+    unavailableDevelopmentModels(['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-sol'], ['gpt-6.3-astra']).join() === 'gpt-6.2-sol' &&
+    unavailableDevelopmentModels(['gpt-6.2-sol'], ['gpt-6.2-sol']).length === 0);
 }
 
 console.log(

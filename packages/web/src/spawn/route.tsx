@@ -42,7 +42,7 @@ import { removeProject } from './endpoints.js';
 import { errorText } from '../lib/errors.js';
 import { navigate, useNavParams } from '../lib/nav.js';
 import type { ScreenDef } from '../lib/screens.js';
-import { useProjects, useStatusBar } from '../lib/store.js';
+import { useProjects, useSnapshotReady, useStatusBar } from '../lib/store.js';
 import './spawn.css';
 
 import {
@@ -80,6 +80,7 @@ import {
 } from './presets.js';
 import { useIsRepo } from './browse.js';
 import { HELPERS_MAX } from '@conductor/shared';
+import { DEVELOPMENT_MODES, developmentCodexModel, developmentOrdinaryHelpers, developmentPreset, parallelClaudeModel, preferredDevelopment, unavailableDevelopmentModels, type DevelopmentMode } from './development.js';
 import { launchDefaults } from './defaults.js';
 import { readSetting, useSetting, writeSetting } from '../lib/settings.js';
 import {
@@ -105,7 +106,7 @@ import {
 import { CustomSetup } from './CustomSetup.js';
 import { moveRow, rolesAbove, sameStack, toggleWait } from './order.js';
 import { Pipeline } from './Pipeline.js';
-import { CODEX_PIPELINE_LEAD, defaultListed, helperCapFor, helpersInAll, orchestrates, unresolvedListed, type ListedRole } from './orchestrated.js';
+import { CODEX_PIPELINE_LEAD, CODEX_PIPELINE_WORKER, defaultListed, helperCapFor, helpersInAll, orchestrates, unresolvedListed, type ListedRole } from './orchestrated.js';
 import {
   METHODS,
   STACKS_KEY,
@@ -304,6 +305,11 @@ function PickerRow({
 }
 
 function Spawn() {
+  const ready = useSnapshotReady();
+  return ready ? <SpawnForm /> : <p role="status">Reading launch defaults…</p>;
+}
+
+function SpawnForm() {
   const projects = useProjects();
   const { slots } = useStatusBar();
   const params = useNavParams(SCREEN_ID);
@@ -316,15 +322,21 @@ function Spawn() {
   const [waitForInstructions, setWaitForInstructions] = useState(false);
   const [projectId, setProjectId] = useState<string | null>(null);
   /** Which git methodology this launch uses (Amendment 115), and (2)'s branch name. */
-  const [method, setMethod] = useState<Method>(start.method);
+  const [manualMethod, setMethod] = useState<Method>(start.method);
   const [branchName, setBranchName] = useState('');
-  const [presetId, setPresetId] = useState(start.preset);
+  const [manualPresetId, setPresetId] = useState<string | null>(null);
   const [pills, setPills] = useState<PillState>(start.pills);
   const [budget, setBudget] = useState(start.budget);
-  const [effort, setEffort] = useState<EffortLevel>(start.effort);
+  const [manualEffort, setEffort] = useState<EffortLevel>(start.effort);
+  const [guidedEfforts, setGuidedEfforts] = useState<Partial<Record<DevelopmentMode, EffortLevel>>>({});
+  const [developmentChoice, setDevelopmentChoice] = useState<DevelopmentMode | null>(null);
+  const [guidedLead, setGuidedLead] = useState(start.model ?? '');
+  const [thoroughRoles, setThoroughRoles] = useState<ListedRole[] | null>(null);
+  const [thoroughCap, setThoroughCap] = useState<number | null>(null);
   /** How the agents interact with you, for the whole launch (Amendment 65). */
   const [mode, setMode] = useState<Autonomy['mode']>(start.mode);
-  const [codexMode, setCodexMode] = useState<Autonomy['mode']>('default');
+  const [codexChoice, setCodexMode] = useState<Autonomy['mode'] | null>(null);
+  const codexMode = codexChoice ?? (mode === 'plan' || mode === 'dontAsk' ? mode : 'default');
   const [allowGithub, setAllowGithub] = useState(false);
   /** The exact id picked per role. A role with none keeps its preset's tier — the default. */
   const [ownPicks, setPicks] = useState<RoleModels>(() =>
@@ -332,7 +344,7 @@ function Spawn() {
   );
   const [codexModels, setCodexModels] = useState<RoleModels>({});
   const models = useModels();
-  const tiers = useMemo(() => models.catalog?.tiers ?? {}, [models.catalog]);
+  const catalogTiers = useMemo(() => models.catalog?.tiers ?? {}, [models.catalog]);
 
   /*
    * The engine every agent of this launch runs on (Amendment 80): Claude unless you pick
@@ -347,9 +359,12 @@ function Spawn() {
   const has = controlsFor(caps);
   const theirs = useProviderModels(claude ? null : provider);
   /** The default model on another engine: one it lists, or any typed. */
-  const [engineModel, setEngineModel] = useState('');
+  const [engineModels, setEngineModels] = useState<Record<string, string>>({});
+  const engineModel = engineModels[provider] ?? '';
+  const setEngineModel = (model: string) => setEngineModels((previous) => ({ ...previous, [provider]: model }));
   /** The model an orchestrator's helpers run on, on an engine with one model per launch (Amendment 228). Empty: the same. */
-  const [helperModel, setHelperModel] = useState('');
+  const [manualHelperModel, setHelperModel] = useState('');
+  const [parallelHelperModel, setParallelHelperModel] = useState<string | null>(null);
   const [budgetTok, setBudgetTok] = useState(tokenWords(DEFAULT_BUDGET_TOKENS));
   const tokenParse = parseTokens(budgetTok);
   const tokenCap = 'cap' in tokenParse ? tokenParse.cap : null;
@@ -388,7 +403,7 @@ function Spawn() {
   // Custom setups (Amendment 50): the editor's rows, and the ones saved by name.
   const [custom, setCustom] = useState<CustomRole[]>([FIRST_ROLE]);
   /** Per role, the helpers it may start: several agents on one role (Amendment 51). */
-  const [helpers, setHelpers] = useState<Record<string, number>>({});
+  const [manualHelpers, setHelpers] = useState<Record<string, number>>({});
   /** An orchestrated stack's listed roles, once you change them; null is the default list (Amendment 128). */
   const [listedEdit, setListedEdit] = useState<ListedRole[] | null>(null);
   /**
@@ -404,7 +419,7 @@ function Spawn() {
   /** Every persona, as Settings → Personas has them now (Amendment 68). */
   const personasRaw = useSetting(PERSONAS_KEY);
   const personas = useMemo(() => personasFrom(personasRaw), [personasRaw]);
-  const isCustom = presetId === CUSTOM_ID;
+
   /*
    * What "one agent" launches (Amendment 179): the role and persona last picked for this
    * project, else a developer. An edit is held here as typed and stored once it can launch, so
@@ -413,6 +428,20 @@ function Spawn() {
   const storedSingle = parseSingle(useSetting(projectId ? singleKey(projectId) : ''), personas);
   const [singleEdit, setSingleEdit] = useState<{ projectId: string | null; pick: SinglePick } | null>(null);
   const singlePick = singleEdit && singleEdit.projectId === projectId ? singleEdit.pick : storedSingle;
+  const preferred = preferredDevelopment(start.development, singlePick);
+  const development = (claude || codex) ? developmentChoice ?? preferred : 'manual';
+  const guided = development === 'manual' ? null : development;
+  const parallel = guided === 'parallel';
+  const opus55 = parallelClaudeModel(models.catalog);
+  const tiers = useMemo(() => parallel ? { ...catalogTiers, opus: opus55 } : catalogTiers, [parallel, opus55, catalogTiers]);
+  const thorough = guided === 'thorough';
+  const guidedPreset = guided ? developmentPreset(guided) : null;
+  const presetId = guidedPreset?.id ?? manualPresetId ?? (preferred !== start.development ? SINGLE_ID : start.preset);
+  const method = parallel ? 'worktree' : manualMethod;
+  const effort = guided ? guidedEfforts[guided] ?? (guided === 'fast' ? start.effort : 'high') : manualEffort;
+  const isCustom = presetId === CUSTOM_ID;
+  const helpers = developmentOrdinaryHelpers(guided, manualHelpers);
+  const helperModel = parallel ? (parallelHelperModel ?? CODEX_PIPELINE_WORKER) : guided ? '' : manualHelperModel;
   const chooseSingle = (next: SinglePick): void => {
     setSingleEdit({ projectId, pick: next });
     if (projectId && singleProblems(next).length === 0) writeSetting(singleKey(projectId), singleSetting(next));
@@ -430,14 +459,17 @@ function Spawn() {
    * a Custom setup; choosing a preset again, or the button in the plan, puts it back.
    */
   const [arranged, setArranged] = useState<{ presetId: string; roles: PresetRole[] } | null>(null);
-  const base = presetId === SINGLE_ID ? singlePreset(singlePick) : presetById(presetId);
+  const base = guidedPreset ?? (presetId === SINGLE_ID ? singlePreset(singlePick) : presetById(presetId));
   /*
    * An orchestrated pipeline's roles (Amendment 128): the default list until you change it, and
    * none on an engine that cannot start helpers. `orchestratedFor` still supplies the row to
    * display while the launch waits for a helper role.
    */
-  const listed: readonly ListedRole[] = has.helpers ? (listedEdit ?? defaultListed(personas)) : [];
-  const inAll = helpersInAll(listed, pipeHelpers);
+  const listed = useMemo<readonly ListedRole[]>(
+    () => has.helpers ? ((thorough ? thoroughRoles : listedEdit) ?? defaultListed(personas)) : [],
+    [has.helpers, thorough, thoroughRoles, listedEdit, personas],
+  );
+  const inAll = helpersInAll(listed, thorough ? thoroughCap : pipeHelpers);
   const ownRows = isCustom
     ? toPreset(CUSTOM_ID, customName.trim() || 'custom', custom, personas)
     : arranged?.presetId === presetId
@@ -458,7 +490,7 @@ function Spawn() {
         : null;
   const listsRoles = listsUnder !== null;
   const codexOrchestrated = codex && listsRoles && orchestrates(listed);
-  const resolvedEngineModel = engineModel.trim() || (codexOrchestrated ? CODEX_PIPELINE_LEAD : '');
+  const resolvedEngineModel = engineModel.trim() || (codex && guided ? developmentCodexModel(guided) : codexOrchestrated ? CODEX_PIPELINE_LEAD : '');
   const launchOn = useMemo<EngineLaunch>(
     () => ({
       provider,
@@ -471,22 +503,32 @@ function Spawn() {
     [provider, caps, resolvedEngineModel, tokenCap, codex, allowGithub, helperModel],
   );
   /*
-   * The efforts the chosen model takes (Amendment 190): those its engine's list names, or all
-   * five where it names none (Claude, OpenRouter, an id typed). A model picked that doesn't take
-   * the one chosen moves it to the nearest it does, and the line under the row says so, for that
-   * model, until you pick one yourself.
+   * Guided modes offer the efforts shared by their lead and workers. Manual keeps its existing
+   * behavior of moving to the closest effort when the launch model changes (Amendment 190).
    */
-  const offered = useMemo(
-    () => effortsFor(claude ? undefined : theirs.list?.models.find((m) => m.id === resolvedEngineModel)?.efforts),
-    [claude, theirs.list, resolvedEngineModel],
-  );
+  const engineCatalog = theirs.list?.models;
+  const claudeDefault = tiers[guided === 'fast' ? 'sonnet' : 'opus'];
+  const resolvedClaudeModel = guidedLead || claudeDefault;
+  const offered = useMemo(() => {
+    const effortsOf = (id: string | undefined) => effortsFor(claude
+      ? models.catalog?.models.find((model) => model.id === id)?.effortLevels
+      : engineCatalog?.find((model) => model.id === id)?.efforts);
+    if (!guided) return claude ? effortsFor(undefined) : effortsOf(resolvedEngineModel);
+    const lead = effortsOf(claude ? resolvedClaudeModel : resolvedEngineModel);
+    const workerIds = thorough
+      ? listed.map((role) => claude ? role.model ?? tiers[role.tier] : role.codexModel || CODEX_PIPELINE_WORKER)
+      : codex && parallel && helperModel ? [helperModel] : [];
+    const workers = workerIds.map(effortsOf);
+    return lead.filter(({ id }) => workers.every((options) => options.some((option) => option.id === id)));
+  }, [claude, guided, models.catalog, resolvedClaudeModel, engineCatalog, resolvedEngineModel, thorough, listed, tiers, codex, parallel, helperModel]);
   const [effortMoved, setEffortMoved] = useState<{ model: string; line: string } | null>(null);
   useEffect(() => {
+    if (guided) return;
     const to = nearestEffort(effort, offered);
     if (to === effort) return;
     setEffort(to);
     setEffortMoved({ model: resolvedEngineModel, line: effortMovedLine(resolvedEngineModel, effort, to) });
-  }, [offered, effort, resolvedEngineModel]);
+  }, [guided, offered, effort, resolvedEngineModel]);
 
   /** Change a preset row's place or ticks for this launch; back to the preset's own is no change. */
   const arrange = (roles: PresetRole[]): void =>
@@ -499,7 +541,9 @@ function Spawn() {
    * (Amendment 68). A preset's row keeps its tier, so only a Custom setup has any.
    */
   const fromPersonas = useMemo<RoleModels>(() => (isCustom ? personaPicks(custom, personas) : {}), [isCustom, custom, personas]);
-  const picks = useMemo<RoleModels>(() => ({ ...fromPersonas, ...ownPicks }), [fromPersonas, ownPicks]);
+  const picks = useMemo<RoleModels>(() => guided
+    ? (resolvedClaudeModel ? pickAll(preset, resolvedClaudeModel) : {})
+    : { ...fromPersonas, ...ownPicks }, [guided, preset, resolvedClaudeModel, fromPersonas, ownPicks]);
   /** A row's pick. Under a persona's id, the tier's id is a choice too, and the persona's is none. */
   const pickRow = (p: RoleModels, r: PresetRole, id: string): RoleModels => {
     const theirs = fromPersonas[r.role];
@@ -539,6 +583,7 @@ function Spawn() {
    */
   const forced = useRef<Method | null>(null);
   useEffect(() => {
+    if (parallel) return;
     if (needsGit && method !== 'in_place') {
       forced.current = method;
       setMethod('in_place');
@@ -547,7 +592,7 @@ function Spawn() {
       forced.current = null;
       setMethod(back);
     }
-  }, [needsGit, isRepo, method]);
+  }, [parallel, needsGit, isRepo, method]);
 
   /*
    * (2) needs a name git will take, and the project's default branch is not one. The daemon
@@ -555,7 +600,7 @@ function Spawn() {
    * round trip for the rest.
    */
   const refused = useMemo(() => (selected ? [selected.defaultBranch] : []), [selected]);
-  const methodOk = methodReady(method, branchName, refused);
+  const methodOk = !(parallel && needsGit) && methodReady(method, branchName, refused);
   const nameProblem = method === 'named' && branchName.trim() !== '' ? branchProblem(branchName, refused) : null;
 
   /*
@@ -597,18 +642,19 @@ function Spawn() {
     [launchPills, budgetPerAgent, effort, launchMode, launchOn],
   );
   const codexPipeline = codex && (codexOrchestrated || presetId === 'full' || preset.roles.some((r) => r.dependsOnRoles?.length));
-  const engineCatalog = theirs.list?.models;
+  const fullCheck = thorough ? selected?.testCommand?.trim() : null;
   const specs = useMemo(
     () => specsOn(
-      toAgentSpecs(preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll),
+      toAgentSpecs(preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll)
+        .map((spec) => fullCheck ? { ...spec, brief: `${spec.brief ?? ''} The project test command is: ${fullCheck}` } : spec),
       codexPipeline ? {
         ...launchOn,
-        roleModels: codexModels,
+        roleModels: guided ? undefined : codexModels,
         modelCatalog: engineCatalog,
         helperRoleModels: Object.fromEntries(listed.map((r) => [r.id, r.codexModel])),
       } : launchOn,
     ),
-    [preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll, launchOn, codexPipeline, codexModels, engineCatalog],
+    [preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll, launchOn, codexPipeline, guided, codexModels, engineCatalog, fullCheck],
   );
   /** The "every role" picker's value: the id every row runs on, or "" for per role. */
   const every = commonPick(preset, picks, tiers);
@@ -623,7 +669,16 @@ function Spawn() {
   // Another engine needs one id for the launch, and a token cap that parses.
   const engineReady =
     providers?.find((p) => p.id === provider)?.unavailable === null && launchOn.model !== '' && tokenWhy === null;
-  const modelsReady = claude ? models.catalog !== null && missing.length === 0 && missingListed.length === 0 : engineReady;
+  const lead = specs[0];
+  const workerModels = lead?.helperRoles?.map((worker) => worker.model) ??
+    (lead?.helpers ? [lead.helperModel ?? lead.model] : []);
+  const guidedModels = guided ? [claude ? resolvedClaudeModel ?? (parallel ? 'Claude Opus 5.5' : preset.roles[0]?.model ?? 'Claude model') : resolvedEngineModel, ...workerModels] : [];
+  const availableIds = (claude ? models.catalog?.models : engineCatalog)?.map(({ id }) => id);
+  const unavailableModels = guided && availableIds
+    ? unavailableDevelopmentModels(guidedModels, availableIds) : [];
+  const effortBlocked = Boolean(guided && has.effort && !offered.some(({ id }) => id === effort));
+  const modelsReady = (claude ? models.catalog !== null && missing.length === 0 && missingListed.length === 0 : engineReady) &&
+    (!guided || Boolean(availableIds) && (!claude || Boolean(resolvedClaudeModel)) && unavailableModels.length === 0 && !effortBlocked);
 
   /*
    * Picks belong to a preset's rows, so switching preset drops them — except one id
@@ -631,6 +686,7 @@ function Spawn() {
    */
   const choosePreset = useCallback(
     (id: string) => {
+      setDevelopmentChoice('manual');
       setPresetId(id);
       setArranged(null);
       setHelpers({});
@@ -640,9 +696,10 @@ function Spawn() {
       const next =
         id === CUSTOM_ID ? toPreset(CUSTOM_ID, 'custom', custom, personas) : id === SINGLE_ID ? singlePreset(singlePick) : presetById(id);
       setCodexModels({});
-      setPicks(every ? pickAll(next, every) : {});
+      const manualModel = guided ? start.model : every;
+      setPicks(manualModel ? pickAll(next, manualModel) : {});
     },
-    [every, custom, personas, singlePick],
+    [every, guided, start.model, custom, personas, singlePick],
   );
 
   /*
@@ -664,7 +721,7 @@ function Spawn() {
    * otherwise, and never more than the setting lets the daemon take now.
    */
   const stacked = listsRoles && orchestrates(listed);
-  const pipelineBlocked = ownRows.orchestrated && !stacked
+  const pipelineBlocked = parallel && !has.helpers ? 'This provider cannot start parallel helpers.' : ownRows.orchestrated && !stacked
     ? has.helpers ? 'Add at least one helper role to launch this pipeline.' : 'Choose an engine that can start helpers to launch this pipeline.'
     : null;
   const stacks = stacked ? Math.min(stacksAsked, stacksMax) : 1;
@@ -858,7 +915,7 @@ function Spawn() {
          */}
         <div className="sp-pills">
           {METHODS.map((m, i) => {
-            const blocked = m.requiresGit === true && needsGit;
+            const blocked = m.requiresGit === true && needsGit || parallel && m.id !== 'worktree';
             return (
               <button
                 key={m.id}
@@ -867,7 +924,7 @@ function Spawn() {
                 disabled={blocked}
                 onClick={() => setMethod(m.id)}
                 onMouseEnter={() =>
-                  setIsoHint(blocked ? 'Needs a git repository — this folder has none.' : m.hint)
+                  setIsoHint(parallel ? 'Parallel uses a new worktree.' : blocked ? 'Needs a git repository — this folder has none.' : m.hint)
                 }
                 onMouseLeave={() => setIsoHint('')}
               >
@@ -926,7 +983,7 @@ function Spawn() {
           <div className="sp-isonote">
             <b>{selected.name}</b> has no git in it, so only <b>default branch</b> can run
             here — the other two create a branch. Run <code>git init</code> in it if you want a
-            worktree or a branch, and re-add it.
+            worktree or a branch, and re-add it. {parallel && 'Choose Manual to run in place.'}
           </div>
         )}
 
@@ -936,12 +993,23 @@ function Spawn() {
       {/* ── 4 ─────────────────────────────────────────────────────────────── */}
       <div className="sp-section">
         <span className="sp-lab">4 · who works on it</span>
+        {(claude || codex) && <div className="sp-pills" role="group" aria-label="Development mode">
+          {DEVELOPMENT_MODES.map((choice) => (
+            <button key={choice.id} type="button" className="sp-pill" aria-pressed={development === choice.id}
+              title={choice.description} onClick={() => {
+                setDevelopmentChoice(choice.id);
+                setStacks(1);
+              }}>{choice.label}</button>
+          ))}
+        </div>}
+        {guided && <div className="sp-rownote">{DEVELOPMENT_MODES.find(({ id }) => id === guided)?.description}</div>}
+
         <div className="sp-pills">
           {PRESETS.map((p) => (
             <button
               key={p.id}
               className="sp-pill"
-              aria-pressed={p.id === presetId}
+              aria-pressed={!guided && p.id === presetId}
               onClick={() => choosePreset(p.id)}
             >
               {p.label}
@@ -979,6 +1047,7 @@ function Spawn() {
                 aria-pressed={isCustom && loadedFrom === s.name}
                 title={`Your saved setup: ${s.roles.map((r) => r.role).join(', ')}. Press F2 to rename.`}
                 onClick={() => {
+                  setDevelopmentChoice('manual');
                   setPresetId(CUSTOM_ID);
                   setCustom(s.roles);
                   setCustomName(s.name);
@@ -1083,10 +1152,8 @@ function Spawn() {
                     disabled={id !== CLAUDE && why !== null}
                     title={why ?? undefined}
                     onClick={() => {
-                      if (id === CODEX && !ownRows.orchestrated) choosePreset(SINGLE_ID);
+                      if (!guided && id === CODEX && !ownRows.orchestrated && !isCustom && presetId !== SINGLE_ID) choosePreset(SINGLE_ID);
                       setProvider(id);
-                      setEngineModel('');
-                      setHelperModel('');
                     }}
                   >
                     {providerLabel(id)}
@@ -1110,8 +1177,8 @@ function Spawn() {
           <ModelSelect
             catalog={models.catalog}
             value={every ?? ''}
-            none="per role"
-            onChange={(id) => setPicks(pickAll(preset, id))}
+            none={guided ? 'use mode default' : 'per role'}
+            onChange={(id) => guided ? setGuidedLead(id) : setPicks(pickAll(preset, id))}
             onRefresh={models.refresh}
             loading={models.loading}
             title={
@@ -1156,6 +1223,7 @@ function Spawn() {
                 </button>
               </span>
             )}
+            {guided && engineModel && <button type="button" className="sp-ghost" onClick={() => setEngineModel('')}>Use mode default</button>}
           </div>
         )}
         {/*
@@ -1169,10 +1237,12 @@ function Spawn() {
               className="ui-select sp-engmodel"
               value={helperModel}
               aria-label="The model the orchestrator's helpers run on"
-              title="The orchestrator plans on the model above; each helper it starts does its part on this one."
-              onChange={(e) => setHelperModel(e.target.value)}
+              title="The orchestrator plans on the model above; each helper it starts does its part on this model."
+              onChange={(e) => parallel ? setParallelHelperModel(e.target.value) : setHelperModel(e.target.value)}
             >
-              <option value="">same as the orchestrator</option>
+              <option value="">same as the lead</option>
+              {helperModel && !engineCatalog?.some((model) => model.id === helperModel) &&
+                <option value={helperModel}>{helperModel} · not listed</option>}
               {theirs.list!.models.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.displayName === m.id ? m.id : `${m.displayName} — ${m.id}`}
@@ -1189,13 +1259,14 @@ function Spawn() {
         )}
         {!claude && theirs.error && (
           <div className="sp-cf-note t-fail is-still">
-            Could not read {providerLabel(provider)}’s model list — {theirs.error}. Type an id.
+            Could not read {providerLabel(provider)}’s model list — {theirs.error}.
+            {guided ? ' Refresh the model list or choose Manual.' : ' Type an id.'}
           </div>
         )}
         {!claude && theirs.list?.note && (
           <div className="sp-cf-note t-warn is-still">
             {theirs.list.note}
-            {theirs.list.models.length === 0 ? ' — type an id.' : ''}
+            {theirs.list.models.length === 0 ? guided ? ' Refresh the model list or choose Manual.' : ' Type an id.' : ''}
           </div>
         )}
         {missing.length > 0 && models.catalog && (
@@ -1270,7 +1341,7 @@ function Spawn() {
                    * shows as an empty choice, which is what blocks the launch.
                    */}
                   <span className="sp-model">
-                    {codexPipeline && (engineCatalog?.length || codexModels[r.role]) ? (
+                    {codexPipeline && !guided && (engineCatalog?.length || codexModels[r.role]) ? (
                       <select
                         className="ui-select"
                         aria-label={`Model for ${r.role}`}
@@ -1299,7 +1370,7 @@ function Spawn() {
                       {...(modelFor(r, picks, tiers)
                         ? {}
                         : { none: models.catalog ? `${r.model} · not served` : `${r.model} · reading…` })}
-                      onChange={(id) => setPicks((p) => pickRow(p, r, id))}
+                      onChange={(id) => guided ? setGuidedLead(id) : setPicks((p) => pickRow(p, r, id))}
                       disabled={!models.catalog}
                       title={
                         ownPicks[r.role]
@@ -1324,7 +1395,7 @@ function Spawn() {
                    * the work, starts helpers with its own model and permissions, and hears
                    * what they report. Each helper takes a slot and a per-agent budget.
                    */}
-                  {has.helpers && !r.orchestrates && r.role !== listsUnder && (
+                  {has.helpers && !guided && !r.orchestrates && r.role !== listsUnder && (
                   <select
                     className="ui-select sp-helpers"
                     value={helpers[r.role] ?? 0}
@@ -1393,9 +1464,11 @@ function Spawn() {
                     claude={claude}
                     model={launchOn.model}
                     {...(codex ? { codexCatalog: engineCatalog ?? [] } : {})}
-                    onChange={setListedEdit}
+                    onChange={thorough ? setThoroughRoles : setListedEdit}
+                    fixedRoles={thorough}
+                    claudeCatalog={thorough ? models.catalog?.models : undefined}
                     helpers={inAll}
-                    onHelpers={setPipeHelpers}
+                    onHelpers={thorough ? setThoroughCap : setPipeHelpers}
                     {...(stacked
                       ? { stacks: { n: stacks, max: stacksMax, onChange: setStacks, notes: stacksNotes(stacks, free) } }
                       : {})}
@@ -1562,7 +1635,8 @@ function Spawn() {
               className={`sp-pill is-tight${e.id === effort ? '' : ''}`}
               aria-pressed={e.id === effort}
               onClick={() => {
-                setEffort(e.id);
+                if (guided) setGuidedEfforts((previous) => ({ ...previous, [guided]: e.id }));
+                else setEffort(e.id);
                 setEffortMoved(null);
               }}
               onMouseEnter={() => setHint(e.hint)}
@@ -1578,6 +1652,16 @@ function Spawn() {
         )}
 
         <div className="sp-hint">{hint}</div>
+
+        {guided && <div className="sp-rownote" aria-label="Development launch preview">
+          <div>Lead {guidedModels[0] || 'unavailable'} · {method === 'worktree' ? 'new worktree' : method === 'named' ? 'named branch' : 'project folder'}</div>
+          <div>{lead?.helpers ? `Up to ${lead.helpers} helpers · ${lead.helperRoles
+            ? lead.helperRoles.map(({ id, model }) => `${id} on ${model}`).join(', ')
+            : workerModels.join(', ')}` : 'No helpers'}</div>
+          {lead?.helpers ? <div>Each helper uses a fleet slot and a per-agent allowance. Actual use depends on how many helpers start.</div> : null}
+          {unavailableModels.length > 0 && <div role="status">Unavailable in this catalog · {unavailableModels.join(', ')}. Choose an available model for this launch.</div>}
+          {effortBlocked && <div role="status">The selected model setup does not offer {effort} effort. Choose a supported effort or another model.</div>}
+        </div>}
 
         {/* No hidden translation: show exactly what the daemon will be sent. */}
         <details className="sp-resolved">
