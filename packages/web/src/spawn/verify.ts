@@ -1269,9 +1269,9 @@ console.log('\n19 · a git methodology per launch, and two gaps in Spawn left by
 
 console.log('\n20 · better instructions for the built-in roles (Amendment 126)');
 {
-  const ids = ['architect', 'developer', 'validator', 'reviewer', 'scribe', 'debugger', 'analyst'];
+  const ids = ['architect', 'developer', 'validator', 'reviewer', 'scribe', 'debugger', 'analyst', 'marketing'];
   const lastLine = (p: string): string => p.trimEnd().split('\n').at(-1) ?? '';
-  check('there are seven built-ins, in that order', BUILT_IN_PERSONAS.map((p) => p.id).join() === ids.join());
+  check('there are eight built-ins, in that order', BUILT_IN_PERSONAS.map((p) => p.id).join() === ids.join());
   check(
     'every one has a system prompt, and it ends in an "End with:" line',
     BUILT_IN_PERSONAS.every((p) => p.systemPrompt.trim() !== '' && /^End with: /.test(lastLine(p.systemPrompt))),
@@ -1289,6 +1289,7 @@ console.log('\n20 · better instructions for the built-in roles (Amendment 126)'
     scribe: ['Updated', 'Corrected', 'Not documented, and why'],
     debugger: ['Symptom', 'Reproduction', 'Root cause', 'Evidence', 'Fix belongs at', 'Regression test', 'Confidence'],
     analyst: ['Overview', 'Map', 'Flows', 'Decisions encoded', 'Open questions', 'Not read'],
+    marketing: ['Market evidence', 'Target buyer', 'Marketing strategy', 'Sales strategy', 'Prioritized experiments', 'Open questions'],
   };
   check(
     'each closes with its own headings, in bold and in order',
@@ -1340,8 +1341,8 @@ console.log('\n20 · better instructions for the built-in roles (Amendment 126)'
   // Tools are as they were, tiers as Amendment 148 set them, and push is the launch's: only the architect says anything about it.
   const shape = (id: string): string => { const p = personaFor(BUILT_IN_PERSONAS, id)!; return `${p.model} ${JSON.stringify(p.tools)}`; };
   check(
-    'tiers and tool rules: architect and developer on opus, the rest on sonnet; the reading roles write nothing, the rest leave it to the launch',
-    shape('architect') === 'opus {"bash":true,"write":true,"network":true,"push":false}' && shape('developer') === 'opus {}' && shape('validator') === 'sonnet {}' && shape('scribe') === 'sonnet {}' &&
+    'tiers and tool rules: architect, developer and marketing on opus, the rest on sonnet; the reading roles write nothing, the rest leave it to the launch',
+    shape('architect') === 'opus {"bash":true,"write":true,"network":true,"push":false}' && shape('developer') === 'opus {}' && shape('validator') === 'sonnet {}' && shape('scribe') === 'sonnet {}' && shape('marketing') === 'opus {}' &&
       shape('reviewer') === 'sonnet {"write":false}' && shape('debugger') === 'sonnet {"write":false}' && shape('analyst') === 'sonnet {"write":false}',
     ids.map(shape).join(' | '),
   );
@@ -1362,6 +1363,32 @@ console.log('\n20 · better instructions for the built-in roles (Amendment 126)'
   );
   check('and a Custom row of a built-in persona does too', toAgentSpecs(toPreset('custom', 'x', [{ role: 'reviewer', brief: '', dependsOnRoles: [] }], every), PERMISSIVE, 5, undefined, {}, {}, {}, undefined, every)[0]!.systemPrompt === sp('reviewer'));
   check('a reading role is still pinned read-only with its new prompt', toAgentSpecs(presetById('full'), PERMISSIVE, 5, undefined, {}, {}, {}, undefined, every).find((a) => a.role === 'reviewer')!.autonomy.disallowedTools.includes('Write'));
+
+  const marketing = personaFor(every, 'marketing')!;
+  const marketingRow = { role: 'marketing', brief: '', dependsOnRoles: [] };
+  const marketingPreset = (row: CustomRole) => toPreset('custom', 'Marketing', [row], every);
+  const tiers = { opus: 'test-opus', sonnet: 'test-sonnet' };
+  const launchMarketing = (preset: Preset, models = {}, personas = every) =>
+    toAgentSpecs(preset, PERMISSIVE, 5, 'high', models, tiers, {}, undefined, personas)[0]!;
+  check('Marketing is appended to the Custom role picker and has no preloaded skills',
+    KNOWN_ROLES.at(-1) === 'marketing' && marketing.skills.length === 0 && !isReadOnlyRole('marketing'));
+  const customMarketing = launchMarketing(marketingPreset(marketingRow));
+  const singleMarketing = launchMarketing(singlePreset({ role: 'marketing', persona: 'marketing' }));
+  check('Custom and One agent pass the Marketing prompt, Opus, and launch effort',
+    [customMarketing, singleMarketing].every((spec) => spec.model === tiers.opus &&
+      spec.systemPrompt === marketing.systemPrompt && spec.autonomy.effort === 'high' &&
+      !spec.autonomy.disallowedTools.includes('Write')));
+  check('an explicit model choice wins, and an explicit no-persona choice skips the prompt',
+    launchMarketing(marketingPreset(marketingRow), { marketing: 'explicit-model' }).model === 'explicit-model' &&
+    launchMarketing(marketingPreset({ ...marketingRow, persona: '' })).systemPrompt === undefined);
+  const added = addAgentSpec({ ...marketingRow, feeds: [], model: tiers.opus, budget: '5' }, [], marketing, true);
+  check('Add Agent sends the selected model, Marketing brief and prompt with normal write permissions',
+    added.model === tiers.opus && added.brief === marketing.brief && added.systemPrompt === marketing.systemPrompt &&
+    !added.autonomy.disallowedTools.includes('Write'));
+  const people = withPersona(null, { ...marketing, tools: { write: false } });
+  check('Marketing accepts a read-only persona override and resets to its built-in permissions',
+    launchMarketing(marketingPreset(marketingRow), {}, personasFrom(people)).autonomy.disallowedTools.includes('Write') &&
+    personaFor(personasFrom(resetPersona(people, 'marketing')), 'marketing')?.tools.write === undefined);
 
   // No migration: an edit is kept, a built-in nobody edited is the new text, Reset gives it.
   const mine = withPersona(null, { ...personaFor(every, 'validator')!, brief: 'My own validator brief.' });
@@ -1429,7 +1456,7 @@ console.log('\n21 · orchestrated stacks: one agent runs the others, with the ro
   check('a debugger it may start is read-only too', WRITE_TOOLS.every((t) => specsFor(withRole(defaults, 'debugger', every))[0]!.helperRoles!.find((r) => r.id === 'debugger')!.autonomy.disallowedTools.includes(t)));
   check('but not one twice', withRole(defaults, 'developer', every).length === 4 && withRole(defaults, 'developer', every).map((r) => r.id).join() === 'developer,validator,reviewer,scribe');
   check('nor more than eight', withRole(Array.from({ length: 8 }, (_, i) => ({ id: `r${i}`, tier: 'sonnet' as const })), 'architect', every).length === 8);
-  check('what is left to add is every persona not listed', offeredRoles(defaults, every).map((p) => p.id).join() === 'architect,debugger,analyst' && offeredRoles([], every).length === every.length);
+  check('what is left to add is every persona not listed', offeredRoles(defaults, every).map((p) => p.id).join() === 'architect,debugger,analyst,marketing' && offeredRoles([], every).length === every.length);
   check('the list is this launch\'s only: the default is untouched by an edit', defaultListed(every).length === 4 && defaults.length === 4 && noReviewer.length === 3);
   check('a tier with no model served blocks the launch, and names the role', unresolvedListed(defaults, { opus: tiersNow.opus, sonnet: tiersNow.sonnet }).map((r) => r.id).join() === '' && unresolvedListed(lighter, { opus: tiersNow.opus, sonnet: tiersNow.sonnet }).map((r) => r.id).join() === 'developer');
 
@@ -1764,11 +1791,11 @@ console.log('\n25 · what you click is what runs: a persona does not change the 
 console.log('\n26 · the developer on opus, every other role but the architect on sonnet, and a reading role runs read-only shell unasked (Amendment 148)');
 {
   const every = personasFrom(null);
-  const OPUS_ROLES = ['architect', 'orchestrator', 'developer'];
+  const OPUS_ROLES = ['architect', 'orchestrator', 'developer', 'marketing'];
   const offTier = PRESETS.flatMap((p) => p.roles.filter((r) => r.model !== (OPUS_ROLES.includes(r.role) ? 'opus' : 'sonnet')).map((r) => `${p.id}/${r.role}=${r.model}`));
   check('every preset row: architect, orchestrator and developer on opus, every other role on sonnet', offTier.length === 0, offTier.join(' '));
   const offPersona = BUILT_IN_PERSONAS.filter((p) => p.model !== (OPUS_ROLES.includes(p.id) ? 'opus' : 'sonnet')).map((p) => `${p.id}=${p.model}`);
-  check('every built-in persona likewise: architect and developer on opus, the other five on sonnet', offPersona.length === 0 && BUILT_IN_PERSONAS.length === 7, offPersona.join(' '));
+  check('every built-in persona likewise: architect, developer and marketing on opus, the other five on sonnet', offPersona.length === 0 && BUILT_IN_PERSONAS.length === 8, offPersona.join(' '));
   check('the tier hints say so: opus for the architect and the developer, sonnet for the rest', /architect and the developer/.test(TIER_HINTS.opus) && /every other role/.test(TIER_HINTS.sonnet) && !/judge/.test(TIER_HINTS.opus));
   check('the roles an orchestrated pipeline lists take the same tiers', defaultListed(every).map((r) => `${r.id}:${r.tier}`).join() === 'developer:opus,validator:sonnet,reviewer:sonnet,scribe:sonnet');
 
@@ -1800,6 +1827,11 @@ console.log('\n26 · the developer on opus, every other role but the architect o
   check('a write:false persona gets the same read-only shell', pinnedRight(scribe.autonomy), JSON.stringify(scribe.autonomy));
   const orchRow: Preset = { id: 'custom', label: 'c', roles: [{ role: 'orchestrator', model: 'opus', does: '', brief: '', persona: 'architect', orchestrates: true }] };
   const [orch] = toAgentSpecs(orchRow, PERMISSIVE, 5, undefined, {}, { opus: 'o', sonnet: 's' }, {}, 'auto', every, [...defaultListed(every), { id: 'debugger', tier: 'sonnet' }, { id: 'analyst', tier: 'sonnet' }]);
+  const [marketingLead] = toAgentSpecs(orchRow, PERMISSIVE, 5, undefined, {}, { opus: 'o', sonnet: 's' }, {}, 'auto', every, withRole(defaultListed(every), 'marketing', every));
+  const helper = marketingLead?.helperRoles?.find((r) => r.id === 'marketing');
+  check('an optional Marketing helper launches on Opus with its prompt and normal permissions',
+    helper?.model === 'o' && helper.systemPrompt === personaFor(every, 'marketing')?.systemPrompt &&
+    !helper.autonomy.disallowedTools.includes('Write'));
   const listedReaders = (orch!.helperRoles ?? []).filter((r) => isReadOnlyRole(r.id));
   check('so do the reading roles an orchestrator may start', listedReaders.map((r) => r.id).join() === 'reviewer,debugger,analyst' && listedReaders.every((r) => pinnedRight(r.autonomy)), JSON.stringify(listedReaders.map((r) => r.autonomy)));
   check('and the daemon still takes every one as read-only', listedReaders.every((r) => readOnlyRefusal(r.id, r.autonomy) === null));
