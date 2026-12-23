@@ -2187,6 +2187,9 @@ stay where they are. For a verified worktree with only staged changes, the previ
 
 **Deploy** requires a deployment destination, command and verification command for the project
 under **Settings → Agent Instructions**. Deployment uses a separate checkout at the verified integration revision.
+That checkout is detached, on no branch, with the revision in `CONDUCTOR_DEPLOY_REVISION`, so a deploy script
+that insists on being on `main` refuses it. A failed test, deployment or verification step's report shows the
+last 40 lines it printed.
 **Preview cleanup** lists what is eligible without changing it. **Safe cleanup** removes only
 the agent's verified merged local branch and disposable worktree. It keeps jobs and conversations
 and preserves untracked, ignored or uncertain content. A later message can restore the cleaned
