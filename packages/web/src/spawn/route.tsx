@@ -58,6 +58,7 @@ import {
   nearestEffort,
   toAutonomy,
   withoutWhenDone,
+  withEveryPill,
   type PillState,
 } from './autonomy.js';
 import {
@@ -339,6 +340,8 @@ function SpawnForm() {
   const codexMode = codexChoice ?? (mode === 'plan' || mode === 'dontAsk' ? mode : 'default');
   const [allowGithub, setAllowGithub] = useState(false);
   const [release, setRelease] = useState<Partial<Record<ReleasePermission, true>>>({});
+  // Amendment 250: launched letting its releases run without your approval, as a typed /release does.
+  const [releaseAutonomous, setReleaseAutonomous] = useState(false);
   /** The exact id picked per role. A role with none keeps its preset's tier — the default. */
   const [ownPicks, setPicks] = useState<RoleModels>(() =>
     start.model ? pickAll(presetById(start.preset), start.model) : {},
@@ -652,7 +655,7 @@ function SpawnForm() {
           ...spec,
           ...(fullCheck ? { brief: `${spec.brief ?? ''} The project test command is: ${fullCheck}` } : {}),
           ...(releaseAvailable && spec.autonomy.mode !== 'plan' && Object.keys(release).length ?
-            { autonomy: { ...spec.autonomy, release } } : {}),
+            { autonomy: { ...spec.autonomy, release, ...(releaseAutonomous ? { releaseAutonomous: true } : {}) } } : {}),
         })),
       codexPipeline ? {
         ...launchOn,
@@ -661,7 +664,7 @@ function SpawnForm() {
         helperRoleModels: Object.fromEntries(listed.map((r) => [r.id, r.codexModel])),
       } : launchOn,
     ),
-    [preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll, launchOn, codexPipeline, guided, codexModels, engineCatalog, fullCheck, release, releaseAvailable],
+    [preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll, launchOn, codexPipeline, guided, codexModels, engineCatalog, fullCheck, release, releaseAutonomous, releaseAvailable],
   );
   /** The "every role" picker's value: the id every row runs on, or "" for per role. */
   const every = commonPick(preset, picks, tiers);
@@ -819,6 +822,18 @@ function SpawnForm() {
 
   const togglePill = (id: string): void =>
     setPills((prev) => ({ ...prev, [id]: !prev[id] }));
+  // ✓ enable all (Amendment 250): every guardrail below on at once, as the Agent screen's does.
+  const releaseOn = releaseAvailable && shownMode !== 'plan';
+  const everyOn = (codex ? !caps.githubTools || allowGithub : PILLS.every((p) => pills[p.id] === true)) &&
+    (!releaseOn || (release.finalize === true && release.deploy === true && release.cleanup === true && releaseAutonomous));
+  const enableAll = (): void => {
+    if (!codex) setPills(withEveryPill);
+    if (codex && caps.githubTools) setAllowGithub(true);
+    if (releaseOn) {
+      setRelease({ finalize: true, deploy: true, cleanup: true });
+      setReleaseAutonomous(true);
+    }
+  };
 
   return (
     <div className="sp-wrap">
@@ -1534,6 +1549,15 @@ function SpawnForm() {
          * ask you — which is the only thing that glyph is allowed to mean.
          */}
         <div className="sp-pills">
+          <button
+            type="button"
+            className="sp-pill sp-allon"
+            disabled={everyOn}
+            title={everyOn ? 'Every guardrail is on.' : `Turn every guardrail on at once: ${codex ? 'Allow GitHub' : 'every pill here'}${releaseOn ? ', Allow Finalize, Allow Deploy and Allow Safe Cleanup, and Run releases autonomously' : ''}. The interaction mode and when done stay as they are.`}
+            onClick={enableAll}
+          >
+            ✓ enable all
+          </button>
           {codex && (
             <button
               type="button"
@@ -1557,6 +1581,12 @@ function SpawnForm() {
                 return next;
               })}>{RELEASE_PERMISSIONS[key]}</button>
           ))}
+          {(claude || codex) && (
+            <button type="button" className="sp-pill" aria-pressed={releaseAutonomous}
+              disabled={!releaseOn && !releaseAutonomous}
+              title="A release it asks for, within its Allow pills, runs with no approval in Needs You, as a /release you type does. Staged changes still ask."
+              onClick={() => setReleaseAutonomous(!releaseAutonomous)}>Run releases autonomously</button>
+          )}
           {!codex && PILLS.map((p) => {
             const on = pills[p.id] === true;
             const warns = p.interruptsWhenOff === true && !on;

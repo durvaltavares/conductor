@@ -130,6 +130,11 @@ export function withoutWhenDone(pills: PillState): PillState {
 
 export type PillState = Record<string, boolean>;
 
+/** Spawn's ✓ enable all (Amendment 250): every guardrail pill on; the when-done steps stay as they are. */
+export function withEveryPill(pills: PillState): PillState {
+  return { ...pills, ...Object.fromEntries(PILLS.map((p) => [p.id, true])) };
+}
+
 /**
  * How the agent interacts with you — one choice per launch (Amendment 65). It sets only
  * the SDK's permission mode; the pills keep the tool rules, and `disallowedTools` holds in

@@ -200,6 +200,27 @@ path; and precedence is `deny` > `defer` > `ask` > `allow`.
 because Amendment 148 was published first from another session. Their commit messages keep the
 old numbers.*
 
+### Amendment 250 — **The same two at launch; Commands in one row, its report shut unless asked for**
+
+Asked 23 Dec: *"add 'Enable all' and 'Run releases automonomously' when i spawn agents"*, *"the Commands below do
+not show up on the same line when I open up the COMMANDS triage icon"* and *"when you do stuff do not open the
+COMMANDS to show me the output. It clutters this panel"*.
+
+Spawn's guardrail pills start with **✓ enable all** (`withEveryPill`, `spawn/autonomy.ts`: every guardrail pill,
+not the when-done steps; Allow GitHub on Codex; where a release is offered, the three Allow pills and Run releases
+autonomously), and **Run releases autonomously** follows its Allow pills, launched as `releaseAutonomous` beside
+`release`.
+
+The Commands bar (`agent/AgentCommands.tsx`) drew **Finalize** as a `<details>`, whose four choices opened on a line
+of their own. It is now a button with the one chevron, its choices in the same row before Deploy, Safe cleanup and
+Preview cleanup, shut again once one is chosen. Its report polled the agent's latest command and opened whatever ran;
+now it opens only for a command started there (`mine`) or one a report link names (`commandId`). Otherwise a quiet
+**last report** opens it. Web only.
+
+**Verified:** `spawn/verify.ts`: enable all turns every guardrail pill on and leaves the when-done steps, and the
+buttons and the launch payload are where they should be. `agent/verify.ts`: no `<details>`, Finalize's choices in the
+row, choosing one shuts them, and the report opens only for `mine` or `commandId`, with last report otherwise.
+
 ### Amendment 249 — **Run releases autonomously, and ✓ enable all in an agent's guardrails**
 
 Asked 23 Dec: *"if I ask the agent to do it, why do i have to approve it again?"*, then *"add the button for
