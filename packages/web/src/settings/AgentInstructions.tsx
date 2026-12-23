@@ -49,6 +49,7 @@ export function AgentInstructions() {
     </label>
     {projectId && <>
       <p className="st-dim">The deployment and verification commands run in a separate checkout at the verified revision. Both receive the verified commit in <code>CONDUCTOR_DEPLOY_REVISION</code>.</p>
+      <p className="st-dim">For an agent-requested deployment, enable Allow Deploy in that agent’s settings and approve the exact release plan.</p>
       <Deployment key={projectId} projectId={projectId} />
     </>}
   </>;

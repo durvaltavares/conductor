@@ -100,6 +100,8 @@ export interface ActionItem {
   agentId?: string;
   /** What the agent said when it closed it. */
   closeSummary?: string;
+  /** Latest release receipt associated with this Action. */
+  release?: { id: string; agentId: string; state: import('./agent-commands.js').CommandRun['state'] };
   /**
    * Amendment 231: why it is blocked, in its agent's words, when the agent called `action_blocked`. A
    * blocked item is on hold, so its agent went on to its next; it reads as Blocked until it comes off hold.
@@ -346,6 +348,8 @@ export interface Autonomy {
   mode: 'default' | 'acceptEdits' | 'plan' | 'dontAsk' | 'bypassPermissions' | 'auto';
   /** Codex can use repository-scoped GitHub tools. Defaults to off. */
   allowGithub?: boolean;
+  /** One-shot release authorization is required separately. */
+  release?: Partial<Record<import('./agent-commands.js').ReleasePermission, true>>;
   /** Allow outbound shell networking for this Codex agent. Defaults to off. */
   allowNetwork?: boolean;
   /** SDK allowedTools. */
@@ -627,6 +631,8 @@ export interface CreateProjectRequest {
 export interface SendMessageRequest {
   text: string;
   synthetic?: boolean;
+  /** Browser-generated idempotency key for a direct /release command. */
+  releaseRequestId?: string;
 }
 
 /**
@@ -637,6 +643,7 @@ export interface SendMessageRequest {
 export interface SendMessageResponse {
   ok: true;
   delivery: 'sent' | 'resumed' | 'queued';
+  command?: import('./agent-commands.js').CommandRun;
 }
 
 /**
@@ -1046,6 +1053,7 @@ export type AlertKind =
    */
   | 'action_blocked'
   | 'action_ready'
+  | 'release_approval'
   | 'turn_complete'
   | 'turn_manual'
   | 'turn_unresolved';
@@ -1071,6 +1079,7 @@ export function alertIsStatus(alert: Pick<Alert, 'kind'> & Partial<Pick<Alert, '
  * held in memory, because they describe the present.
  */
 export interface Alert {
+  release?: { id: string; plan: import('./agent-commands.js').CommandPlan };
   turnId?: string;
   confirmationPending?: boolean;
   confirmationError?: string;

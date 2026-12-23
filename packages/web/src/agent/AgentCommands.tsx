@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { COMMAND_LABELS, WRITE_TOOLS, commandDeployment, deploymentKey, isReadOnlyRole, type Agent, type AgentCommand, type CommandPlan, type CommandRun } from '@conductor/shared';
 import { errorText } from '../lib/errors.js';
+import { api } from '../lib/feed.js';
+import { useNavParams } from '../lib/nav.js';
 import { useSetting } from '../lib/settings.js';
 import { previewAgentCommand, readAgentCommand, startAgentCommand } from './endpoints.js';
 
 const FINALIZE = ['finalize', 'finalize-deploy', 'finalize-all', 'finalize-all-deploy'] as const;
 
-function Scope({ plan }: { plan: CommandPlan }) {
+export function CommandScope({ plan }: { plan: CommandPlan }) {
   return <>
     <div>{COMMAND_LABELS[plan.command]} · target <code>{plan.target}</code> at <code>{plan.targetHead || 'unavailable'}</code></div>
+    {plan.source && <div>Job branch <code>{plan.source.name}</code> at <code>{plan.source.head}</code></div>}
     {plan.destination && <div>Deployment destination {plan.destination}</div>}
+    {plan.cleanupAfter && <div>Preview and safely clean up this worktree after all requested release steps succeed.</div>}
     {plan.reason && <div role="status">{plan.reason}</div>}
     {plan.eligible.length > 0 && <ul aria-label="Eligible branches">
       {plan.eligible.map((b) => <li key={b.name}><code>{b.name}</code> at <code>{b.head}</code> · {b.path}
@@ -23,14 +27,16 @@ function Scope({ plan }: { plan: CommandPlan }) {
 }
 
 export function AgentCommands({ agent, locked }: { agent: Agent; locked?: boolean }) {
+  const { commandId } = useNavParams('agent');
   const deployment = commandDeployment(useSetting(deploymentKey(agent.projectId)));
   const [selection, setSelection] = useState<{ plan: CommandPlan; confirmation: string | null } | null>(null);
   const [run, setRun] = useState<CommandRun | null>(null);
+  const [closedReport, setClosedReport] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const submitting = useRef(false);
   const menu = useRef<HTMLDetailsElement>(null);
-  const active = run?.state === 'running';
+  const active = run?.state === 'running' || run?.state === 'queued' || run?.state === 'awaiting_approval';
   const runId = active ? run.id : null;
 
   useEffect(() => {
@@ -38,20 +44,21 @@ export function AgentCommands({ agent, locked }: { agent: Agent; locked?: boolea
     let timer: ReturnType<typeof setTimeout>;
     const read = async () => {
       try {
-        const next = await readAgentCommand(agent.id, runId ?? 'latest');
+        const next = await readAgentCommand(agent.id, commandId ?? runId ?? 'latest');
         if (current) {
-          setRun((previous) => previous && previous.id !== next?.id && runId === null ? previous : next);
+          setRun(next);
           if (runId) setProblem(null);
         }
       } catch {
         if (current && runId) setProblem('Progress is temporarily unavailable. Rechecking the existing command.');
       } finally {
-        if (current && runId) timer = setTimeout(() => void read(), 700);
+        if (current) timer = setTimeout(() => void read(), runId ? 700 : 2500);
       }
     };
     void read();
     return () => { current = false; clearTimeout(timer); };
-  }, [agent.id, runId]);
+  }, [agent.id, commandId, runId]);
+  useEffect(() => { setClosedReport(null); }, [agent.id, commandId]);
 
   const reason = (command: AgentCommand): string | null => {
     if (command === 'preview-cleanup') return null;
@@ -110,17 +117,24 @@ export function AgentCommands({ agent, locked }: { agent: Agent; locked?: boolea
     {problem && <div role="alert">{problem}</div>}
     {busy && <div role="status">Checking command scope…</div>}
     {selection && <div className="ag-command-report">
-      <Scope plan={selection.plan} />
+      <CommandScope plan={selection.plan} />
       {selection.plan.eligible.some((item) => item.stagedPaths) && <div>Confirm that you reviewed the staged contents and verified they belong to these branches.</div>}
       {selection.confirmation && <button className="ag-pill" type="button" disabled={busy || active || Boolean(reason(selection.plan.command))}
         onClick={() => void request(selection.plan.command, selection.confirmation!)}>Confirm {COMMAND_LABELS[selection.plan.command]}</button>}
       <button className="ag-pill" type="button" onClick={() => setSelection(null)}>Close preview</button>
     </div>}
-    {run && <div className="ag-command-report">
-      <Scope plan={run.plan} />
-      <div role="status">{run.current ?? `Command ${run.state}.`}</div>
+    {run && run.id !== closedReport && <div className="ag-command-report">
+      <CommandScope plan={run.plan} />
+      <div role="status">{run.current ?? (run.state === 'awaiting_approval' ? 'Review the exact plan in Needs You.' :
+        run.state === 'queued' ? 'Queued until the job is settled.' : `Command ${run.state === 'done' ? 'succeeded' : run.state}.`)}</div>
       <ol aria-label="Command report">{run.report.map((entry, i) => <li key={i}>{entry}</li>)}</ol>
-      {!active && <button className="ag-pill" type="button" onClick={() => setRun(null)}>Close report</button>}
+      {(run.state === 'queued' || run.state === 'awaiting_approval') && <button className="ag-pill" type="button" disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          void api<CommandRun>(`/api/release-requests/${encodeURIComponent(run.id)}/decide`, { method: 'POST', body: { approve: false } })
+            .then(setRun, (err: unknown) => setProblem(errorText(err))).finally(() => setBusy(false));
+        }}>Cancel release request</button>}
+      {!active && <button className="ag-pill" type="button" onClick={() => setClosedReport(run.id)}>Close report</button>}
     </div>}
   </div>;
 }

@@ -13,6 +13,8 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { CommandScope } from '../agent/AgentCommands.js';
+import { api } from '../lib/feed.js';
 import { WHEN_DONE_LABELS, providerBudgetLabel, type Agent, type Alert, type AlertKind, type Project } from '@conductor/shared';
 import { checkOutageNow, restoreFolder, retryNowAgent, stopRetryingAgent, stopWaitingOutage, useCommand } from '../agent/endpoints.js';
 import { patchItem, startItem } from '../actions/endpoints.js';
@@ -46,6 +48,7 @@ import {
 } from './alerts.js';
 
 const KIND: Record<AlertKind, { label: string; tone: string }> = {
+  release_approval: { label: 'Review release plan', tone: 'var(--need)' },
   turn_manual: { label: 'Waiting for a user action', tone: 'var(--need)' },
   turn_complete: { label: 'Complete', tone: 'var(--done)' },
   turn_unresolved: { label: 'Outcome unresolved', tone: 'var(--idle)' },
@@ -312,6 +315,19 @@ export function AlertCard({ alert, agents, projects, focused, onAgentScreen = fa
 
         {alert.confirmationPending && <div className="atn-note" role="status">Confirmation queued. It will be sent when the agent can receive it.</div>}
         {alert.confirmationError && <div className="atn-note" role="alert">{alert.confirmationError}</div>}
+        {alert.release && <div className="ag-command-report">
+          {alert.actionNumber !== undefined && <div>Action #{alert.actionNumber}</div>}
+          <CommandScope plan={alert.release.plan} />
+          {alert.release.plan.eligible.some((item) => item.stagedPaths) &&
+            <p>Approve only after reviewing the staged contents and confirming they belong to this job.</p>}
+          <div className="atn-actions">
+            {[true, false].map((approve) => <button key={String(approve)} type="button" disabled={cmd.busy}
+              className={`atn-btn${approve ? ' primary' : ''}`}
+              onClick={() => void cmd.run(approve ? 'Approving the release plan' : 'Declining the release plan',
+                () => api(`/api/release-requests/${encodeURIComponent(alert.release!.id)}/decide`,
+                  { method: 'POST', body: { approve } }))}>{approve ? 'Approve once' : 'Decline'}</button>)}
+          </div>
+        </div>}
         <div className="atn-actions">
           {actions.map((a, i) => (
             <button

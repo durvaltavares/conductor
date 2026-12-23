@@ -1,4 +1,4 @@
-import { COMMAND_GUIDANCE_KEY, COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE } from '@conductor/shared';
+import { COMMAND_GUIDANCE_KEY, COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE, supportsAgentRelease } from '@conductor/shared';
 import { commandAgentWaiting, projectCommand } from './command-lock.js';
 /**
  * Supervisor — who runs, when, and with what rope.
@@ -171,6 +171,7 @@ import {
 } from './store.js';
 import { reportedWindow } from './windows.js';
 import { agentWaiting, cleanedByFinish, finishJob, markRestored, stopRunningTests, type Finish } from './finish.js';
+import { actionReleaseReport, openRelease } from './release-requests.js';
 import { broadcastRecurring } from './recurring.js';
 import { USER_PAUSE_NOTE, broadcastScheduled, deleteScheduled, failScheduled, insertScheduled, isUserPauseNote, listScheduled, nextForSlot, nextWhenDone, userPauseNote } from './schedule.js';
 
@@ -1298,6 +1299,7 @@ export class Supervisor implements AgentControl {
         ...this.#rolesScope(agent),
         // The Actions tools: every agent's (Amendment 225).
         actions: true,
+        release: supportsAgentRelease(agent.provider),
         model: agent.model,
         autonomy: this.#autonomyFor(agentId),
         spentUsd: agent.costUsd,
@@ -1897,6 +1899,7 @@ export class Supervisor implements AgentControl {
           handOff: this.#hasWaiters(agent),
           ...this.#rolesScope(agent),
           actions: true,
+          release: supportsAgentRelease(agent.provider),
         }
       : {};
   }
@@ -2122,6 +2125,7 @@ export class Supervisor implements AgentControl {
 
   /** `action_next` (routes/helpers.ts): the agent's next Action, made active, and every tab told. */
   actionNext(agentId: string): NextAction {
+    if (openRelease(this.#db, agentId, true)) throw new ActionError('This Action is waiting for its release receipt. Yield and check command_status after it settles.', 409);
     const next = nextAction(this.#db, agentId);
     if (next.kind === 'item') {
       if (this.#active.has(agentId)) this.#turnActions.set(agentId, next.item.number);
@@ -2132,7 +2136,9 @@ export class Supervisor implements AgentControl {
 
   /** `action_close` (routes/helpers.ts): one of its Actions closed, with what it did. */
   actionClose(agentId: string, ref: unknown, summary: unknown): ReturnType<typeof closeAction> {
-    const closed = closeAction(this.#db, agentId, ref, summary);
+    if (openRelease(this.#db, agentId, true)) throw new ActionError('Wait for the release result before closing this Action. Check command_status.', 409);
+    const release = actionReleaseReport(this.#db, agentId, ref);
+    const closed = closeAction(this.#db, agentId, ref, release && typeof summary === 'string' ? summary + release : summary);
     const turn = this.#turns.get(agentId);
     if (turn) {
       turn.closedAction = closed.item.number;
@@ -3157,6 +3163,7 @@ export class Supervisor implements AgentControl {
         ...this.#rolesScope(agent),
         // The Actions tools: every agent's (Amendment 225).
         actions: true,
+        release: supportsAgentRelease(agent.provider),
         model: agent.model,
         autonomy: this.#autonomyFor(agentId),
         spentUsd: agent.costUsd,

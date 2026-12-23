@@ -71,10 +71,13 @@ import { allowedUnattended, arbiter, fallbackSuggestions, ruleCovers, toolRuleFo
 import type { PermissionRequest, PermissionRequestResult, SessionConfig, SessionEvent } from '@github/copilot-sdk';
 import { build } from '../index.js';
 import { MCP_TOOLS, callTool, toolsFor } from '../routes/helpers.js';
+import { COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE, RELEASE_TOOLS } from '@conductor/shared';
 /** Every agent's Actions tools (Amendment 225), after its own. */
 const ACTS = ['turn_outcome', 'actions_list', 'action_add', 'action_update', 'action_next', 'action_close', 'action_blocked', 'action_delete', 'action_group_delete'];
-/** A tool list's names, the Actions tools every agent has left out: what is particular to this agent. */
-const own = (names: readonly string[]): string => names.filter((n) => !ACTS.includes(n.replace(/^mcp__conductor__/, ''))).join();
+const CLAUDE_CONDUCTOR = [...ACTS, ...RELEASE_TOOLS];
+const COMMAND_PREAMBLE = `${COMMAND_SAFETY}\n\nCommand guidance within those rules: ${DEFAULT_COMMAND_GUIDANCE}`;
+/** A tool list's names with the general Conductor tools removed. */
+const own = (names: readonly string[]): string => names.filter((n) => !CLAUDE_CONDUCTOR.includes(n.replace(/^mcp__conductor__/, ''))).join();
 import { openDb, row, type Db } from '../db/index.js';
 import { eventLog } from '../eventlog.js';
 import { preview } from '../preview/index.js';
@@ -3317,7 +3320,7 @@ async function main(): Promise<void> {
     const note = await fetch(`${BASE}/mcp/agents/agt_orch`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) });
     check('a notification gets 202 and no body', note.status === 202 && (await note.text()) === '');
     const listed = await mcp('agt_orch', 'tools/list');
-    check('tools/list names both tools, then the Actions tools every agent has', JSON.stringify((listed.body.result?.['tools'] as { name: string }[]).map((t) => t.name)) === JSON.stringify(['start_helper', 'list_helpers', ...ACTS]));
+    check('tools/list names both helper tools, then the Actions and release tools', JSON.stringify((listed.body.result?.['tools'] as { name: string }[]).map((t) => t.name)) === JSON.stringify(['start_helper', 'list_helpers', ...CLAUDE_CONDUCTOR]));
     check('an unknown method is an error, by the book', (await mcp('agt_orch', 'resources/list')).body.error?.message.includes('method not found') === true);
 
     const one = said(await mcp('agt_orch', 'tools/call', { name: 'start_helper', arguments: { task: 'Build the API.', name: 'API' } }));
@@ -4009,13 +4012,13 @@ async function main(): Promise<void> {
     const plain = runFor('builder');
     check(
       "its system prompt is appended to Claude Code's own",
-      JSON.stringify(first?.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${PROMPT68}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }),
+      JSON.stringify(first?.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${PROMPT68}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }),
       JSON.stringify(first?.options.systemPrompt),
     );
     check('and its skills are the ones passed', JSON.stringify(first?.options.skills) === '["pdf","docx"]', JSON.stringify(first?.options.skills));
     check('every agent is told to put a message it drafts in a ```message block, after the turn-end line (Amendment 207)', CONDUCTOR_LINES === `${TURN_END_LINE}\n\n${MESSAGE_LINE}` && /fenced block marked message/.test(MESSAGE_LINE) && /```message/.test(MESSAGE_LINE) && /four backticks/.test(MESSAGE_LINE));
     check('…and where its replies are shown: the web view, a copy button on each reply and block, so no "no copy button" and no pbcopy unasked (Amendment 217)', MESSAGE_LINE.endsWith(SHOWN_LINE) && CONDUCTOR_LINES.endsWith(SHOWN_LINE) && /Conductor's web view, rendered as markdown/.test(SHOWN_LINE) && /copy button on each reply/.test(SHOWN_LINE) && /between tool calls/.test(SHOWN_LINE) && /Don't tell them there is no copy button/.test(SHOWN_LINE) && /pbcopy, xclip\) unless\s+they ask you to/.test(SHOWN_LINE));
-    check('an agent without a persona gets only the turn-end line (Amendment 133), and no skills', plain !== undefined && JSON.stringify(plain.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && !('skills' in plain.options), JSON.stringify(plain?.options.systemPrompt));
+    check('an agent without a persona gets command guidance and the turn-end lines, with no skills', plain !== undefined && JSON.stringify(plain.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && !('skills' in plain.options), JSON.stringify(plain?.options.systemPrompt));
 
     first?.finish({ cost: 0, reason: 'completed' });
     plain?.finish({ cost: 0, reason: 'completed' });
@@ -4027,13 +4030,13 @@ async function main(): Promise<void> {
     check('in its own session', typeof resumed?.options.resume === 'string' && resumed.options.resume === getAgent(db, withId)?.sdkSessionId, String(resumed?.options.resume));
     check(
       'carrying its system prompt and skills again',
-      JSON.stringify(resumed?.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${PROMPT68}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && JSON.stringify(resumed?.options.skills) === '["pdf","docx"]',
+      JSON.stringify(resumed?.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${PROMPT68}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && JSON.stringify(resumed?.options.skills) === '["pdf","docx"]',
       JSON.stringify({ systemPrompt: resumed?.options.systemPrompt, skills: resumed?.options.skills }),
     );
     resumed?.finish({ cost: 0, reason: 'completed' });
     await until(() => getAgent(db, withId)?.status === 'done');
     await send('POST', `/api/agents/${plainId}/message`, { text: 'one more thing' });
-    check('and a resume of one without stays without: only the turn-end line, and no skills', await until(() => runs.length === before + 2) && JSON.stringify(runs.at(-1)?.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && !('skills' in (runs.at(-1)?.options ?? {})));
+    check('and a resume of one without keeps the command guidance and turn-end lines, with no skills', await until(() => runs.length === before + 2) && JSON.stringify(runs.at(-1)?.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && !('skills' in (runs.at(-1)?.options ?? {})));
     runs.at(-1)?.finish({ cost: 0, reason: 'completed' });
     await until(() => sup.slots.used === 0);
 
@@ -4055,7 +4058,7 @@ async function main(): Promise<void> {
     const successor = BUILT_IN_PERSONAS.find((b) => b.id === 'developer')!;
     check(
       'and launches as the persona the builder is now, the developer',
-      JSON.stringify(helperRun?.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${successor.systemPrompt.trim()}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) &&
+      JSON.stringify(helperRun?.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${successor.systemPrompt.trim()}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) &&
         JSON.stringify(helperRun?.options.skills ?? []) === JSON.stringify(successor.skills),
       JSON.stringify(helperRun?.options.systemPrompt).slice(0, 120),
     );
@@ -4473,7 +4476,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       JSON.stringify(s1?.config),
     );
     check('and it is sent the job prompt', s1?.prompts[0]?.prompt === 'the job_agt_cp1 prompt', JSON.stringify(s1?.prompts));
-    check('and told, appended to the runtime\'s own, to put a message it drafts in a ```message block (Amendment 207)', JSON.stringify(s1?.config.systemMessage) === JSON.stringify({ mode: 'append', content: `${MESSAGE_LINE}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }), JSON.stringify(s1?.config.systemMessage));
+    check('and told, appended to the runtime\'s own, to put a message it drafts in a ```message block (Amendment 207)', JSON.stringify(s1?.config.systemMessage) === JSON.stringify({ mode: 'append', content: `${COMMAND_PREAMBLE}\n\n${MESSAGE_LINE}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }), JSON.stringify(s1?.config.systemMessage));
     check('…which tells it, as Claude is told, where its replies are shown and not to pbcopy unasked (Amendment 217)', typeof s1?.config.systemMessage?.content === 'string' && s1.config.systemMessage.content.includes(SHOWN_LINE) && /no copy button/.test(s1.config.systemMessage.content));
     check('the session id stored is the one we chose', getAgent(db, 'agt_cp1')?.sdkSessionId === 'agt_cp1');
     s1?.emit('assistant.message', { messageId: 'm1', content: 'On it.' });
@@ -4506,7 +4509,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       msg.body.delivery === 'resumed' && s1b?.resumed === true && fakeCopilot.resumes.slice(resumes0).join() === 'agt_cp1',
       JSON.stringify(fakeCopilot.resumes),
     );
-    check('and the resume is told the message line too, as the first run was (Amendment 207)', JSON.stringify(s1b?.config.systemMessage) === JSON.stringify({ mode: 'append', content: `${MESSAGE_LINE}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }), JSON.stringify(s1b?.config.systemMessage));
+    check('and the resume is told the message line too, as the first run was (Amendment 207)', JSON.stringify(s1b?.config.systemMessage) === JSON.stringify({ mode: 'append', content: `${COMMAND_PREAMBLE}\n\n${MESSAGE_LINE}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }), JSON.stringify(s1b?.config.systemMessage));
     check(
       'and the resume is given its callbacks and folder again',
       typeof s1b?.config.onPermissionRequest === 'function' && s1b?.config.workingDirectory === ROOT && (s1b?.config as { continuePendingWork?: boolean }).continuePendingWork === false,
@@ -4633,7 +4636,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const sLead = await sessionOf('agt_cp_lead');
     type InProcessTool = { name: string; skipPermission?: boolean; handler?: (a: unknown, i: unknown) => unknown };
     const leadTools = (sLead?.config.tools ?? []) as InProcessTool[];
-    check('a Copilot agent with a persona is told its persona, then the message line (Amendment 207)', JSON.stringify(sLead?.config.systemMessage) === JSON.stringify({ mode: 'append', content: `Lead the hand-off.\n\n${MESSAGE_LINE}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }), JSON.stringify(sLead?.config.systemMessage));
+    check('a Copilot agent with a persona is told its persona, then the message line (Amendment 207)', JSON.stringify(sLead?.config.systemMessage) === JSON.stringify({ mode: 'append', content: `${COMMAND_PREAMBLE}\n\n  Lead the hand-off.\n\n${MESSAGE_LINE}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }), JSON.stringify(sLead?.config.systemMessage));
     check('a Copilot agent others wait for is given hand_off, needing no permission (Amendment 104)', own(leadTools.map((t) => t.name)) === 'hand_off' && leadTools.every((t) => t.skipPermission === true), JSON.stringify(leadTools.map((t) => t.name)));
     const refusedBlank = (await leadTools[0]?.handler?.({ summary: '  ' }, {})) as { resultType?: string; error?: string } | undefined;
     check('a blank summary is a failure the model reads, not a hand-off', refusedBlank?.resultType === 'failure' && /needs a summary/.test(refusedBlank.error ?? '') && getHandoff(db, 'agt_cp_lead').summary === null, JSON.stringify(refusedBlank));
@@ -5849,8 +5852,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       JSON.stringify(archRun.options.allowedTools),
     );
     check('it is told to hand off, after how to ask and before its brief', archRun.prompts[0] === `the ${hjob} prompt\n\n${STACK_ASK_LINE}\n\n${HAND_OFF_LINE}`, archRun.prompts[0]);
-    check('tools/list over the endpoint is that agent’s own: hand_off for the architect, and the Actions tools', JSON.stringify((await mcp('h_arch', 'tools/list')).body.result?.tools?.map((t) => t.name)) === JSON.stringify(['hand_off', ...ACTS]));
-    check('and only the Actions tools for the validator, which nobody waits for', JSON.stringify((await mcp('h_val', 'tools/list')).body.result?.tools?.map((t) => t.name)) === JSON.stringify(ACTS));
+    check('tools/list over the endpoint is that agent’s own: hand_off for the architect, and the general tools', JSON.stringify((await mcp('h_arch', 'tools/list')).body.result?.tools?.map((t) => t.name)) === JSON.stringify(['hand_off', ...CLAUDE_CONDUCTOR]));
+    check('and only the general tools for the validator, which nobody waits for', JSON.stringify((await mcp('h_val', 'tools/list')).body.result?.tools?.map((t) => t.name)) === JSON.stringify(CLAUDE_CONDUCTOR));
     const nobody = await handOffOver('h_val', 'x');
     check('the last agent cannot hand off: there is no one to', nobody.isError && /No agent waits for you/.test(nobody.text), nobody.text);
     const blank = await handOffOver('h_arch', '   ');
@@ -5941,7 +5944,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const valPrompt = valRun.prompts[0] ?? '';
     check('with the developer’s summary first', valPrompt.includes('[developer]\nIts summary of its work:\nAuth is in src/auth.ts; the tests are not written.') && valPrompt.indexOf('Its summary of its work:') < valPrompt.indexOf('Agent: Built it.'), valPrompt);
     check('and no hold on the developer', !getHandoff(db, 'h_dev').held && held().length === 0);
-    check('the last agent has only the Actions tools and is not told to hand off', JSON.stringify((valRun.options.allowedTools ?? []).filter((t) => t.startsWith('mcp__conductor__'))) === JSON.stringify(ACTS.map((t) => `mcp__conductor__${t}`)) && !valPrompt.includes(HAND_OFF_LINE) && !(valRun.options.allowedTools ?? []).some((t) => t.includes('hand_off')), JSON.stringify(valRun.options.allowedTools));
+    check('the last agent has only the general tools and is not told to hand off', JSON.stringify((valRun.options.allowedTools ?? []).filter((t) => t.startsWith('mcp__conductor__'))) === JSON.stringify(CLAUDE_CONDUCTOR.map((t) => `mcp__conductor__${t}`)) && !valPrompt.includes(HAND_OFF_LINE) && !(valRun.options.allowedTools ?? []).some((t) => t.includes('hand_off')), JSON.stringify(valRun.options.allowedTools));
     sayH('h_val', 'All green.');
     valRun.finish({ cost: 0, reason: 'completed' });
     check('the last agent finishes done, as it did, and nothing holds it', (await until(() => getAgent(db, 'h_val')?.status === 'done')) && !getHandoff(db, 'h_val').held && held().length === 0);
@@ -7938,7 +7941,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     })(), getAgentBrief(db, dev1.id) ?? '');
     await until(() => runs.some((r) => (r.prompts[0] ?? '').includes('Build the parser in src/parse.ts.')));
     const devRun = runs.find((r) => (r.prompts[0] ?? '').includes('Build the parser in src/parse.ts.'))!;
-    check('it launches on that model, with that persona and skills', devRun.options.model === O_SONNET && JSON.stringify(devRun.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `DEVELOPER PROMPT o128\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && JSON.stringify(devRun.options.skills) === '["tdd"]', JSON.stringify([devRun.options.model, devRun.options.systemPrompt]));
+    check('it launches on that model, with that persona and skills', devRun.options.model === O_SONNET && JSON.stringify(devRun.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\nDEVELOPER PROMPT o128\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && JSON.stringify(devRun.options.skills) === '["tdd"]', JSON.stringify([devRun.options.model, devRun.options.systemPrompt]));
     check('and is told the job, and its role — not that it works beside others', (devRun.prompts[0] ?? '').startsWith('the orchestrated prompt') && /Your role is developer\./.test(devRun.prompts[0] ?? '') && !/Other helpers are working/.test(devRun.prompts[0] ?? ''));
 
     const asRev = await startOver(orchId, { role: 'reviewer', task: 'Review src/parse.ts against the brief.', tier: 'haiku' });
@@ -7971,13 +7974,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 
     // ── a helper never hands off, and is never held ──────────────────────────────
     const helperAccess = sup.toolAccess(dev1.id);
-    check('a helper is given no hand_off, and no start_helper: it starts nothing', helperAccess.handOff === false && !helperAccess.helperCap && JSON.stringify((await mcp(dev1.id, 'tools/list')).body.result?.tools?.map((t) => t.name)) === JSON.stringify(ACTS));
+    check('a helper is given no hand_off, and no start_helper: it starts nothing', helperAccess.handOff === false && !helperAccess.helperCap && JSON.stringify((await mcp(dev1.id, 'tools/list')).body.result?.tools?.map((t) => t.name)) === JSON.stringify(CLAUDE_CONDUCTOR));
     check('its run is given no Conductor tools but the Actions ones', !(devRun.options.allowedTools ?? []).some((t) => /hand_off|start_helper|list_helpers/.test(t)) && (devRun.options.allowedTools ?? []).includes('mcp__conductor__actions_list') && !(devRun.prompts[0] ?? '').includes(HAND_OFF_LINE));
     const handed = await mcp(dev1.id, 'tools/call', { name: 'hand_off', arguments: { summary: 'Done.' } });
     check('and calling hand_off anyway is refused: there is no one to hand off to', handed.body.result?.isError === true && /No agent waits for you/.test(handed.body.result.content?.[0]?.text ?? ''));
     // Even with an agent wired to wait for it, which the stack's own screens never do.
     fixture('o128_after', orchJob, { projectId: opid, role: 'after', status: 'queued', dependsOn: [dev1.id], autonomy: DEFAULT_AUTONOMY });
-    check('wired so another agent waits for the helper, it still has no hand_off', sup.toolAccess(dev1.id).handOff === false && JSON.stringify((await mcp(dev1.id, 'tools/list')).body.result?.tools?.map((t) => t.name)) === JSON.stringify(ACTS));
+    check('wired so another agent waits for the helper, it still has no hand_off', sup.toolAccess(dev1.id).handOff === false && JSON.stringify((await mcp(dev1.id, 'tools/list')).body.result?.tools?.map((t) => t.name)) === JSON.stringify(CLAUDE_CONDUCTOR));
     check("and the orchestrator's own wait is not a hand-off either", sup.toolAccess(orchId).handOff === false);
     const said128 = (agentId: string, text: string) => eventLog().emit({ projectId: opid, jobId: orchJob, agentId }, { kind: 'text', text });
 
@@ -8661,7 +8664,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     sdk.query = fakeQuery as typeof sdk.query;
     for (const r of runs) if (!r.finished) r.finish({ cost: 0 });
     await until(() => sup.slots.used === 0);
-    const append = (prompt: string | null): unknown => ({ type: 'preset', preset: 'claude_code', append: [prompt, CONDUCTOR_LINES, TURN_OUTCOME_INSTRUCTIONS].filter(Boolean).join('\n\n') });
+    const append = (prompt: string | null): unknown => ({ type: 'preset', preset: 'claude_code', append: [COMMAND_PREAMBLE, prompt, CONDUCTOR_LINES, TURN_OUTCOME_INSTRUCTIONS].filter(Boolean).join('\n\n') });
     const setPersonas = (raw: string | null) => send('PATCH', '/api/settings', { settings: { [PERSONAS_KEY]: raw } });
     const autonomyOf = (id: string, a: Record<string, unknown>) => send<{ appliesTo?: string; detail?: string }>('POST', `/api/agents/${id}/autonomy`, { autonomy: a });
     const runOf = async (text: string, nth = 1): Promise<FakeRun | undefined> => {

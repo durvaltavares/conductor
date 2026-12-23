@@ -2192,6 +2192,18 @@ the agent's verified merged local branch and disposable worktree. It keeps jobs 
 and preserves untracked, ignored or uncertain content. A later message can restore the cleaned
 worktree. Reports identify the revisions involved and where the command stopped.
 
+Claude and Codex agents can request these operations after you enable **Allow Finalize**,
+**Allow Deploy**, or **Allow Safe Cleanup** in Spawn or the agent's settings. Each permission is
+off by default. Ask in chat or assign a release Action. **Needs You** shows a one-time approval
+with the exact source, integration target, destination, and staged paths when applicable.
+The request waits until the job finishes. A changed scope or an interrupted run requires a fresh
+plan. Read the outcome in the agent's **Commands** report or the originating Action.
+
+For a direct chat request, send an exact command such as `/release finalize`, `/release deploy`,
+or `/release finalize-deploy-cleanup`. This approves the scoped plan for one run. Staged changes
+still require review. Combined commands stop at the first failed prerequisite, and cleanup
+uses a fresh safety preview before removing anything.
+
 Global command guidance in Settings applies to future agent turns within the same permissions.
 These checks cover the daemon's Commands and automatic cleanup. Unrestricted terminal or shell
 access can perform operations outside those checks.

@@ -19,7 +19,7 @@ import { Alerts } from './alerts.js';
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BUILT_IN_PERSONAS, PERSONAS_KEY, WRITE_TOOLS, withPersona, type ActionItem, type HelperSetup, type Snapshot } from '@conductor/shared';
+import { BUILT_IN_PERSONAS, COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE, PERSONAS_KEY, WRITE_TOOLS, withPersona, type ActionItem, type HelperSetup, type Snapshot } from '@conductor/shared';
 import type { Options, Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { build } from '../index.js';
 import { eventLog } from '../eventlog.js';
@@ -817,7 +817,10 @@ async function main(): Promise<void> {
         initialSetup.body.helperRoles.map((role) => role.id).join() === workerRoles.join());
       check(`${provider}: the orchestrator cannot be reconfigured during an active turn`,
         (await send('PUT', setupPath, { ...initialSetup.body, helpers: 10 })).status === 409);
-      const schema = (await mcp('tools/list')).body.result.tools?.find((t) => t.name === 'start_helper');
+      const tools = (await mcp('tools/list')).body.result.tools;
+      const schema = tools?.find((t) => t.name === 'start_helper');
+      check(`${provider}: the scoped release operations are discoverable through the provider's Conductor endpoint`,
+        tools?.filter((tool) => tool.name.startsWith('command_')).length === 5);
       const dispatch = (role: string, task: string) => mcp('tools/call', { name: 'start_helper', arguments: { role, task, name: 'legend' } });
       const helpersNow = async () => (await mcp('tools/call', { name: 'list_helpers' })).body.result.content?.[0]?.text ?? '';
       check(`${provider}: the lead uses its model and sees the objective and ordered role list`,
@@ -909,7 +912,8 @@ async function main(): Promise<void> {
       });
       const architect = await next(standalone.body.agents[0]!.id);
       check(`${provider}: a standalone architect still receives its design instructions`,
-        String(architect.persona).startsWith('You are a software architect.') && !String(architect.persona).includes('`start_helper`'));
+        String(architect.persona).startsWith(`${COMMAND_SAFETY}\n\nCommand guidance within those rules: ${DEFAULT_COMMAND_GUIDANCE}\n\nYou are a software architect.`) &&
+        !String(architect.persona).includes('`start_helper`'));
       check(`${provider}: the slot count includes an agent working in a different job`,
         (await helpersNow()).includes('Fleet slots now: 1 of 1 in use across all jobs (0 free).'));
       architect.finish();

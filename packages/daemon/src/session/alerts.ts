@@ -64,6 +64,7 @@ import { costMonth, costToday, dueNotes, getAgent, getJob, heldHandoffs, listAge
 import { DAILY_KEY, MONTHLY_KEY, dailyBudget, monthlyBudget, onCostChanged, providerBudgets, startDayWatch } from '../daily.js';
 import { onSettingsChanged } from '../settings.js';
 import { clearTurnOutcome, turnOutcomeAlerts } from './turn-outcome.js';
+import { openRelease, releaseAlerts } from './release-requests.js';
 import { finishAlerts, onFinishesChanged } from './finish.js';
 
 /** Causes a person has to fix: the network or the login is broken, not busy. */
@@ -186,6 +187,7 @@ export class Alerts {
       ...this.#folderGone(),
       ...finishAlerts(this.#db),
       ...turnOutcomeAlerts(this.#db),
+      ...releaseAlerts(this.#db),
     ].sort((a, b) => a.since.localeCompare(b.since));
     return [...this.#daily(), ...this.#monthly(), ...this.#notesDue(), ...this.#outages(), ...this.#connection(now), ...this.#reconnecting(), ...derived].filter(
       (a) => !this.#dismissed(a.id),
@@ -761,7 +763,7 @@ export class Alerts {
     } catch {
       return []; // A database from before Actions (400_actions.sql).
     }
-    return stalled.map((s) => {
+    return stalled.filter((s) => !openRelease(this.#db, s.agent_id, true)).map((s) => {
       const last = row<{ seq: number; ts: string }>(
         this.#db.prepare(`SELECT seq, ts FROM events WHERE agent_id = ? AND kind = 'status' ORDER BY seq DESC LIMIT 1`).get(s.agent_id),
       );

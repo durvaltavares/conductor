@@ -42,11 +42,12 @@ import {
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { Autonomy, Decision, EventPayload } from '@conductor/shared';
-import { DEFAULT_PORT } from '@conductor/shared';
+import { DEFAULT_PORT, RELEASE_TOOLS } from '@conductor/shared';
 import { arbiter } from '../../arbiter/index.js';
 import type { Db } from '../../db/index.js';
 import { eventLog } from '../../eventlog.js';
 import type { ToolAccess } from '../../routes/helpers.js';
+import { releaseScopeHeaders } from '../release-scope.js';
 import { modelAnswered } from '../alerts.js';
 import { classifyRetry, failureCause } from '../retry.js';
 import { lifetimeCost } from '../budget.js';
@@ -158,13 +159,17 @@ export function helperTools(
       conductor: {
         type: 'http',
         url: `http://127.0.0.1:${port}/mcp/agents/${encodeURIComponent(agentId)}`,
-        ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+        ...(token || access.release ? { headers: {
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(access.release ? releaseScopeHeaders(agentId) : {}),
+        } } : {}),
       },
     },
     allowed: [
       ...((access.helperCap ?? 0) > 0 ? HELPER_TOOLS : []),
       ...(access.handOff ? HAND_OFF_TOOLS : []),
       ...(access.actions ? ACTION_TOOLS : []),
+      ...(access.release ? RELEASE_TOOLS.map((name) => `mcp__conductor__${name}`) : []),
     ],
   };
 }
@@ -222,8 +227,8 @@ export class ClaudeBackend implements AgentBackend {
   // ── options ───────────────────────────────────────────────────────────────
 
   #buildOptions(resume: string | null): Options {
-    const { autonomy, worktreePath, model, extraDirs, helperCap, handOff, actions, systemPrompt, skills } = this.#scope;
-    const tools = helperCap || handOff || actions ? helperTools(this.#scope.agentId, { helperCap, handOff, actions }) : null;
+    const { autonomy, worktreePath, model, extraDirs, helperCap, handOff, actions, release, systemPrompt, skills } = this.#scope;
+    const tools = helperCap || handOff || actions || release ? helperTools(this.#scope.agentId, { helperCap, handOff, actions, release }) : null;
 
     return {
       cwd: worktreePath,
