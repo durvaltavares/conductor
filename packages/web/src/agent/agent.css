@@ -2730,9 +2730,7 @@ a.ag-files-p:focus-visible {
 }
 
 .ag-commands { display: grid; gap: 4px; min-width: 0; }
-.ag-command-bar, .ag-command-options { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.ag-command-bar summary { cursor: pointer; color: var(--ink2); }
-.ag-command-options { padding: 4px 0; }
+.ag-command-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .ag-command-note { color: var(--ink3); }
 .ag-command-report { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; padding: 6px; border: 1px solid var(--line); }
 .ag-command-report ul, .ag-command-report ol { padding-inline-start: 18px; list-style: revert; }

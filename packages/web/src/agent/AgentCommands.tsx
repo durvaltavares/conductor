@@ -4,6 +4,7 @@ import { errorText } from '../lib/errors.js';
 import { api } from '../lib/feed.js';
 import { useNavParams } from '../lib/nav.js';
 import { useSetting } from '../lib/settings.js';
+import { Chevron } from '../shell/chevron.js';
 import { previewAgentCommand, readAgentCommand, startAgentCommand } from './endpoints.js';
 
 const FINALIZE = ['finalize', 'finalize-deploy', 'finalize-all', 'finalize-all-deploy'] as const;
@@ -32,10 +33,13 @@ export function AgentCommands({ agent, locked }: { agent: Agent; locked?: boolea
   const [selection, setSelection] = useState<{ plan: CommandPlan; confirmation: string | null } | null>(null);
   const [run, setRun] = useState<CommandRun | null>(null);
   const [closedReport, setClosedReport] = useState<string | null>(null);
+  // The report opens only for a command you started here, or one you followed a link to: an agent's
+  // own release runs keep the panel shut, with a quiet "last report" to open it (Amendment 250).
+  const [mine, setMine] = useState<string | null>(null);
+  const [finalizeOpen, setFinalizeOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const submitting = useRef(false);
-  const menu = useRef<HTMLDetailsElement>(null);
   const active = run?.state === 'running' || run?.state === 'queued' || run?.state === 'awaiting_approval';
   const runId = active ? run.id : null;
 
@@ -78,7 +82,9 @@ export function AgentCommands({ agent, locked }: { agent: Agent; locked?: boolea
     setProblem(null);
     try {
       if (confirmation) {
-        setRun(await startAgentCommand(agent.id, confirmation));
+        const started = await startAgentCommand(agent.id, confirmation);
+        setRun(started);
+        setMine(started.id);
         setSelection(null);
         return;
       }
@@ -86,7 +92,9 @@ export function AgentCommands({ agent, locked }: { agent: Agent; locked?: boolea
       const proposal = await previewAgentCommand(agent.id, command);
       const scoped = command !== 'finalize-all' && command !== 'finalize-all-deploy';
       if (proposal.confirmation && scoped && !proposal.plan.eligible.some((item) => item.stagedPaths)) {
-        setRun(await startAgentCommand(agent.id, proposal.confirmation));
+        const started = await startAgentCommand(agent.id, proposal.confirmation);
+        setRun(started);
+        setMine(started.id);
         setSelection(null);
       } else setSelection(proposal);
     } catch (err) {
@@ -101,17 +109,21 @@ export function AgentCommands({ agent, locked }: { agent: Agent; locked?: boolea
     const why = reason(command);
     const hint = deployment && (command === 'deploy' || command.endsWith('-deploy')) ? `Deploy to ${deployment.destination}` : undefined;
     return <button className="ag-pill" key={command} type="button" disabled={Boolean(busy || active || why)} title={why ?? hint}
-      onClick={() => { if (menu.current) menu.current.open = false; setSelection(null); void request(command); }}>{COMMAND_LABELS[command]}</button>;
+      onClick={() => { setFinalizeOpen(false); setSelection(null); void request(command); }}>{COMMAND_LABELS[command]}</button>;
   };
   const refusal = reason('finalize') ?? reason('deploy');
+  const showing = run !== null && run.id !== closedReport && (run.id === mine || run.id === commandId);
   return <div className="ag-commands">
+    {/* One row (Amendment 250): Finalize opens its four choices in line, before Deploy and the rest. */}
     <div className="ag-command-bar">
       <span className="ui-lab">Commands</span>
-      <details ref={menu}>
-        <summary>Finalize</summary>
-        <div className="ag-command-options">{FINALIZE.map(button)}</div>
-      </details>
+      <button className="ag-pill ag-command-fold" type="button" aria-expanded={finalizeOpen} onClick={() => setFinalizeOpen((open) => !open)}>
+        <Chevron open={finalizeOpen} /> Finalize
+      </button>
+      {finalizeOpen && FINALIZE.map(button)}
       {button('deploy')}{button('cleanup')}{button('preview-cleanup')}
+      {run && !showing && <button className="ag-pill ag-command-last" type="button" title={`The latest command: ${COMMAND_LABELS[run.plan.command]}, ${run.state}`}
+        onClick={() => { setMine(run.id); setClosedReport(null); }}>last report</button>}
     </div>
     {refusal && <div className="ag-command-note">{refusal}</div>}
     {problem && <div role="alert">{problem}</div>}
@@ -123,7 +135,7 @@ export function AgentCommands({ agent, locked }: { agent: Agent; locked?: boolea
         onClick={() => void request(selection.plan.command, selection.confirmation!)}>Confirm {COMMAND_LABELS[selection.plan.command]}</button>}
       <button className="ag-pill" type="button" onClick={() => setSelection(null)}>Close preview</button>
     </div>}
-    {run && run.id !== closedReport && <div className="ag-command-report">
+    {showing && <div className="ag-command-report">
       <CommandScope plan={run.plan} />
       <div role="status">{run.current ?? (run.state === 'awaiting_approval' ? 'Review the exact plan in Needs You.' :
         run.state === 'queued' ? 'Queued until the job is settled.' : `Command ${run.state === 'done' ? 'succeeded' : run.state}.`)}</div>

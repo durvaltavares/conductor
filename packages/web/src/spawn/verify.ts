@@ -40,6 +40,7 @@ import {
   effortsFor,
   nearestEffort,
   toAutonomy,
+  withEveryPill,
   type PillState,
 } from './autonomy.js';
 import { scopedRules, toolPolicy } from '../shell/autonomy.js';
@@ -2079,10 +2080,22 @@ console.log('\nDevelopment modes');
   check('release permissions start off and are carried separately on an exclusive worktree launch',
     spawn.includes('useState<Partial<Record<ReleasePermission, true>>>({})') &&
     spawn.includes('ownsFolder && preset.roles.length === 1') &&
-    spawn.includes('autonomy: { ...spec.autonomy, release }'));
+    spawn.includes('autonomy: { ...spec.autonomy, release, '));
   check('model validation catches missing leads and workers and allows deliberate catalog picks',
     unavailableDevelopmentModels(['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-sol'], ['gpt-6.3-astra']).join() === 'gpt-6.2-sol' &&
     unavailableDevelopmentModels(['gpt-6.2-sol'], ['gpt-6.2-sol']).length === 0);
+}
+
+console.log('\n· ✓ enable all and Run releases autonomously at launch (Amendment 250)');
+{
+  const off: PillState = { allowBash: false, allowPush: false, network: false, mcp: false, 'done.commit': true, 'done.merge': false };
+  const on = withEveryPill(off);
+  check('every guardrail pill on; the when-done steps as they were', on.allowBash === true && on.allowPush === true && on.network === true && on.mcp === true && on['done.commit'] === true && on['done.merge'] === false, JSON.stringify(on));
+  const src = readFileSync(new URL('./route.tsx', import.meta.url), 'utf8');
+  check('✓ enable all leads the guardrail pills, shut once every one is on', /<div className="sp-pills">\s*<button\s+type="button"\s+className="sp-pill sp-allon"\s+disabled=\{everyOn\}/.test(src) && /onClick=\{enableAll\}/.test(src) && /✓ enable all/.test(src));
+  check('it turns on the pills (Allow GitHub on Codex) and, where a release is offered, the three Allow pills and autonomy', /if \(!codex\) setPills\(withEveryPill\);/.test(src) && /if \(codex && caps\.githubTools\) setAllowGithub\(true\);/.test(src) && /setRelease\(\{ finalize: true, deploy: true, cleanup: true \}\);\s*setReleaseAutonomous\(true\);/.test(src));
+  check('Run releases autonomously sits after the Allow pills, offered where they are', /RELEASE_PERMISSIONS\[key\]\}<\/button>\s*\)\)\}\s*\{\(claude \|\| codex\) && \(\s*<button type="button" className="sp-pill" aria-pressed=\{releaseAutonomous\}/.test(src) && /disabled=\{!releaseOn && !releaseAutonomous\}/.test(src));
+  check('and it is launched with the agent, beside its release permissions', /\{ autonomy: \{ \.\.\.spec\.autonomy, release, \.\.\.\(releaseAutonomous \? \{ releaseAutonomous: true \} : \{\}\) \} \}/.test(src) && /fullCheck, release, releaseAutonomous, releaseAvailable\]/.test(src));
 }
 
 console.log(

@@ -1430,6 +1430,18 @@ console.log('\n· enable all, and run releases autonomously (Amendment 249)');
   check('and offered only where an agent may release, though always able to be turned off', /release: \(claude \|\| codex\) && !agent\.parentId && autonomy\.mode !== 'plan' && !isReadOnlyRole\(agent\.role\),/.test(comp) && /disabled=\{policy\.busy \|\| \(!offered\.release && autonomy\.releaseAutonomous !== true\)\}/.test(comp));
 }
 
+console.log('\n· the Commands row, and a report only when you asked for it (Amendment 250)');
+{
+  const cmds = readFileSync(new URL('./AgentCommands.tsx', import.meta.url), 'utf8');
+  check('Finalize opens its four choices in the same row as Deploy and the rest, with the one chevron', !/<details/.test(cmds) &&
+    /<button className="ag-pill ag-command-fold" type="button" aria-expanded=\{finalizeOpen\}/.test(cmds) && /<Chevron open=\{finalizeOpen\} \/> Finalize/.test(cmds) &&
+    /\{finalizeOpen && FINALIZE\.map\(button\)\}\s*\{button\('deploy'\)\}\{button\('cleanup'\)\}\{button\('preview-cleanup'\)\}/.test(cmds));
+  check('choosing one closes the choices', /onClick=\{\(\) => \{ setFinalizeOpen\(false\); setSelection\(null\); void request\(command\); \}\}/.test(cmds));
+  check('the report opens only for a command started here or followed by its link', /const showing = run !== null && run\.id !== closedReport && \(run\.id === mine \|\| run\.id === commandId\);/.test(cmds) &&
+    /\{showing && <div className="ag-command-report">/.test(cmds) && (cmds.match(/setMine\(started\.id\);/g) ?? []).length === 2);
+  check('an agent\'s own command leaves it shut, with a quiet last report to open it', /\{run && !showing && <button className="ag-pill ag-command-last"[\s\S]{0,200}onClick=\{\(\) => \{ setMine\(run\.id\); setClosedReport\(null\); \}\}>last report<\/button>\}/.test(cmds));
+}
+
 console.log(
   failures === 0
     ? '\nTrack B agent: PASS — the terminal’s keys, path links, settings and dock hold (Amendment 141); agent markdown renders as a document and cannot become markup; the budget field sends what it shows; file links stay inside the worktree; an agent opens at its latest reply; pause and resume say what sleeping keeps, and ⏸ pause can say until when, its menu\'s times right across midnight, a paused agent\'s tab wearing the time it wakes (Amendment 205); a non-Claude agent shows only the controls its engine has, with its budget in tokens; its settings fold to one line; an orchestrator’s auto turns start folded, one you open stays open, and fold all reaches them; and it says when its finished helpers were removed; a working agent is told which of its changes its run took (Amendment 178).\n'
