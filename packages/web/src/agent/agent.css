@@ -2736,6 +2736,8 @@ a.ag-files-p:focus-visible {
 .ag-command-note { color: var(--ink3); }
 .ag-command-report { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; padding: 6px; border: 1px solid var(--line); }
 .ag-command-report ul, .ag-command-report ol { padding-inline-start: 18px; list-style: revert; }
+/* A failed step's entry carries its last output lines: keep them as printed. */
+.ag-command-report li { white-space: pre-wrap; }
 
 /* Stack the inspector below the message pane when they cannot both fit across. */
 @media (max-width: 700px) {

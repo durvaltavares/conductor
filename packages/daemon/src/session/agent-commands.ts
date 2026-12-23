@@ -11,7 +11,7 @@ import { git, gitOk, listWorktrees } from '../workspace/git.js';
 import { projectRepo } from '../workspace/project-repo.js';
 import { WorkspaceStore } from '../workspace/store.js';
 import { commandHasWaitingAgent, projectCommand, reserveProjectCommand } from './command-lock.js';
-import { hasQueuedFinish, runTestCommand, TEST_TIMEOUT_MS } from './finish.js';
+import { hasQueuedFinish, outputTail, runTestCommand, TEST_TIMEOUT_MS } from './finish.js';
 import { listScheduled } from './schedule.js';
 import { agentsForJob, getAgent, getAgentPersona, getJob, getRerunPending, jobsForProject, listJobs, listProjects, pendingRequests } from './store.js';
 
@@ -20,6 +20,16 @@ const isProjectWide = (command: AgentCommand) => command === 'finalize-all' || c
 const deploys = (command: AgentCommand) => command === 'deploy' || command.endsWith('-deploy');
 const heads = (name: string) => `refs/heads/${name}`;
 const refuse = (message: string): never => { throw new BranchError(409, message); };
+
+/** How much of a failed step's output its report keeps: enough to say why it failed, not the whole run. */
+export const FAILED_OUTPUT_LINES = 40;
+
+/** A failed test, deploy or verify step in words, with the last of what it printed, so the report says why. */
+export function failedStep(title: string, result: { code: number | null; timedOut: boolean; error?: string; tail: string }): string {
+  const why = `${title} failed (${result.timedOut ? 'timeout' : `exit ${result.code ?? 'unknown'}`}).`;
+  const output = result.error ?? outputTail(result.tail, FAILED_OUTPUT_LINES);
+  return output.trim() ? `${why} Its last output:\n${output}` : why;
+}
 
 interface CommandOptions { release?: boolean; proposing?: boolean; cleanupAfter?: boolean }
 
@@ -261,7 +271,7 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
     const check = async (title: string, script: string, cwd: string, revision?: string) => {
       stage(title);
       const result = await runTestCommand(script, cwd, TEST_TIMEOUT_MS, revision);
-      if (result.code !== 0 || result.timedOut) refuse(`${title} failed (${result.timedOut ? 'timeout' : `exit ${result.code ?? 'unknown'}`}).`);
+      if (result.code !== 0 || result.timedOut) refuse(failedStep(title, result));
       say(`${title} passed.`);
     };
     if (!isCleanup(command) && command !== 'deploy' && plan.eligible.length === 0) refuse('There are no eligible branches to finalize.');

@@ -1,6 +1,6 @@
 import { deploymentKey, type AgentCommand, type CommandPlan, type CommandRun } from '@conductor/shared';
 import { WorkspaceStore } from '../workspace/store.js';
-import { recoverAgentCommands, readCommand, saveCommand } from './agent-commands.js';
+import { failedStep, recoverAgentCommands, readCommand, saveCommand } from './agent-commands.js';
 import { recoverReleaseRequests } from './release-requests.js';
 import { releaseScopeHeaders } from './release-scope.js';
 import { addActionGroup, addActionItem, assignActions, getActionItem, nextAction } from './actions.js';
@@ -767,11 +767,18 @@ async function main(): Promise<void> {
   check('a failed test prevents merge, push, deploy and cleanup', failed.state === 'failed' && commandOrigin() === beforeFailed &&
     !gitOk(commandRoot, 'show', 'main:cmd_failure.txt') && existsSync(commandWorktree('cmd_failure')));
   await setCommandTest(null);
-  await send('PATCH', '/api/settings', { settings: { [key]: JSON.stringify({ destination: 'fixture', command: 'exit 8', verify: 'exit 0' }) } });
+  await send('PATCH', '/api/settings', { settings: { [key]: JSON.stringify({ destination: 'fixture', command: `echo "release: on '(detached)', not 'main'" >&2; exit 8`, verify: 'exit 0' }) } });
   const badDeploy = await proposal('cmd_failure', 'finalize-deploy');
   const failedDeploy = await finishCommand('cmd_failure', (await launch('cmd_failure', badDeploy.body.confirmation)).body);
   check('failed deployment preserves worktrees and never runs verification or cleanup', failedDeploy.state === 'failed' &&
     failedDeploy.report.some((line) => line.includes('Pushed and verified')) && !failedDeploy.report.some((line) => line.startsWith('Verify deployment')) && existsSync(commandWorktree('cmd_failure')), JSON.stringify(failedDeploy));
+  check('a failed step\'s report keeps the last of what it printed, so it says why', failedDeploy.report.some((line) => /failed \(exit 8\)\. Its last output:\nrelease: on '\(detached\)', not 'main'$/.test(line)), JSON.stringify(failedDeploy.report));
+  check('a failed step that printed nothing reads as before', failed.report.some((line) => /failed \(exit 9\)\.$/.test(line)), JSON.stringify(failed.report));
+  const noisy = Array.from({ length: 60 }, (_, n) => `\x1b[31mline ${n + 1}\x1b[0m`).join('\n');
+  const lastLines = failedStep('Deploy x', { code: 2, timedOut: false, tail: noisy });
+  check('only the last 40 lines are kept, colours taken out', lastLines.includes('line 60') && lastLines.includes('line 21') && !lastLines.includes('line 20\n') && !lastLines.includes('\x1b'), lastLines.slice(0, 120));
+  check('a timeout and a shell that never started say so', failedStep('Verify x', { code: null, timedOut: true, tail: '' }) === 'Verify x failed (timeout).' &&
+    failedStep('Deploy x', { code: null, timedOut: false, error: 'spawn /bin/zsh ENOENT', tail: '' }).endsWith('Its last output:\nspawn /bin/zsh ENOENT'));
   owned('cmd_moved');
   await setCommandTest('echo concurrent >> cmd_moved.txt');
   const moves = await proposal('cmd_moved', 'finalize');
