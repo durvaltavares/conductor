@@ -884,6 +884,22 @@ async function main(): Promise<void> {
       (await requestTool(id, 'command_status', { id: ran.id }, 'cmd_one')).isError === true);
   }
 
+  // Amendment 249: an agent you let run releases autonomously asks no one, as a typed /release does.
+  owned('release_auto');
+  const setAuto = (on: boolean) => send<{ autonomy: { releaseAutonomous?: boolean } }>('POST', '/api/agents/agt_release_auto/autonomy', { autonomy: { releaseAutonomous: on } });
+  allowRelease('release_auto');
+  const autoOn = await setAuto(true);
+  check('Run releases autonomously is kept as the agent\'s, beside its release permissions', autoOn.status === 200 && autoOn.body.autonomy.releaseAutonomous === true &&
+    getAgent(db, 'agt_release_auto')?.autonomy.release?.deploy === true, JSON.stringify(autoOn.body));
+  const auto = await submitRelease('release_auto', 'command_finalize');
+  check('with it on, an agent\'s own release request is queued, with nothing in Needs You', auto.state === 'queued' &&
+    !alerts().list().some((alert) => alert.release?.id === auto.id), JSON.stringify(auto));
+  const autoDone = await terminal('release_auto', auto);
+  check('and runs by itself once its turn has ended', autoDone.state === 'done' && autoDone.report.some((line) => line.startsWith('Pushed and verified')), JSON.stringify(autoDone));
+  const autoOff = await setAuto(false);
+  check('turned off, it is not stored at all, and the release permissions stay', autoOff.status === 200 && !('releaseAutonomous' in autoOff.body.autonomy) &&
+    getAgent(db, 'agt_release_auto')?.autonomy.release?.deploy === true);
+
   owned('release_intent');
   allowRelease('release_intent');
   const releaseMessage = { text: '/release finalize', releaseRequestId: '01'.repeat(16) };

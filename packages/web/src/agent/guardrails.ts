@@ -1,0 +1,50 @@
+/**
+ * The composer's "enable all" (Amendment 249): every guardrail on in one change. Pure, so
+ * agent/verify.ts checks it; the composer passes its own pills and says which of the rest apply.
+ *
+ * On a Claude agent that is its tool pills (bash, write, web, MCP tools, git push); on Codex,
+ * whose tool rules are refused, Allow GitHub and Allow network instead. Where an agent may release,
+ * Allow Finalize, Allow Deploy and Allow Safe Cleanup, and Run releases autonomously. The
+ * interaction mode and the when-done steps are not guardrails and stay as they are.
+ */
+
+import type { Autonomy, ReleasePermission } from '@conductor/shared';
+
+export interface GuardrailPill {
+  on: (a: Autonomy) => boolean;
+  flip: (a: Autonomy, on: boolean) => Partial<Autonomy>;
+}
+
+/** Which of the guardrails outside the pills this agent has. */
+export interface GuardrailsOffered {
+  github: boolean;
+  network: boolean;
+  release: boolean;
+}
+
+const RELEASE_ALL: Partial<Record<ReleasePermission, true>> = { finalize: true, deploy: true, cleanup: true };
+
+/** The one autonomy change that turns every guardrail on: each pill flipped on in turn, then the rest. */
+export function enableAllPatch(a: Autonomy, pills: readonly GuardrailPill[], offered: GuardrailsOffered): Partial<Autonomy> {
+  let next: Autonomy = { ...a };
+  let patch: Partial<Autonomy> = {};
+  for (const p of pills) {
+    const change = p.flip(next, true);
+    patch = { ...patch, ...change };
+    next = { ...next, ...change };
+  }
+  return {
+    ...patch,
+    ...(offered.github ? { allowGithub: true } : {}),
+    ...(offered.network ? { allowNetwork: true } : {}),
+    ...(offered.release ? { release: { ...RELEASE_ALL }, releaseAutonomous: true } : {}),
+  };
+}
+
+/** Whether every guardrail it offers is on already, so "enable all" has nothing left to do. */
+export function everyGuardrailOn(a: Autonomy, pills: readonly GuardrailPill[], offered: GuardrailsOffered): boolean {
+  return pills.every((p) => p.on(a)) &&
+    (!offered.github || a.allowGithub === true) &&
+    (!offered.network || a.allowNetwork === true) &&
+    (!offered.release || (a.release?.finalize === true && a.release.deploy === true && a.release.cleanup === true && a.releaseAutonomous === true));
+}

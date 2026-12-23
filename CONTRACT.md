@@ -200,6 +200,31 @@ path; and precedence is `deny` > `defer` > `ask` > `allow`.
 because Amendment 148 was published first from another session. Their commit messages keep the
 old numbers.*
 
+### Amendment 249 — **Run releases autonomously, and ✓ enable all in an agent's guardrails**
+
+Asked 23 Dec: *"if I ask the agent to do it, why do i have to approve it again?"*, then *"add the button for
+'Run release autonomous' and give me a quick button to enable all the buttons in guardrails"*. An agent's
+release request (Action #26's Commands, as its Allow pills permit) always waited in Needs You for a
+one-time approval; only a `/release …` typed in the message box was queued at once.
+
+**Run releases autonomously** (`Autonomy.releaseAutonomous`, kept only when `true`) sits after the Allow
+pills in a Claude or Codex agent's guardrails. On, `requestRelease` (`session/release-requests.ts`) treats
+that agent's own requests as a typed `/release` is treated: `queued`, no approval card, run by
+`pumpReleaseRequests` once its job settles. Staged changes still ask, and the Allow pills still decide what
+it may request. Offered where the Allow pills are (not a helper, a reading role or plan mode), and always
+able to be turned off.
+
+**✓ enable all**, first in the guardrails, turns every guardrail on in one autonomy change
+(`agent/guardrails.ts`): on Claude each tool pill in turn (bash, write, web, MCP tools, git push); on Codex,
+whose tool rules are refused, Allow GitHub and Allow network; and where it may release, the three Allow pills
+and Run releases autonomously. Not the interaction mode or the when-done steps. Shut once every one is on.
+
+**Verified:** `session/verify-finish.ts`: the switch is kept beside the release permissions; with it on, an
+agent's own finalize is queued with nothing in Needs You and runs once its turn ends; off, it is not stored.
+`agent/verify.ts`: enable all flips each pill over the one before, adds the release permissions and the
+switch, never the mode or when done, nothing on Codex it refuses, nothing to release for an agent that may
+not; and the composer's placement and wording.
+
 ### Amendment 248 — **The Branches header links origin's web page**
 
 Asked 16 Dec: *"how do i show the url to the repo"*, in Conductor's UI. Nothing showed it: the Branches header said

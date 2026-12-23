@@ -350,6 +350,11 @@ export interface Autonomy {
   allowGithub?: boolean;
   /** One-shot release authorization is required separately. */
   release?: Partial<Record<import('./agent-commands.js').ReleasePermission, true>>;
+  /**
+   * Amendment 249. A release this agent asks for, within `release`, runs without your approval in
+   * Needs You, as one you typed as `/release …` does. Staged changes still ask. Absent when off.
+   */
+  releaseAutonomous?: boolean;
   /** Allow outbound shell networking for this Codex agent. Defaults to off. */
   allowNetwork?: boolean;
   /** SDK allowedTools. */

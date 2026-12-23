@@ -23,6 +23,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createElement } from 'react';
 import { localDayOf, type Agent, type Event, type FileNode } from '@conductor/shared';
+import type { Autonomy } from '@conductor/shared';
+import { enableAllPatch, everyGuardrailOn, type GuardrailPill } from './guardrails.js';
 import { hrefFor } from '../lib/nav.js';
 import { BUDGET_RAISES, budgetOf, parseBudget } from '../shell/autonomy.js';
 import { fileLinks, filesIn, linkablePath } from './links.js';
@@ -1395,6 +1397,37 @@ console.log('\n· one-shot agent commands');
   check('queued release receipts can be checked and canceled from Commands',
     commands.includes('commandId ?? runId') && commands.includes('Queued until the job is settled.') &&
     commands.includes('Cancel release request'));
+}
+
+console.log('\n· enable all, and run releases autonomously (Amendment 249)');
+{
+  // Two of the composer's own kinds of pill: an allow rule (bash) and a deny rule (write).
+  const allowBash: GuardrailPill = {
+    on: (a) => a.allowedTools.includes('Bash'),
+    flip: (a, on) => ({ allowedTools: on ? [...a.allowedTools.filter((t) => t !== 'Bash'), 'Bash'] : a.allowedTools.filter((t) => t !== 'Bash') }),
+  };
+  const allowWrite: GuardrailPill = {
+    on: (a) => !a.disallowedTools.includes('Edit'),
+    flip: (a, on) => ({ disallowedTools: on ? a.disallowedTools.filter((t) => t !== 'Edit') : [...a.disallowedTools, 'Edit'] }),
+  };
+  const closed: Autonomy = { mode: 'acceptEdits', allowedTools: ['Read'], disallowedTools: ['Edit', 'Bash(git push:*)'], budgetUsd: null, whenDone: { commit: true } };
+  const claudeOffer = { github: false, network: false, release: true };
+  const all = enableAllPatch(closed, [allowBash, allowWrite], claudeOffer);
+  check('Claude: every pill on in one change, each over the one before', JSON.stringify(all.allowedTools) === '["Read","Bash"]' && JSON.stringify(all.disallowedTools) === '["Bash(git push:*)"]', JSON.stringify(all));
+  check('and the three release permissions, with releases run autonomously', JSON.stringify(all.release) === '{"finalize":true,"deploy":true,"cleanup":true}' && all.releaseAutonomous === true);
+  check('not the mode or when done, and nothing a Claude agent is refused', !('mode' in all) && !('whenDone' in all) && !('allowGithub' in all) && !('allowNetwork' in all));
+  check('before, not every guardrail is on; after, every one is', !everyGuardrailOn(closed, [allowBash, allowWrite], claudeOffer) && everyGuardrailOn({ ...closed, ...all }, [allowBash, allowWrite], claudeOffer));
+  const codexAll = enableAllPatch({ ...closed, mode: 'default' }, [], { github: true, network: true, release: true });
+  check('Codex: no tool rules, which it refuses; GitHub and network instead', !('allowedTools' in codexAll) && !('disallowedTools' in codexAll) && codexAll.allowGithub === true && codexAll.allowNetwork === true && codexAll.releaseAutonomous === true);
+  const helper = enableAllPatch(closed, [allowBash], { github: false, network: false, release: false });
+  check('an agent that may not release gets no release permissions from it', !('release' in helper) && !('releaseAutonomous' in helper) && everyGuardrailOn({ ...closed, ...helper }, [allowBash], { github: false, network: false, release: false }));
+  check('autonomous alone is not every guardrail: the Allow pills must be on too', !everyGuardrailOn({ ...closed, ...all, release: { deploy: true } }, [allowBash, allowWrite], claudeOffer));
+
+  const comp = readFileSync(new URL('./composer.tsx', import.meta.url), 'utf8');
+  check('the composer: ✓ enable all leads the guardrails, shut once every one is on', /<span className="ui-lab">guardrails<\/span>\}\s*<button\s+type="button"\s+className="ag-pill ag-allon"\s+disabled=\{policy\.busy \|\| allGuardrails\}/.test(comp) && /onClick=\{\(\) => void enableAll\(\)\}/.test(comp) && /✓ enable all/.test(comp));
+  check('it sends one change over its own pills, none on Codex', /const guardPills = codex \? \[\] : PILLS;/.test(comp) && /const patch = enableAllPatch\(autonomy, guardPills, offered\);/.test(comp) && /setAutonomy\(agent\.id, \{ autonomy: patch \}\)/.test(comp));
+  check('Run releases autonomously sits after the Allow pills, saying what it skips and what still asks', /RELEASE_PERMISSIONS\[key\]\}<\/button>\s*\)\)\}\s*\{\(claude \|\| codex\) && \(\s*<button[^>]*className=\{`ag-pill\$\{autonomy\.releaseAutonomous/.test(comp) && /Run releases autonomously<\/button>/.test(comp) && /Staged changes still ask\./.test(comp));
+  check('and offered only where an agent may release, though always able to be turned off', /release: \(claude \|\| codex\) && !agent\.parentId && autonomy\.mode !== 'plan' && !isReadOnlyRole\(agent\.role\),/.test(comp) && /disabled=\{policy\.busy \|\| \(!offered\.release && autonomy\.releaseAutonomous !== true\)\}/.test(comp));
 }
 
 console.log(
