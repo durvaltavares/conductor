@@ -169,6 +169,7 @@ function parseAutonomy(raw: unknown): Autonomy {
     ...(['finalize', 'deploy', 'cleanup'].some((key) => release[key] === true) ? {
       release: Object.fromEntries(['finalize', 'deploy', 'cleanup'].filter((key) => release[key] === true).map((key) => [key, true])),
     } : {}),
+    ...(a['releaseAutonomous'] === true ? { releaseAutonomous: true } : {}),
     allowedTools: list(a['allowedTools']),
     disallowedTools: list(a['disallowedTools']),
     budgetUsd: typeof budget === 'number' && Number.isFinite(budget) && budget > 0 ? budget : null,

@@ -59,6 +59,7 @@ import {
 } from '../spawn/autonomy.js';
 import { queueWhenDone, restoreFolder, scheduleMessage, sendMessage, sentText, setAutonomy, setModel, useCommand, type Notice } from './endpoints.js';
 import { LaterRow, RepeatRow, ScheduledList, whenDoneLabel, whenDoneRefusal } from './scheduled.js';
+import { enableAllPatch, everyGuardrailOn, type GuardrailsOffered } from './guardrails.js';
 import { saveRecurringMessage } from '../fleet/endpoints.js';
 import { fmtWhen } from '../lib/when.js';
 import { agentPairWords } from '../shell/spend.js';
@@ -573,6 +574,29 @@ export function Composer({ agent }: { agent: Agent }) {
   // Its name, as the navigator and its tab show it (Amendment 232).
   const label = useAgentLabel(agent);
   const codexReadOnly = codex && autonomy.mode === 'plan';
+  // Amendment 249: what "enable all" turns on here, and the release switch beside the Allow pills.
+  const offered: GuardrailsOffered = {
+    github: codex && caps.githubTools === true,
+    network: codex && !codexReadOnly,
+    release: (claude || codex) && !agent.parentId && autonomy.mode !== 'plan' && !isReadOnlyRole(agent.role),
+  };
+  const guardPills = codex ? [] : PILLS;
+  const allGuardrails = everyGuardrailOn(autonomy, guardPills, offered);
+  const enableAll = async (): Promise<void> => {
+    const patch = enableAllPatch(autonomy, guardPills, offered);
+    setDraft({ ...autonomy, ...patch });
+    const ok = await policy.run('Enabling every guardrail', () => setAutonomy(agent.id, { autonomy: patch }),
+      (r) => appliesSays('tools', agent.status === 'working', r.appliesTo));
+    if (!ok) setDraft(null);
+  };
+  const toggleReleaseAutonomous = async (): Promise<void> => {
+    const releaseAutonomous = autonomy.releaseAutonomous !== true;
+    setDraft({ ...autonomy, releaseAutonomous });
+    const ok = await policy.run(releaseAutonomous ? 'Letting its releases run unasked' : 'Asking before its releases again',
+      () => setAutonomy(agent.id, { autonomy: { releaseAutonomous } }),
+      releaseAutonomous ? 'Its release requests now run without your approval.' : 'Its release requests wait for your approval again.');
+    if (!ok) setDraft(null);
+  };
   const modes: ModeDef[] = codex
     ? CODEX_MODES.filter((m) => codexReadOnly ? m.id === 'plan' : m.id !== 'plan')
       .map(({ id, label, hint, warn }) => ({ id, label, says: warn ?? hint, ...(warn ? { danger: true } : {}) }))
@@ -686,6 +710,15 @@ export function Composer({ agent }: { agent: Agent }) {
           {open && (
           <>
           {!codex && <span className="ui-lab">guardrails</span>}
+          <button
+            type="button"
+            className="ag-pill ag-allon"
+            disabled={policy.busy || allGuardrails}
+            title={allGuardrails ? 'Every guardrail is on.' : `Turn every guardrail on at once: ${codex ? 'Allow GitHub and Allow network' : 'bash, write, web, MCP tools and git push'}${offered.release ? ', Allow Finalize, Allow Deploy and Allow Safe Cleanup, and Run releases autonomously' : ''}. The interaction mode and when done stay as they are.`}
+            onClick={() => void enableAll()}
+          >
+            ✓ enable all
+          </button>
           {codex && (
             <button
               type="button"
@@ -705,6 +738,15 @@ export function Composer({ agent }: { agent: Agent }) {
               title="Requires one-shot consent for the exact release plan."
               onClick={() => void toggleRelease(key)}>{RELEASE_PERMISSIONS[key]}</button>
           ))}
+          {(claude || codex) && (
+            <button type="button" className={`ag-pill${autonomy.releaseAutonomous ? ' is-on' : ''}`}
+              aria-pressed={autonomy.releaseAutonomous === true}
+              disabled={policy.busy || (!offered.release && autonomy.releaseAutonomous !== true)}
+              title={autonomy.releaseAutonomous
+                ? 'On: a finalize, deploy or cleanup this agent asks for, within its Allow pills, runs with no approval in Needs You, as a /release you type does. Staged changes still ask.'
+                : 'Let this agent run the releases its Allow pills permit without asking you first, as a /release you type does. Staged changes still ask.'}
+              onClick={() => void toggleReleaseAutonomous()}>Run releases autonomously</button>
+          )}
           {codex && !codexReadOnly && (
             <button
               type="button"

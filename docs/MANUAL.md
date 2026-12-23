@@ -749,6 +749,11 @@ from then on, for the project; a different command still asks.
 | **when done:** commit · test · merge · push · clean up | Five steps a job on a branch of its own does by itself once it is done, each off by default; see "When a job finishes" (§3). **commit** commits what's left uncommitted; **test** runs the project's test command (set on its Fleet card's **Edit**: greyed, **set a test command on the project's Edit first**, until it has one); **merge** merges into the target only when the merge is clean; **push** pushes, never force-pushing; **clean up** removes the folder and the branch once merged, never an unmerged branch and never the agent. In Spawn they are greyed for **in place** (**main**), which makes no folder of its own, and on the Agent screen for any job without a worktree of its own. |
 | **⏱ budget per agent per day $** | What each agent may spend **per day**, $25 by default: it counts what the agent spends today and starts again at zero at midnight, your machine's. Leave it empty for no limit. Past it the agent keeps working and Needs You warns; nothing stops it, however far past it goes. See §6. |
 
+On a running agent, **✓ enable all** at the start of its guardrails turns every one on in a single
+change: its tool pills (on Codex, **Allow GitHub** and **Allow network**) and, where it may release,
+**Allow Finalize**, **Allow Deploy**, **Allow Safe Cleanup** and **Run releases autonomously**. Its
+interaction mode and **when done:** steps stay as they are. It is shut once every one is on.
+
 Whether file edits go ahead unattended is now set by the interaction mode above
 (**auto-accept edits**), not by a pill.
 
@@ -2199,6 +2204,9 @@ Claude and Codex agents can request these operations after you enable **Allow Fi
 **Allow Deploy**, or **Allow Safe Cleanup** in Spawn or the agent's settings. Each permission is
 off by default. Ask in chat or assign a release Action. **Needs You** shows a one-time approval
 with the exact source, integration target, destination, and staged paths when applicable.
+**Run releases autonomously**, beside the Allow pills in the agent's guardrails, skips that approval:
+a release the agent asks for, within what its Allow pills permit, runs as soon as its job settles,
+as a `/release` you type does. Staged changes still ask. Off by default.
 The request waits until the job finishes. A changed scope or an interrupted run requires a fresh
 plan. Read the outcome in the agent's **Commands** report or the originating Action.
 

@@ -107,6 +107,9 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   if (original) return readCommand(db, agentId, String(original.receipt))!;
   const denied = releasePermitted(agent, requested.command, requested.cleanupAfter);
   if (denied) return fail(denied);
+  // Runs without an approval in Needs You: one you typed as `/release …`, or any of an agent you let
+  // run releases autonomously (Amendment 249). Staged changes still ask either way.
+  const unasked = trustedMessage !== undefined || agent.autonomy.releaseAutonomous === true;
   const current = nextAction(db, agentId, undefined, false);
   const action = current.kind === 'item' && current.again ? getActionItem(db, current.item.id) : undefined;
   const revision = action && actionRevision(action);
@@ -130,7 +133,7 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
     if (existing.agent_id === agentId && existing.scope_hash === fingerprint) {
       const run = readCommand(db, agentId, existing.id)!;
       recordMessage(existing.id);
-      if (trustedMessage && run.state === 'awaiting_approval' &&
+      if (unasked && run.state === 'awaiting_approval' &&
           Date.now() - existing.created_at <= TTL && !run.plan.eligible.some((item) => item.stagedPaths)) {
         validateAction(db, existing);
         run.state = 'queued';
@@ -140,7 +143,7 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
     }
     return fail('This project already has a different release request. Review or cancel its receipt before requesting another scope.');
   }
-  const state = trustedMessage && !prepared.plan.eligible.some((item) => item.stagedPaths) ? 'queued' : 'awaiting_approval';
+  const state = unasked && !prepared.plan.eligible.some((item) => item.stagedPaths) ? 'queued' : 'awaiting_approval';
   const run: CommandRun = { id: randomUUID(), plan: prepared.plan, state, current: null, report: [] };
   db.exec('SAVEPOINT release_request');
   try {
