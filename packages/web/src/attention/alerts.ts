@@ -205,6 +205,8 @@ export function alertActions(alert: Alert, agents: readonly Agent[]): AlertActio
       ];
     }
 
+    case 'release_approval':
+      return open;
     case 'turn_manual':
       return [
         { id: 'complete_step', alertId: alert.id },

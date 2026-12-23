@@ -46,6 +46,10 @@ const agentPath = (agentId: string, verb: string) =>
   `/api/agents/${encodeURIComponent(agentId)}/${verb}`;
 
 export function sendMessage(agentId: string, body: SendMessageRequest): Promise<SendMessageResponse> {
+  if (!body.synthetic && body.text.trim().startsWith('/release ') && !body.releaseRequestId) {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    body = { ...body, releaseRequestId: Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('') };
+  }
   return api(agentPath(agentId, 'message'), { method: 'POST', body });
 }
 
@@ -54,6 +58,7 @@ export const SLOT_WAIT_TEXT = 'Waiting for a slot: it goes when one frees.';
 
 /** The notice for a sent message: the slot wait when it waits, else `otherwise`. */
 export function sentText(r: SendMessageResponse, otherwise = ''): string {
+  if (r.command) return r.command.state === 'awaiting_approval' ? 'Review the release plan in Needs You.' : `Release request ${r.command.state}. Open Commands for its report.`;
   return r.delivery === 'queued' ? SLOT_WAIT_TEXT : otherwise;
 }
 

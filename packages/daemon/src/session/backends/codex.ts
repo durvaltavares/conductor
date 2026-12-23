@@ -2,6 +2,7 @@
 import { TURN_OUTCOME_INSTRUCTIONS } from '../turn-outcome.js';
 import type { Autonomy, CodexUsageResponse, CodexUsageWindow, EventPayload, PermissionSuggestion } from '@conductor/shared';
 import { DEFAULT_PORT } from '@conductor/shared';
+import { releaseScopeHeaders } from '../release-scope.js';
 import { arbiter } from '../../arbiter/index.js';
 import { broadcastSpend } from '../../daily.js';
 import type { Db } from '../../db/index.js';
@@ -235,8 +236,11 @@ export class CodexBackend implements AgentBackend {
             // The supervisor scopes Actions, helpers and hand_off at the same endpoint Claude uses.
             conductor: {
               url: conductorTools(scope.agentId),
-              enabled: scope.actions === true,
-              ...(process.env['CONDUCTOR_TOKEN'] ? { http_headers: { authorization: `Bearer ${process.env['CONDUCTOR_TOKEN']}` } } : {}),
+              enabled: scope.actions === true || scope.release === true,
+              ...(process.env['CONDUCTOR_TOKEN'] || scope.release ? { http_headers: {
+                ...(process.env['CONDUCTOR_TOKEN'] ? { authorization: `Bearer ${process.env['CONDUCTOR_TOKEN']}` } : {}),
+                ...(scope.release ? releaseScopeHeaders(scope.agentId) : {}),
+              } } : {}),
               default_tools_approval_mode: 'approve',
               tool_timeout_sec: 60,
             },

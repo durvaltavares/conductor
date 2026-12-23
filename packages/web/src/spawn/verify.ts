@@ -2075,6 +2075,11 @@ console.log('\nDevelopment modes');
   }
   check('moving to Manual restores its own helper setting and moving to Fast clears Parallel helpers',
     developmentOrdinaryHelpers(null, manualHelpers) === manualHelpers && Object.keys(developmentOrdinaryHelpers('fast', manualHelpers)).length === 0);
+  const spawn = readFileSync(new URL('./route.tsx', import.meta.url), 'utf8');
+  check('release permissions start off and are carried separately on an exclusive worktree launch',
+    spawn.includes('useState<Partial<Record<ReleasePermission, true>>>({})') &&
+    spawn.includes('ownsFolder && preset.roles.length === 1') &&
+    spawn.includes('autonomy: { ...spec.autonomy, release }'));
   check('model validation catches missing leads and workers and allows deliberate catalog picks',
     unavailableDevelopmentModels(['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-sol'], ['gpt-6.3-astra']).join() === 'gpt-6.2-sol' &&
     unavailableDevelopmentModels(['gpt-6.2-sol'], ['gpt-6.2-sol']).length === 0);

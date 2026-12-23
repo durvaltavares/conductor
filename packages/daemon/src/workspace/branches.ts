@@ -830,7 +830,7 @@ interface Deleted {
  * dirty folder itself too), `git worktree prune`, and `git branch -d -- <name>` (never `-D`).
  * Nothing here talks to a remote.
  */
-async function checkDelete(repo: BranchRepo, state: BranchesResponse, name: string, jobsMode: 'refuse' | 'forget' | 'keep') {
+async function checkDelete(repo: BranchRepo, state: BranchesResponse, name: string, jobsMode: 'refuse' | 'forget' | 'keep', preparingJobId?: string) {
   const b = known(state, name);
   const target = state.target;
   if (b.isTarget) throw new BranchError(409, `${b.name} is the branch everything is compared with; it isn't deleted here`);
@@ -868,8 +868,9 @@ async function checkDelete(repo: BranchRepo, state: BranchesResponse, name: stri
   // The jobs it belongs to: by branch, and any whose folder is the one that would go.
   const jobs = repo.jobs.jobs().filter((j) => j.branch === b.name || (path !== null && j.worktreePath === path));
   if (b.jobId && !jobs.some((j) => j.id === b.jobId)) jobs.push({ id: b.jobId, branch: b.name, worktreePath: path ?? '', live: b.live });
+  const ownPreview = jobsMode === 'keep' && jobs.length === 1 && jobs[0]?.id === preparingJobId;
   const live = jobs.find((j) => j.live);
-  if (b.live || live) {
+  if (!ownPreview && (b.live || live)) {
     throw new BranchError(409, `an agent is working on ${b.name}${live ? ` (job ${live.id})` : ''}; wait for it to finish or stop it`);
   }
   const owner = jobs[0];
@@ -880,7 +881,7 @@ async function checkDelete(repo: BranchRepo, state: BranchesResponse, name: stri
     if (jobs.length !== 1 || (path !== null && jobs[0]?.worktreePath !== path)) {
       throw new BranchError(409, `${name} has no exclusive disposable job worktree`);
     }
-    if (repo.jobs.disposable && !repo.jobs.disposable(jobs[0]!)) throw new BranchError(409, `${name} has pending work or uncertain workspace provenance`);
+    if (!ownPreview && repo.jobs.disposable && !repo.jobs.disposable(jobs[0]!)) throw new BranchError(409, `${name} has pending work or uncertain workspace provenance`);
     if (path) await checkDisposableWorktree(path);
   }
   return { b, path, cwd, jobs };
@@ -901,8 +902,8 @@ export async function checkDisposableWorktree(path: string): Promise<void> {
   if (await git(path, ['clean', '-n', '-d', '-x'])) throw new BranchError(409, `${path} contains files or directories outside the commit`);
 }
 
-export async function previewSafeCleanup(repo: BranchRepo, branch: string): Promise<void> {
-  await checkDelete(repo, await listBranches(repo), branch, 'keep');
+export async function previewSafeCleanup(repo: BranchRepo, branch: string, preparingJobId?: string): Promise<void> {
+  await checkDelete(repo, await listBranches(repo), branch, 'keep', preparingJobId);
 }
 
 async function deleteOne(repo: BranchRepo, state: BranchesResponse, name: string, jobsMode: 'refuse' | 'forget' | 'keep', guard?: () => Promise<void>): Promise<Deleted> {

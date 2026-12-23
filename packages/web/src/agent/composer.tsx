@@ -27,6 +27,7 @@ import { openProject } from '../shell/nav.js';
 import { replyBarLine, replyBarWords } from './replybar.js';
 import { useEffect, useMemo, useState } from 'react';
 import { HELPER_NOT_SCHEDULED, WHEN_DONE_LABELS, WHEN_DONE_STEPS, everyWords, normaliseAutonomy, spentOn, stepsOn, whenDoneOf, type Agent, type Autonomy, type EffortLevel, type Every, type RecurringJob, type SendMessageResponse, type WhenDone, type WhenDoneStep } from '@conductor/shared';
+import { RELEASE_PERMISSIONS, isReadOnlyRole, type ReleasePermission } from '@conductor/shared';
 import { BUDGET_RAISES, budgetOf, parseBudget, type Budget } from '../shell/autonomy.js';
 import { Chevron, ModelSelect, ProviderModelSelect, fmtMoney } from '../shell/ui.js';
 import { modelProblem, shortModel, useModels } from '../lib/models.js';
@@ -423,6 +424,16 @@ export function Composer({ agent }: { agent: Agent }) {
     if (!ok) setDraft(null);
   };
 
+  const toggleRelease = async (permission: ReleasePermission): Promise<void> => {
+    const release = { ...autonomy.release };
+    if (release[permission]) delete release[permission];
+    else release[permission] = true;
+    setDraft({ ...autonomy, release });
+    const ok = await policy.run(`Changing ${RELEASE_PERMISSIONS[permission]}`,
+      () => setAutonomy(agent.id, { autonomy: { release } }), 'Release permission saved.');
+    if (!ok) setDraft(null);
+  };
+
   const pickMode = async (mode: Autonomy['mode']) => {
     if (mode === autonomy.mode) return;
     setDraft({ ...autonomy, mode });
@@ -687,6 +698,13 @@ export function Composer({ agent }: { agent: Agent }) {
               Allow GitHub
             </button>
           )}
+          {(claude || codex) && (Object.keys(RELEASE_PERMISSIONS) as ReleasePermission[]).map((key) => (
+            <button key={key} type="button" className={`ag-pill${autonomy.release?.[key] ? ' is-on' : ''}`}
+              aria-pressed={autonomy.release?.[key] === true}
+              disabled={policy.busy || Boolean(agent.parentId) || autonomy.mode === 'plan' || isReadOnlyRole(agent.role)}
+              title="Requires one-shot consent for the exact release plan."
+              onClick={() => void toggleRelease(key)}>{RELEASE_PERMISSIONS[key]}</button>
+          ))}
           {codex && !codexReadOnly && (
             <button
               type="button"

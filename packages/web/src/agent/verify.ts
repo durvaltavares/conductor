@@ -1383,11 +1383,18 @@ console.log('\n· one-shot agent commands');
     composer.indexOf('<AgentCommands') > composer.indexOf('{WHEN_DONE_PILLS.map') &&
     !/setAutonomy|sendMessage|shell command/.test(commands));
   check('project-wide scopes are shown before the confirmation and the final report remains visible',
-    /<Scope plan=\{selection.plan\}/.test(commands) && /Confirm \{COMMAND_LABELS/.test(commands) &&
+    /<CommandScope plan=\{selection.plan\}/.test(commands) && /Confirm \{COMMAND_LABELS/.test(commands) &&
     /aria-label="Command report"/.test(commands));
   check('protected actions use dedicated plan, execution and progress endpoints',
     endpoints.includes('commands/plan') && endpoints.includes('commands/${encodeURIComponent(id)}') &&
     /isReadOnlyRole/.test(commands) && /deploymentKey/.test(commands) && /submitting.current/.test(commands));
+  const alert = source('../attention/AlertCard.tsx');
+  check('release permissions are separate and Needs You displays the exact plan for one decision',
+    composer.includes('RELEASE_PERMISSIONS') && composer.includes('autonomy: { release }') &&
+    alert.includes('<CommandScope plan={alert.release.plan}') && alert.includes('Approve once'));
+  check('queued release receipts can be checked and canceled from Commands',
+    commands.includes('commandId ?? runId') && commands.includes('Queued until the job is settled.') &&
+    commands.includes('Cancel release request'));
 }
 
 console.log(

@@ -126,6 +126,16 @@ function assertAcyclic(graph: ItemRow[]): void {
   for (const number of edges.keys()) visit(number);
 }
 
+const releaseTable = new WeakSet<Db>();
+function releaseReceipt(db: Db, id: string): ActionItem['release'] {
+  if (!releaseTable.has(db)) {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'release_requests'").get()) return;
+    releaseTable.add(db);
+  }
+  const release = db.prepare('SELECT id, agent_id AS agentId, state FROM release_requests WHERE action_id = ? ORDER BY rowid DESC LIMIT 1').get(id);
+  return release as ActionItem['release'];
+}
+
 const toItem = (db: Db, r: ItemRow, project?: ItemRow[]): ActionItem => ({
   id: r.id,
   groupId: r.group_id,
@@ -136,6 +146,7 @@ const toItem = (db: Db, r: ItemRow, project?: ItemRow[]): ActionItem => ({
   status: r.status,
   ...(agentThere(db, r.agent_id) ? { agentId: r.agent_id } : {}),
   ...(r.close_summary ? { closeSummary: r.close_summary } : {}),
+  release: releaseReceipt(db, r.id),
   ...(r.blocked_reason ? { blockedReason: r.blocked_reason } : {}),
   ...(r.dependencies ? {
     dependencies: JSON.parse(r.dependencies) as ActionDependencies,

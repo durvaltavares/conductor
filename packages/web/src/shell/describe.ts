@@ -490,6 +490,8 @@ export function alertTitle(alert: Alert, agents: readonly Agent[]): { head: stri
   const who = alert.agentIds.map((id) => agents.find((a) => a.id === id)?.role ?? id);
   const one = agents.find((a) => a.id === alert.agentIds[0]);
   switch (alert.kind) {
+    case 'release_approval':
+      return { head: one?.name || who[0] || 'Agent', subject: 'requests a scoped release command' };
     case 'turn_manual':
     case 'turn_unresolved':
     case 'turn_complete':
@@ -582,6 +584,8 @@ export function alertTitle(alert: Alert, agents: readonly Agent[]): { head: stri
 /** A word or two for where there is no room for the sentence: the top bar. */
 export function alertWord(alert: Pick<Alert, 'kind' | 'cause' | 'gaveUp' | 'late' | 'waiting' | 'provider'>): string {
   switch (alert.kind) {
+    case 'release_approval':
+      return 'review release plan';
     case 'turn_manual':
       return 'waiting for a user action';
     case 'turn_unresolved':

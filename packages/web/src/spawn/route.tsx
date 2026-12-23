@@ -79,7 +79,7 @@ import {
   type RoleModels,
 } from './presets.js';
 import { useIsRepo } from './browse.js';
-import { HELPERS_MAX } from '@conductor/shared';
+import { HELPERS_MAX, RELEASE_PERMISSIONS, type ReleasePermission } from '@conductor/shared';
 import { DEVELOPMENT_MODES, developmentCodexModel, developmentOrdinaryHelpers, developmentPreset, parallelClaudeModel, preferredDevelopment, unavailableDevelopmentModels, type DevelopmentMode } from './development.js';
 import { launchDefaults } from './defaults.js';
 import { readSetting, useSetting, writeSetting } from '../lib/settings.js';
@@ -338,6 +338,7 @@ function SpawnForm() {
   const [codexChoice, setCodexMode] = useState<Autonomy['mode'] | null>(null);
   const codexMode = codexChoice ?? (mode === 'plan' || mode === 'dontAsk' ? mode : 'default');
   const [allowGithub, setAllowGithub] = useState(false);
+  const [release, setRelease] = useState<Partial<Record<ReleasePermission, true>>>({});
   /** The exact id picked per role. A role with none keeps its preset's tier — the default. */
   const [ownPicks, setPicks] = useState<RoleModels>(() =>
     start.model ? pickAll(presetById(start.preset), start.model) : {},
@@ -643,10 +644,16 @@ function SpawnForm() {
   );
   const codexPipeline = codex && (codexOrchestrated || presetId === 'full' || preset.roles.some((r) => r.dependsOnRoles?.length));
   const fullCheck = thorough ? selected?.testCommand?.trim() : null;
+  const releaseAvailable = (claude || codex) && ownsFolder && preset.roles.length === 1;
   const specs = useMemo(
     () => specsOn(
       toAgentSpecs(preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll)
-        .map((spec) => fullCheck ? { ...spec, brief: `${spec.brief ?? ''} The project test command is: ${fullCheck}` } : spec),
+        .map((spec) => ({
+          ...spec,
+          ...(fullCheck ? { brief: `${spec.brief ?? ''} The project test command is: ${fullCheck}` } : {}),
+          ...(releaseAvailable && spec.autonomy.mode !== 'plan' && Object.keys(release).length ?
+            { autonomy: { ...spec.autonomy, release } } : {}),
+        })),
       codexPipeline ? {
         ...launchOn,
         roleModels: guided ? undefined : codexModels,
@@ -654,7 +661,7 @@ function SpawnForm() {
         helperRoleModels: Object.fromEntries(listed.map((r) => [r.id, r.codexModel])),
       } : launchOn,
     ),
-    [preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll, launchOn, codexPipeline, guided, codexModels, engineCatalog, fullCheck],
+    [preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll, launchOn, codexPipeline, guided, codexModels, engineCatalog, fullCheck, release, releaseAvailable],
   );
   /** The "every role" picker's value: the id every row runs on, or "" for per role. */
   const every = commonPick(preset, picks, tiers);
@@ -1539,6 +1546,17 @@ function SpawnForm() {
               Allow GitHub
             </button>
           )}
+          {(claude || codex) && (Object.keys(RELEASE_PERMISSIONS) as ReleasePermission[]).map((key) => (
+            <button key={key} type="button" className="sp-pill" aria-pressed={release[key] === true}
+              disabled={!releaseAvailable || shownMode === 'plan'}
+              title={releaseAvailable ? 'Requires one-shot consent for the exact release plan.' : 'Requires one agent in its own worktree.'}
+              onClick={() => setRelease((current) => {
+                const next = { ...current };
+                if (next[key]) delete next[key];
+                else next[key] = true;
+                return next;
+              })}>{RELEASE_PERMISSIONS[key]}</button>
+          ))}
           {!codex && PILLS.map((p) => {
             const on = pills[p.id] === true;
             const warns = p.interruptsWhenOff === true && !on;

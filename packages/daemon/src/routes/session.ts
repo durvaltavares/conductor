@@ -92,6 +92,9 @@ import {
 import { LaunchBranchError } from '../workspace/worktree.js';
 import { STACKS_KEY, stacksLimit } from '../slots.js';
 import { recoverFinishes } from '../session/finish.js';
+import { directRelease, requestRelease } from '../session/release-requests.js';
+import { RELEASE_SCOPE_HEADER } from '../session/release-scope.js';
+import { BranchError } from '../workspace/branches.js';
 import {
   FolderGoneError,
   HandOffRefusedError,
@@ -157,11 +160,15 @@ function parseAutonomy(raw: unknown): Autonomy {
   // Amendment 219: only `true` turns a step on; anything else is off, and none on is left out.
   // A body from before it, `mergeWhenDone: true`, is merge and clean up (`whenDoneOf`).
   const whenDone = whenDoneFrom(whenDoneOf({ whenDone: a['whenDone'] as WhenDone | undefined, mergeWhenDone: a['mergeWhenDone'] }));
+  const release = asRecord(a['release']);
 
   return {
     mode,
     ...(a['allowGithub'] === true ? { allowGithub: true } : {}),
     ...(a['allowNetwork'] === true ? { allowNetwork: true } : {}),
+    ...(['finalize', 'deploy', 'cleanup'].some((key) => release[key] === true) ? {
+      release: Object.fromEntries(['finalize', 'deploy', 'cleanup'].filter((key) => release[key] === true).map((key) => [key, true])),
+    } : {}),
     allowedTools: list(a['allowedTools']),
     disallowedTools: list(a['disallowedTools']),
     budgetUsd: typeof budget === 'number' && Number.isFinite(budget) && budget > 0 ? budget : null,
@@ -1216,13 +1223,26 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
     if (!body.text || typeof body.text !== 'string' || !body.text.trim()) {
       return fail(reply, 400, 'text is required');
     }
-    if (!getAgent(db, req.params.agentId)) return fail(reply, 404, 'no such agent');
+    const agent = getAgent(db, req.params.agentId);
+    if (!agent) return fail(reply, 404, 'no such agent');
     try {
-      const result = sup.sendMessage(req.params.agentId, body.text.trim(), body.synthetic === true);
+      const message = body.text.trim();
+      const release = body.synthetic !== true && directRelease(message);
+      if (release) {
+        if (req.headers[RELEASE_SCOPE_HEADER] !== undefined) return fail(reply, 403, 'Send the release request from the Conductor message box.');
+        const key = body.releaseRequestId;
+        if (typeof key !== 'string' || !/^[0-9a-f]{32}$/.test(key)) return fail(reply, 400, 'Send the release request from the Conductor message box.');
+        const command = await requestRelease(db, agent.id, release, key);
+        eventLog().emit({ agentId: agent.id, projectId: agent.projectId, jobId: agent.jobId },
+          { kind: 'user_text', text: `${message}\nRelease receipt ${command.id} (${command.state}).` });
+        return reply.send({ ok: true, delivery: 'queued', command });
+      }
+      const result = sup.sendMessage(agent.id, message, body.synthetic === true);
       return reply.send({ ok: true, delivery: result });
     } catch (err) {
       // A folder that's gone says so in a sentence to show, with what recreates it (Amendment 199).
       if (err instanceof FolderGoneError) return folderRefused(reply, 'could not deliver message', err);
+      if (err instanceof BranchError) return fail(reply, err.status, err.message);
       return fail(reply, 409, 'could not deliver message', String(err));
     }
   });

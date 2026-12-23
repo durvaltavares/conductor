@@ -97,6 +97,8 @@ export interface RunnerScope {
    * OpenRouter). Every agent's run has them.
    */
   actions?: boolean;
+  /** Claude and Codex use the same scoped command endpoint. */
+  release?: boolean;
   model: string;
   autonomy: Autonomy;
   /**

@@ -22,8 +22,12 @@
  */
 
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { SEND_BACKS_MAX } from '@conductor/shared';
+import { RELEASE_TOOLS, SEND_BACKS_MAX, type ReleaseTool } from '@conductor/shared';
+import { openDb } from '../db/index.js';
 import { ACTION_DECISION_INSTRUCTIONS } from '../session/actions.js';
+import { callReleaseTool } from '../session/release-requests.js';
+import { ownsReleaseScope, RELEASE_SCOPE_HEADER } from '../session/release-scope.js';
+import { BranchError } from '../workspace/branches.js';
 import { supervisor } from '../session/supervisor.js';
 
 interface RpcRequest {
@@ -49,6 +53,15 @@ export const ACTION_GROUP_DELETE = 'action_group_delete';
 const ACTION_TOOLS = new Set([ACTIONS_LIST, ACTION_ADD, ACTION_UPDATE, ACTION_NEXT, ACTION_CLOSE, ACTION_BLOCKED, ACTION_DELETE, ACTION_GROUP_DELETE]);
 
 const TURN_OUTCOME = 'turn_outcome';
+const releaseTools = new Set<string>(RELEASE_TOOLS);
+
+const releaseDescriptions: Record<ReleaseTool, string> = {
+  command_finalize: 'Request finalization of your exclusive worktree after the job settles. Set deploy or cleanup only when explicitly requested. A scoped approval may be needed. Yield after receiving a receipt.',
+  command_deploy: 'Request deployment and verification of the current verified origin revision from project configuration.',
+  command_preview_cleanup: 'Preview which of your work can be safely cleaned up. This is read-only and gives no consent to clean up.',
+  command_safe_cleanup: 'Request safe cleanup of your exclusively owned, integrated worktree after the job settles.',
+  command_status: 'Read your latest scoped command report or look up your command receipt by id.',
+};
 
 export const MCP_TOOLS = [
   {
@@ -249,6 +262,7 @@ export interface ToolAccess {
   roles?: readonly ToolRole[];
   /** Amendment 224, 225: the Actions tools. Every agent has them (`Supervisor.toolAccess`). */
   actions?: boolean;
+  release?: boolean;
 }
 
 /** One tool as the endpoint lists it, and as Copilot's and OpenRouter's in-process tools are defined from it. */
@@ -301,11 +315,17 @@ export function startHelperWithRoles(roles: readonly ToolRole[]): McpTool {
 /** The tools this agent is given, in the order of `MCP_TOOLS`. */
 export function toolsFor(access: ToolAccess): McpTool[] {
   const roles = access.roles ?? [];
-  return MCP_TOOLS.filter((t) =>
+  const tools: McpTool[] = MCP_TOOLS.filter((t) =>
     t.name === TURN_OUTCOME ? access.actions === true : t.name === HAND_OFF ? access.handOff === true : ACTION_TOOLS.has(t.name) ? access.actions === true : (access.helperCap ?? 0) > 0,
   ).map((t) =>
     t.name === 'start_helper' && roles.length > 0 ? startHelperWithRoles(roles) : t,
   );
+  return access.release ? [...tools, ...RELEASE_TOOLS.map((name) => ({
+    name, description: releaseDescriptions[name],
+    inputSchema: { type: 'object', additionalProperties: false, properties:
+      name === 'command_finalize' ? { deploy: { type: 'boolean' }, cleanup: { type: 'boolean' } }
+        : name === 'command_status' ? { id: { type: 'string' } } : {} },
+  }))] : tools;
 }
 
 const text = (t: string, isError = false) => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
@@ -440,7 +460,19 @@ export default async function helperRoutes(app: FastifyInstance): Promise<void> 
         return answer(reply, body.id, { tools: toolsFor(supervisor().toolAccess(agentId)) });
       case 'tools/call': {
         const name = typeof body.params?.['name'] === 'string' ? body.params['name'] : '';
-        const args = (body.params?.['arguments'] ?? {}) as Record<string, unknown>;
+        const input = body.params?.['arguments'] ?? {};
+        const args = input as Record<string, unknown>;
+        if (releaseTools.has(name)) {
+          if (!ownsReleaseScope(agentId, req.headers[RELEASE_SCOPE_HEADER])) {
+            return answer(reply, body.id, text('This release tool requires the originating agent’s Conductor session.', true));
+          }
+          if (typeof input !== 'object' || Array.isArray(input)) return answer(reply, body.id, text('Command arguments must be an object.', true));
+          try {
+            return answer(reply, body.id, text(JSON.stringify(await callReleaseTool(openDb(), agentId, name as ReleaseTool, args))));
+          } catch (err) {
+            return answer(reply, body.id, text(err instanceof BranchError ? err.message : 'Conductor could not verify the repository or configured origin. Open Branches to check this job.', true));
+          }
+        }
         return answer(reply, body.id, callTool(agentId, name, args));
       }
       default:
