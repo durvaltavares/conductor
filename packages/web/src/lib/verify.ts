@@ -60,7 +60,7 @@ import {
   waitingForModel,
 } from '../shell/describe.js';
 import { confirmLine, doneLine, fmtBytes, storageLine } from '../diagnostics/storage.js';
-import { behindLine, buildTag, buildTitle, fmtWhen, type Build } from '../diagnostics/build.js';
+import { behindLine, buildTag, buildTitle, comparisonLink, updateStatus, fmtWhen, type Build } from '../diagnostics/build.js';
 import { catalogLine, modelGroups, modelProblem, resolveTier, shortModel } from './models.js';
 import type { Autonomy, ModelCatalog } from '@conductor/shared';
 import { WHEN_DONE_LABELS, WHEN_DONE_STEPS, normaliseAutonomy } from '@conductor/shared';
@@ -890,6 +890,22 @@ console.log('\n13 · build info reads as a tag, a date, and a warning when stale
   check('no date reads as a dash', fmtWhen(null) === '—' && fmtWhen('nope') === '—');
   check('the hover carries both dates', /made \d/.test(buildTitle(b())) && /daemon started \d/.test(buildTitle(b())), buildTitle(b()));
   check('up to date, no warning', !buildTitle(b()).includes('make restart'));
+  const updates: NonNullable<Build['updates']> = {
+    repo: 'example/conductor', main: 'a'.repeat(40), github: 'a'.repeat(40), local: 'same', running: 'same',
+    checkedAt: when, error: null, checking: false, stale: false,
+  };
+  check('only verified current builds are green', updateStatus(b({ updates })).tone === 'current' &&
+    [b(), b({ updates, dirty: true }), b({ updates, checkout: { dirty: true, detached: false } }),
+      b({ updates, checkout: { dirty: false, detached: true } }), b({ updates, checkout: null }), b({ updates, branch: null }), b({ updates: { ...updates, stale: true } })].every((v) => updateStatus(v).tone === 'unknown'));
+  const newer = { ...updates, github: 'b'.repeat(40), local: 'behind', running: 'behind' } as const;
+  const both = updateStatus(b({ updates: newer, behind: true }));
+  check('both a restart and a newer GitHub commit stay visible', both.tone === 'restart' && /Restart needed.*Update available/.test(both.text) &&
+    updateStatus(b({ updates: newer })).tone === 'update');
+  check('ahead and diverged are explicit', /ahead/.test(updateStatus(b({ updates: { ...updates, local: 'ahead' } })).text) &&
+    /diverged/.test(updateStatus(b({ updates: { ...updates, running: 'diverged' } })).text));
+  check('comparison links pin two commits on GitHub only', comparisonLink(b({ updates: newer })) ===
+    'https://github.com/example/conductor/compare/' + updates.main + '...' + newer.github &&
+    comparisonLink(b({ updates: { ...newer, repo: 'evil.com?secret' } })) === null);
   const stale = b({ head: '9f00aa1', behind: true });
   check(
     'behind, it names both commits and the fix',
@@ -3180,7 +3196,7 @@ await (async () => {
   check(
     "the Agent screen shuts the box for a helper, with no Commands row (Amendment 251), and keeps the composer for anyone else",
     /const lockOf = lockedBy\(agent, agents, unlocked\);/.test(screen) &&
-      /<TermPanel agent=\{agent\} \/> : bottomTab === 'setup' \? <AgentSetup key=\{agent\.id\} agent=\{agent\} \/> : lockOf \? \(\s*<HelperLock orchestrator=\{lockOf\} onOpen=\{\(\) => openAgent\(lockOf\)\} onUnlock=\{\(\) => setUnlocked\(agent\.id\)\} \/>\s*\) : \(\s*<Composer agent=\{agent\} \/>/.test(screen),
+      /<TermPanel agent=\{agent\} \/> : bottomTab === 'setup' \? <AgentSetup key=\{agent\.id\} agent=\{agent\} \/> : lockOf \? \(\s*<HelperLock orchestrator=\{lockOf\} onOpen=\{\(\) => openAgent\(lockOf\)\} onUnlock=\{\(\) => setUnlocked\(agent\.id\)\} \/>\s*\) : \(\s*<Composer key=\{agent\.id\} agent=\{agent\} \/>/.test(screen),
   );
   check('…open goes to the orchestrator, unlock to this helper', /onOpen=\{\(\) => openAgent\(lockOf\)\}/.test(screen) && /onUnlock=\{\(\) => setUnlocked\(agent\.id\)\}/.test(screen));
   check(
@@ -3553,7 +3569,7 @@ await (async () => {
   for (const dir of ['fleet', 'agent', 'attention', 'files', 'preview', 'branches', 'metrics', 'notes', 'repeating', 'settings', 'diagnostics', 'spawn']) for (const m of src(`../${dir}/route.tsx`).matchAll(/hotkey:\s*'(.)'/g)) keyed.push(m[1]!);
   check('…and n is no other screen\'s', keyed.filter((k) => k === 'n').length === 1, keyed.join());
   check('the filters are kept outside the screen, read when it mounts and written on each change, so they last until reload', /^let kept: NoteFilter = NO_NOTE_FILTER;$/m.test(route) && /useState<NoteFilter>\(\(\) => kept\)/.test(route) && /setFilter\(\(f\) => \(kept = \{ \.\.\.f, \.\.\.patch \}\)\)/.test(route));
-  check('…and the agent picker is given each agent\'s job', /noteAgents\(projects, projectId, jobOf\)/.test(route) && /jobWords\(job\)/.test(route));
+  check('…and the agent picker is given each agent\'s job', /noteAgents\(projects, projectId, jobOf, useAgentLabels\(\)\)/.test(route) && /jobWords\(job\)/.test(route));
   check('each group opens its project, under its colour bar', /className=\{`nt-group \$\{projClass\(colors\.get\(project\.id\)\)\}`\}/.test(route) && /onClick=\{\(\) => openProject\(project\.id\)\}/.test(route));
   const css = src('../notes/notes.css') + src('../fleet/fleet.css').slice(src('../fleet/fleet.css').indexOf('.fl-note-agent'));
   check('…drawn in tokens only, the bar a bar and never a fill', !/#[0-9a-fA-F]{3,8}\b/.test(css.replace(/\/\*[\s\S]*?\*\//g, '')) && /\.nt-ghead \{[^}]*box-shadow: inset 4px 0 0 var\(--proj, var\(--line2\)\);/.test(css) && !/background:[^;]*--proj(?!-)/.test(css));
@@ -3573,7 +3589,7 @@ await (async () => {
   const box = comp.slice(comp.indexOf('<div className={`ag-cbox'), comp.indexOf('<textarea', comp.indexOf('<div className={`ag-cbox')));
   check('the bar is inside the box, above the textarea', /<div className="ag-cbar" title=\{replyBarLine\(bar\)\}>/.test(box) && box.length < 1200, box.slice(0, 120));
   check('…the project\'s name opens the project, the role is plain text, the job\'s name quieter', /className="ag-cbar-proj"[^>]*onClick=\{\(\) => openProject\(agent\.projectId\)\}/.test(box) && /<span className="ag-cbar-agent">\{bar\.agent\}<\/span>/.test(box) && /<span className="ag-cbar-quiet"> · \{bar\.job\}<\/span>/.test(box));
-  check('…its words from the agent\'s project, role and job', /const project = useProjects\(\)\.find\(\(p\) => p\.id === agent\.projectId\);\s*const job = useJobs\(agent\.projectId\)\.find\(\(j\) => j\.id === agent\.jobId\);\s*const bar = replyBarWords\(project\?\.name, agent\.role, job\?\.name\);/.test(comp));
+  check('…its words from the agent\'s project, display name and job', /const project = useProjects\(\)\.find\(\(p\) => p\.id === agent\.projectId\);\s*const job = useJobs\(agent\.projectId\)\.find\(\(j\) => j\.id === agent\.jobId\);\s*const bar = replyBarWords\(project\?\.name, label, job\?\.name\);/.test(comp));
 
   // ── its colour: 18% of the project's over the box's own, ink and ink2 past 4.5:1 for all eight, both themes ──
   const css = src('../agent/agent.css');

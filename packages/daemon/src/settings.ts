@@ -13,6 +13,7 @@
  */
 
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { commandDeployment, deploymentKey, MAX_DEPLOY_MINUTES } from '@conductor/shared';
 import { storageNow } from './storage.js';
 
 export type Settings = Record<string, string>;
@@ -69,6 +70,9 @@ export function patchSettings(patch: Record<string, unknown>): Settings {
     if (!KEY.test(k)) throw new Error(`not a setting name: ${JSON.stringify(k).slice(0, 60)}`);
     if (v !== null && typeof v !== 'string') throw new Error(`${k}: a setting is a string, or null to remove it`);
     if (typeof v === 'string' && v.length > MAX_VALUE) throw new Error(`${k}: longer than ${MAX_VALUE} characters`);
+    if (typeof v === 'string' && k.startsWith(deploymentKey('')) && !commandDeployment(v)) {
+      throw new Error(`${k}: provide a destination, deploy and verification commands, and optionally a whole number of minutes from 1 to ${MAX_DEPLOY_MINUTES}`);
+    }
     const why = typeof v === 'string' ? rules.get(k)?.(v) : null;
     if (why) throw new Error(`${k}: ${why}`);
   }

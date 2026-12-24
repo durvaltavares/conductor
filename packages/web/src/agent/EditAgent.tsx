@@ -1,0 +1,236 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import {
+  PERSONAS_KEY, RELEASE_PERMISSIONS, WRITE_TOOLS, personaFor, personasFrom, readingAgent, readingAutonomy,
+  renamedPersona, type Agent, type AgentEdit, type AgentEditSnapshot, type Autonomy,
+} from '@conductor/shared';
+import { api } from '../lib/feed.js';
+import { errorText } from '../lib/errors.js';
+import { useModels } from '../lib/models.js';
+import { hrefFor } from '../lib/nav.js';
+import { capabilitiesOf, offersMode, providerOf, useProviderModels, useProviders } from '../lib/providers.js';
+import { useSetting } from '../lib/settings.js';
+import { CODEX_MODES, effortsFor, NO_TEST_COMMAND_TITLE, WHEN_DONE_NEEDS_WORKTREE } from '../spawn/autonomy.js';
+import { MODES, PILLS, WHEN_DONE_PILLS } from './composer.js';
+import { GrantControls } from './GrantControls.js';
+import { releaseRestriction, workspaceNetwork } from './guardrails.js';
+import { useAgentLabel } from './label.js';
+
+export function EditAgent({ agent }: { agent: Agent }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" className="ag-pill" aria-haspopup="dialog" onClick={() => setOpen(true)}>Edit Agent</button>
+    {open && <Editor agent={agent} close={() => setOpen(false)} />}
+  </>;
+}
+
+function Editor({ agent, close }: { agent: Agent; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const label = useAgentLabel(agent);
+  const [saved, setSaved] = useState<AgentEditSnapshot>();
+  const [draft, setDraft] = useState<AgentEdit>();
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [reload, setReload] = useState(0);
+  const path = '/api/agents/' + encodeURIComponent(agent.id) + '/edit';
+  const provider = providerOf(agent);
+  const shared = useSetting(PERSONAS_KEY);
+  const personas = personasFrom(shared);
+  const models = useModels();
+  const other = useProviderModels(provider === 'claude' ? null : provider);
+  const caps = capabilitiesOf(provider, useProviders());
+  const modelList = useId();
+  const mode = useRef<HTMLSelectElement>(null);
+  const busy = agent.status === 'working' || agent.status === 'blocked' || agent.blockMode === 'held';
+
+  function readback(result: AgentEditSnapshot) {
+    if (result.agentId !== agent.id || result.jobId !== agent.jobId) throw new Error('The agent or job changed. Reload this agent.');
+    setSaved(result);
+    setDraft(result.values);
+  }
+
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setError('');
+    setSuccess(false);
+    setSaved(undefined);
+    setDraft(undefined);
+    void api<AgentEditSnapshot>(path).then((result) => {
+      if (active) readback(result);
+    }).catch((err) => { if (active) setError(errorText(err)); });
+    return () => { active = false; };
+  }, [path, agent.jobId, reload]);
+
+  async function save() {
+    if (!draft || !saved || saving || busy) return;
+    setSaving(true);
+    setError('');
+    try {
+      const result = await api<AgentEditSnapshot>(path, { method: 'POST', body: {
+        agentId: agent.id, jobId: agent.jobId, revision: saved.revision,
+        values: { ...draft, skills: draft.skills && [...new Set(draft.skills.map((s) => s.trim()).filter(Boolean))] },
+      } });
+      readback(result);
+      setSuccess(true);
+      dialog.current?.querySelector('form')?.scrollTo(0, 0);
+    } catch (err) { setError(errorText(err)); }
+    finally { setSaving(false); }
+  }
+
+  function form(base: AgentEditSnapshot, value: AgentEdit) {
+    const codex = provider === 'codex';
+    const claude = provider === 'claude';
+    const a = value.autonomy;
+    const selected = value.persona ? personaFor(personas, renamedPersona(value.persona)) : undefined;
+    const inherited = value.persona === base.values.persona ? base.inherited :
+      { instructions: selected?.systemPrompt.trim() ?? '', skills: selected?.skills ?? [] };
+    const readingRole = readingAgent(value.role.trim(), value.persona, personas);
+    const reader = readingRole || (codex && a.mode === 'plan');
+    const locked = base.readOnly && !reader;
+    const restriction = releaseRestriction(!!agent.parentId, reader || a.mode === 'plan' ||
+      WRITE_TOOLS.every((t) => a.disallowedTools.includes(t)), base.exclusive);
+    const levels = effortsFor(claude ? models.catalog?.models.find((m) => m.id === value.model)?.effortLevels :
+      other.list?.models.find((m) => m.id === value.model)?.efforts);
+    const modes = codex ? CODEX_MODES.map((m) => ({ ...m, says: m.warn ?? m.hint })) :
+      MODES.filter((m) => offersMode(m.id, caps, a.mode));
+    const update = (patch: Partial<AgentEdit>) => {
+      const next = { ...value, ...patch };
+      if (readingAgent(next.role.trim(), next.persona, personas) || (codex && next.autonomy.mode === 'plan')) {
+        next.autonomy = readingAutonomy(next.autonomy, provider);
+      } else {
+        // A job may have gained a sibling since a release grant was saved.
+        const policy = { ...next.autonomy };
+        if (!base.exclusive || policy.mode === 'plan' || WRITE_TOOLS.every((t) => policy.disallowedTools.includes(t))) delete policy.release;
+        if (!workspaceNetwork(policy.mode)) delete policy.allowNetwork;
+        next.autonomy = policy;
+      }
+      setDraft(next);
+      setSuccess(false);
+    };
+    const change = (patch: Partial<Autonomy>) => update({ autonomy: { ...a, ...patch } });
+    const before = base.values;
+    const summary = (v: AgentEdit) => {
+      const policy = v.autonomy;
+      return [policy.mode, ...(codex ? [policy.allowGithub && 'GitHub', policy.allowNetwork && 'Shell network'] :
+        PILLS.filter((p) => p.on(policy)).map((p) => p.label)),
+        ...Object.entries(RELEASE_PERMISSIONS).filter(([key]) => policy.release?.[key as keyof typeof RELEASE_PERMISSIONS]).map(([, label]) => label),
+      ].filter(Boolean).join(' · ');
+    };
+    const done = (v: AgentEdit) => WHEN_DONE_PILLS.filter((p) => p.on(v.autonomy)).map((p) => p.label).join(', ') || 'None';
+    const changes = [
+      ['Name', before.name, value.name],
+      ['Role', before.role, value.role],
+      ['Persona', before.persona ?? 'None', value.persona ?? 'None'],
+      ['Instructions', before.instructions ?? base.inherited.instructions, value.instructions ?? inherited.instructions],
+      ['Skills', (before.skills ?? base.inherited.skills).join(', '), (value.skills ?? inherited.skills).join(', ')],
+      ['Model', before.model, value.model],
+      ['Effort', before.autonomy.effort ?? 'Model default', a.effort ?? 'Model default'],
+      ['Daily budget', String(before.autonomy.budgetTokens ?? before.autonomy.budgetUsd ?? 'No limit'), String(a.budgetTokens ?? a.budgetUsd ?? 'No limit')],
+      ['Guardrails', summary(before), summary(value)],
+      ['Environment grant', base.environmentGrant ? 'Granted' : '', base.environmentGrant ? (reader ? 'Removed' : 'Granted') : ''],
+      ['When Done', done(before), done(value)],
+    ].filter(([, old, next]) => old !== next);
+    const budget = caps.costUsd ? a.budgetUsd : a.budgetTokens;
+    return <form id="ag-edit-form" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+      <fieldset disabled={saving}>
+        <legend>Agent settings</legend>
+        <div className="ag-edit-grid">
+          <label>Name<input value={value.name} maxLength={60} placeholder="Use role" onChange={(e) => update({ name: e.target.value })} /></label>
+          <label>Role<input required maxLength={60} value={value.role} list="ag-edit-roles" onChange={(e) => update({ role: e.target.value })} /></label>
+          <datalist id="ag-edit-roles">{personas.map((p) => <option key={p.id} value={p.id} />)}</datalist>
+          <label>Persona<select value={value.persona ?? ''} onChange={(e) => update({ persona: e.target.value || null })}>
+            <option value="">None</option>
+            {value.persona && !personas.some((p) => p.id === value.persona) && <option value={value.persona}>{selected?.name ?? value.persona} (saved)</option>}
+            {personas.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select></label>
+          <label>Model<input required value={value.model} list={modelList} onChange={(e) => update({ model: e.target.value })} /></label>
+          <datalist id={modelList}>{(claude ? models.catalog?.models : other.list?.models)?.map((m) => <option key={m.id} value={m.id} />)}</datalist>
+          <label>Thinking effort<select value={a.effort ?? ''} disabled={!caps.effort}
+            onChange={(e) => change({ effort: (e.target.value || undefined) as Autonomy['effort'] })}>
+            <option value="">Model default</option>
+            {a.effort && !levels.some((l) => l.id === a.effort) && <option value={a.effort}>{a.effort} (unavailable)</option>}
+            {levels.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+          </select>{!caps.effort && 'Unavailable on this engine.'}</label>
+          <label>Daily budget ({caps.costUsd ? 'USD' : 'tokens'})<input type="number" placeholder="No limit" min={caps.costUsd ? 0.01 : 1}
+            step={caps.costUsd ? 'any' : 1} value={budget ?? ''} onChange={(e) => change({
+              [caps.costUsd ? 'budgetUsd' : 'budgetTokens']: e.target.value === '' ? null : e.target.valueAsNumber,
+            })} /></label>
+        </div>
+      </fieldset>
+      <fieldset disabled={saving}>
+        <legend>Instructions and skills</legend>
+        <p>Overrides apply to this agent only. <a href={hrefFor('settings', { section: 'personas', persona: selected?.id ?? '' })} target="_blank" rel="noreferrer">Edit shared personas ↗</a> changes every agent that inherits them.</p>
+        <label>Instructions {value.instructions === null ? '· inherited' : '· this agent only'}
+          <textarea rows={5} maxLength={20000} value={value.instructions ?? inherited.instructions} onChange={(e) => update({ instructions: e.target.value })} />
+        </label>
+        {value.instructions !== null && <button type="button" className="ag-pill" onClick={() => update({ instructions: null })}>Use inherited instructions</button>}
+        <label>Skills · one per line<textarea rows={2} disabled={!claude} value={(value.skills ?? inherited.skills).join('\n')}
+          onChange={(e) => update({ skills: e.target.value.split('\n') })} /></label>
+        {!claude ? <p>Only Claude can preload skills.</p> : value.skills !== null &&
+          <button type="button" className="ag-pill" onClick={() => update({ skills: null })}>Use inherited skills</button>}
+      </fieldset>
+      <fieldset disabled={saving || readingRole || base.readOnly}>
+        <legend>Guardrails</legend>
+        <label>Interaction mode<select ref={mode} value={a.mode} onChange={(e) => {
+          const next = e.target.value as Autonomy['mode'];
+          change({ mode: next });
+        }}>
+          {!modes.some((m) => m.id === a.mode) && <option value={a.mode}>{a.mode} (saved)</option>}
+          {modes.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+        </select></label>
+        <p>{modes.find((m) => m.id === a.mode)?.says}</p>
+        <div className="ag-crow">
+          {!codex && PILLS.map((p) => <button key={p.id} className={'ag-pill' + (p.on(a) ? ' is-on' : '')} type="button" title={p.hint}
+            aria-pressed={p.on(a)} disabled={p.id === 'bash' && a.disallowedTools.includes('Bash')}
+            onClick={() => change(p.flip(a, !p.on(a)))}>{p.label}</button>)}
+          {(claude || codex) && <GrantControls pill="ag-pill" busy={reader} codex={codex} mode={a.mode} focusMode={() => mode.current?.focus()}
+            github={!!caps.githubTools} githubOn={!!a.allowGithub} toggleGithub={() => change({ allowGithub: !a.allowGithub })}
+            networkOn={!!a.allowNetwork} toggleNetwork={() => change({ allowNetwork: !a.allowNetwork })}
+            ownsFolder={base.worktree} release={a.release} restriction={restriction} toggleRelease={(key) => {
+              const release = { ...a.release };
+              if (release[key]) delete release[key]; else release[key] = true;
+              change({ release });
+            }} />}
+        </div>
+        {!claude && !codex && <p>Agent release commands require Claude or Codex.</p>}
+      </fieldset>
+      <fieldset disabled={saving || reader || locked}>
+        <legend>When Done</legend>
+        <p>Automatic job steps are separate from agent permissions. Steps set by other agents still apply.</p>
+        <div className="ag-crow">{WHEN_DONE_PILLS.map((p) => <button type="button" key={p.id} title={p.hint}
+          className={'ag-pill' + (p.on(a) ? ' is-on' : '')} aria-pressed={p.on(a)}
+          disabled={!p.on(a) && (!base.worktree || (p.step === 'test' && !base.test))}
+          onClick={() => change(p.flip(a, !p.on(a)))}>{p.label}</button>)}</div>
+        {!base.worktree ? <p>{WHEN_DONE_NEEDS_WORKTREE}</p> : !base.test && <p>{NO_TEST_COMMAND_TITLE}</p>}
+      </fieldset>
+      {value !== before && <section className="ag-edit-review" id="ag-edit-review"><h3>Review changes</h3>
+        {!changes.length && <p>Effective settings are unchanged.</p>}
+        {changes.map(([field, old, next]) => <div key={field}><b>{field}</b><div>{old || 'None'}</div><div>→ {next || 'None'}</div></div>)}
+      </section>}
+    </form>;
+  }
+  const pinned = draft && (readingAgent(draft.role.trim(), draft.persona, personas) || (provider === 'codex' && draft.autonomy.mode === 'plan'));
+  return <dialog className="ag-edit" ref={dialog} aria-labelledby="ag-edit-title" onCancel={(e) => { e.preventDefault(); if (!saving) close(); }}>
+    <header><h2 id="ag-edit-title">Edit Agent</h2><span>{label} · {provider} · {agent.jobId}</span></header>
+    {saved && draft ? form(saved, draft) : !error && <p>Loading settings…</p>}
+    <footer>
+      {busy && <p>Save after this turn or pending request finishes. Your draft stays here.</p>}
+      {pinned && <p>Read-only. Saving removes incompatible grants{saved?.environmentGrant ? ', including the environment grant,' : ''} and automatic steps. Writing requires a new agent.</p>}
+      {saved?.readOnly && !pinned && <p role="alert">Launch a new agent to enable writing.</p>}
+      {error && <p role="alert">{error} <button className="ag-pill" type="button" onClick={() => setReload(reload + 1)}>Reload saved settings</button></p>}
+      <div>{success ? <span role="status">Saved for {saved?.values.name || saved?.values.role} · {agent.id} · {agent.jobId}. Effective settings shown.</span> : <span>Changes apply on the next run.</span>}
+        {draft && saved && draft !== saved.values && <button className="ag-pill" type="button"
+          onClick={() => dialog.current?.querySelector('#ag-edit-review')?.scrollIntoView()}>Review changes</button>}
+        <button className="ag-pill" type="button" disabled={saving} onClick={close}>{success ? 'Close' : 'Cancel'}</button>
+        <button type="submit" form="ag-edit-form" className="ag-pill is-on" disabled={busy || saving || !saved || (saved.readOnly && !pinned) || draft === saved.values}>
+          {saving ? 'Saving…' : 'Save changes'}</button>
+      </div>
+    </footer>
+  </dialog>;
+}

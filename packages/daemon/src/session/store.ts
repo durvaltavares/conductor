@@ -511,6 +511,8 @@ interface AgentRow {
   parent_id?: string | null;
   persona?: string | null;
   system_prompt?: string | null;
+  local_prompt?: string | null;
+  edit_read_only?: number;
   skills?: string | null;
   handoff_held?: number | null;
   helper_roles?: string | null;
@@ -570,7 +572,8 @@ const toAgent = (r: AgentRow, day: string): Agent => ({
   // Only on the orchestrator of an orchestrated stack (Amendment 128): the ids, nothing of the roles' prompts.
   ...pipelineRolesField(r.helper_roles),
   // Only when its system prompt names some: the prompt stays on the row.
-  ...closingHeadingsField(r.system_prompt),
+  ...(r.edit_read_only ? { editReadOnly: true as const } : {}),
+  ...closingHeadingsField(r.local_prompt ?? r.system_prompt),
   // What it spent today, stamped with the day, which is what its budget is read against (Amendment 129).
   spentToday: { day, usd: r.spent_usd ?? 0, tokens: r.spent_tokens ?? 0 },
   // Only when you gave it one (Amendment 184).
@@ -800,6 +803,15 @@ export function getAgentPersona(db: Db, id: string): AgentPersona {
   };
 }
 
+export function localInstructions(db: Db, id: string) {
+  const r = db.prepare('SELECT local_prompt, local_skills, role_edited FROM agents WHERE id = ?').get(id);
+  return {
+    roleEdited: !!r?.role_edited,
+    instructions: typeof r?.local_prompt === 'string' ? r.local_prompt : null,
+    skills: parse<string[] | null>(r?.local_skills, null),
+  };
+}
+
 export function insertAgent(
   db: Db,
   a: Omit<Agent, 'startedAt' | 'endedAt'> & {
@@ -820,6 +832,7 @@ export function insertAgent(
     jobId: a.jobId,
     projectId: a.projectId,
     role: a.role,
+    ...(a.name ? { name: a.name } : {}),
     model: a.model,
     sdkSessionId: a.sdkSessionId,
     status: a.status,
@@ -843,8 +856,8 @@ export function insertAgent(
     `INSERT INTO agents (id, job_id, project_id, role, model, sdk_session_id, status,
                          block_mode, cost_usd, input_tokens, output_tokens,
                          depends_on, autonomy, brief, started_at, ended_at, helper_cap, parent_id,
-                         persona, system_prompt, skills, provider, helper_roles, helper_role)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                         persona, system_prompt, skills, provider, helper_roles, helper_role, name)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     agent.id,
     agent.jobId,
@@ -868,6 +881,7 @@ export function insertAgent(
     a.provider ?? 'claude',
     a.helperRoles?.length ? JSON.stringify(a.helperRoles) : null,
     a.helperRole ?? null,
+    agent.name ?? null,
   );
   // Written only when there is one (Amendment 228), so a row on a database from before 410 is made as it was.
   if (a.helperModel) db.prepare('UPDATE agents SET helper_model = ? WHERE id = ?').run(a.helperModel, agent.id);

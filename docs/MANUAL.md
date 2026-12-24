@@ -412,7 +412,10 @@ and skills as Settings has them now (a reset built-in runs as it ships). Its mod
 stay the agent's own. An agent launched as the builder or documenter is told what the
 developer or scribe is now. A persona you delete, or one the agent's id no longer names,
 leaves the agent with what it launched with, as does one whose system prompt is over 20,000
-characters or that has more than 50 skills (Amendment 178).
+characters or that has more than 50 skills (Amendment 178). **Edit Agent** can override
+instructions and skills independently for one agent. Each override stays in effect until
+you choose **Use inherited instructions** or **Use inherited skills**. Clearing a field
+saves an empty override. Only Claude can preload skills.
 
 **What the built-in roles are told** (since 10 Oct, each has a system prompt; the text is in
 Settings → **Personas**). Every one is a line of purpose, a few rules about *how* to work, and
@@ -469,8 +472,25 @@ from nothing, so a new task can use its whole allowance and the lane names (`dev
 free again. The project's spend keeps what they spent; the job's budget, as after any Remove,
 counts only the agents it still has.
 
-**Edit a launched agent.** Open its Agent tab and choose **setup** beside **reply** and
-**terminal**. You can change the agent's model and the model of each existing helper.
+**Edit a launched agent.** Choose **Edit Agent** in the Agent header. Change the name,
+role, persona, model, thinking effort, daily budget, instructions, skills, Guardrails
+or When Done steps together. The agent keeps its conversation, job, worktree and
+assignments. **Edit shared personas** opens Settings in another tab. Edits there
+affect every agent that inherits that persona.
+
+Review the changes to instructions, skills and permissions before saving. Selecting a
+persona never adds its default grants. A reading role removes incompatible grants and
+automatic steps. Once read-only, the agent needs a replacement to write. Guardrails
+control what the agent can do on request. When Done controls automatic steps for
+the job, including any steps enabled by another agent.
+
+You can draft during a turn. Save once the turn and pending requests finish. The
+form shows the saved settings for this agent and job. The next run uses them.
+**Cancel** discards the draft. If settings changed elsewhere, reload and review the
+latest values before trying again.
+
+**Setup and helpers.** Choose **setup** beside **reply** and **terminal** to
+change the agent's model and the model of each existing helper.
 **Future helpers** lets you edit the helper limit, add or remove permitted roles,
 reorder them, and change their models and briefs. Save after the orchestrator's
 current turn finishes or after pausing it. The saved list applies to future helpers.
@@ -712,14 +732,25 @@ model, such as **O** for OpenAI's `gpt-5` on Copilot (§4). Some things are diff
 (it plans and changes nothing until you approve), **auto** (Claude Code decides what's
 worth asking), or **⚠ bypass permissions**, which says plainly that nothing will ask you
 and nothing will reach Needs You. The pills below still decide the tool rules in every
-mode, so no push and no network hold even under bypass, and a reading role stays
+mode, so deny rules for git push and the Web tools hold even under bypass, and a reading role stays
 read-only whatever you pick — a persona's **write: off** pins a row the same way, and the
 plan says so underneath it. The default is in **Settings** → launch defaults, and a
 running agent's mode can still be changed from its composer.
-Every switch in this row reads the same way: **on means the agent may do it
-unattended.** A ⚠ appears on a switch that is *off* and will therefore stop and ask you.
+In **Spawn** and **Reply → Agent**, **GUARDRAILS** comes before **WHEN DONE, CONDUCTOR WILL →**.
+Guardrails set permissions. The five finish steps run independently when the job finishes.
+On a small screen, scroll inside Reply or drag its top edge up. Folding Agent keeps your choices.
 
-**What "run shell unattended" covers.** Claude Code double-checks some shell commands
+For **Codex**, select **Bash** or **Write** to jump to **Interaction mode**. A read-only agent stays
+read-only. Launch a new agent to edit files. In either workspace mode, **Shell network** allows
+outbound connections from commands. It does not control web search. Codex offers no separate
+Web or MCP switch here. With **Full access, no prompts**, shell commands can reach the network
+and push or deploy outside Conductor’s release controls. Conductor still checks its own tools.
+The GitHub switch also enables reads. Without a writable job branch in its own worktree, only
+reads are available through those GitHub tools.
+
+For **Claude**, the switches below control individual tools.
+
+**What Bash covers.** Claude Code double-checks some shell commands
 whatever you've allowed: a `cd` before a `git` command (another folder's git hooks could
 run), commands with `$VARIABLES` or `$(…)`, cloning. With the pill on, Conductor answers
 those for you, so they never reach Needs you. The deny rules still hold (no push unless
@@ -742,21 +773,21 @@ from then on, for the project; a different command still asks.
 
 | | |
 |---|---|
-| **run shell unattended** | On by default: every agent but a reading role runs shell commands without asking. Off means every shell command waits for you. |
-| **allow git push** | Off adds a deny rule on `git push` that survives every mode. |
-| **allow network** | Off blocks WebFetch and WebSearch. |
-| **allow MCP tools** | Off (the default) means every MCP tool call waits for you. |
+| **Bash** | On by default: every agent but a reading role runs shell commands without asking. Off means every shell command waits for you. |
+| **Write** | Off blocks the file editing tools even under bypass. When on, Interaction mode controls prompts. |
+| **Web** | Off blocks WebFetch and WebSearch. Shell commands have their own rules. |
+| **MCP tools** | On allows MCP tools unattended. When off, Interaction mode applies. |
+| **Allow GitHub Push by Agents** | Off adds a deny rule on `git push` that survives every mode. |
 | **WHEN DONE, CONDUCTOR WILL →** commit · test · merge · push · clean up | Five steps a job on a branch of its own does by itself once it is done, each off by default; see "When a job finishes" (§3). **commit** commits what's left uncommitted; **test** runs the project's test command (set on its Fleet card's **Edit**: greyed, **set a test command on the project's Edit first**, until it has one); **merge** merges into the target only when the merge is clean; **push** pushes, never force-pushing; **clean up** removes the folder and the branch once merged, never an unmerged branch and never the agent. In Spawn they are greyed for **in place** (**main**), which makes no folder of its own, and on the Agent screen for any job without a worktree of its own. |
 | **⏱ budget per agent per day $** | What each agent may spend **per day**, $25 by default: it counts what the agent spends today and starts again at zero at midnight, your machine's. Leave it empty for no limit. Past it the agent keeps working and Needs You warns; nothing stops it, however far past it goes. See §6. |
 
-In Spawn, and on a running agent, **✓ enable all** at the start of the guardrails turns every one on in a single
-change: its tool pills (on Codex, **Allow GitHub Push by Agents** and **Allow network**) and, where it
+In Spawn, and on a running agent, **✓ enable all** at the start of the guardrails turns on the available
+tool permissions (on Codex, **Allow GitHub Push by Agents** and, in workspace modes, **Shell network**) and, where it
 may release, **Allow Branch Merges by Agents**, **Allow Production Deployments by Agents** and **Allow
 Safe Cleanup by Agents**. Each runs on request with no further approval (see "Agent commands"). Its
 interaction mode and **WHEN DONE, CONDUCTOR WILL →** steps stay as they are. It is shut once every one is on.
 
-Whether file edits go ahead unattended is now set by the interaction mode above
-(**auto-accept edits**), not by a pill.
+Claude’s **auto-accept edits** mode only applies to edits allowed by **Write**.
 
 Separately, **effort** — `low` · `medium` · `high` · `xhigh` · `max` — is how hard the
 model thinks, not what it's allowed to do, which is why it has its own row. `high` is the
@@ -1269,6 +1300,13 @@ Each launched stack’s heading under **Agents** has **✎** when you point at i
 and **F2** on the focused heading does the same. Give the stack a short display name and
 press **Enter**, or **Escape** to cancel. Emptying it restores the original instruction as
 the heading. This changes only the label: the instruction, branch and agents stay as they are.
+
+When you launch a stack, its first agent or lead takes the title you entered, or the saved
+stack name if you left the title blank. Other members add their role, as in **Website launch · Reviewer**.
+An individual name takes precedence. With neither name, agents use their role, numbered
+when needed. Renaming an agent also updates its open Needs You cards. Replies still go
+to the same agent, even when two names match.
+
 Projects are listed in the Fleet's **Sort by** order and follow it when it changes.
 Dragging a project onto another in the navigator moves it there and switches the sort
 to **my order**, as dragging a Fleet card does; dropping below the last project puts it
@@ -1772,6 +1810,20 @@ daemon started.
 the daemon's start time and the Node version. A `*` marks a daemon that started with
 uncommitted changes. If **Build** says the daemon is behind, `make restart` loads the current code.
 
+The bottom bar opens **Diagnostics → Build**. Conductor checks its own GitHub origin’s
+**main** branch at startup, every 15 minutes and on **Check now**. All tabs share the
+daemon’s result. Failures delay automatic retries to 30 minutes, then an hour. The check
+uses existing GitHub CLI or token access when available and can read public repositories
+without signing in. It never updates a checkout or restarts the daemon.
+
+Green means the running commit and local main match GitHub. Yellow means GitHub main
+contains newer commits. Orange means the checkout changed since startup. Check the
+branch and HEAD before restarting, especially if both warnings appear. Gray covers
+unavailable or stale checks, local edits, detached HEAD and histories that are ahead or
+diverged. Build shows the last successful check, revisions, and a comparison link when
+the revisions differ. An unknown comparison means the history could not be confirmed.
+
+
 **Live updates.** The status bar shows **● Connected** when the live feed is open.
 When it reconnects, it marks updates as stale. **Diagnostics → Feed** shows the daemon's
 listening port, feed status and cursor sequence.
@@ -2203,9 +2255,60 @@ off while an operation runs stops it at its next step. The old **Run releases au
 gone and grants nothing. Approvals made before this change never run: at the next start they end,
 saying so.
 
+**Check deployment access.** In Guardrails, **Check deployment access** reads the
+current agent, job, project, permission source, destination, revision, every unmet
+condition and recent denial events. It neither claims work nor starts a deployment.
+**Allow Production Deployments by Agents** is the usual permission: turned on for that
+agent, it covers the project's configured deployment, and the check shows it as the
+source. Nothing else grants it: not the agent's name, a job it was moved from, GitHub or
+network access, or When done. An agent whose push guardrail is off can still deploy;
+one whose shell is off entirely cannot. Before each step the deployment checks again that
+the grant is on and that the destination, commands and revision are the ones checked,
+and stops before deploying if any changed.
+
+**Environment-only deployment (optional).** Use it only where an operator runs the
+separate restricted service below. To authorize a restricted deployment, keep general
+production off. In **Settings → Agent Instructions →
+Project deployment**, choose the project, then the agent and job. Check access, review
+the assigned Action, host, instance, region, identity, both operation digests and every
+full commit ID. **Grant only this environment and these revisions** saves that exact
+scope. Checking and granting do not start the Action. An agent can use the grant only while the Action is active. **Revoke environment grant** removes it. A different agent, job, Action revision,
+branch tip, operation or target requires a fresh review. A rename does not transfer access.
+
+This grant covers only a direct deploy and its verification. The operator must provide
+a separate service with a restricted execution identity. The service must independently
+enforce the approved repositories, instance and region, verify the host mapping, pin
+both operations by content, and reject revoked or changed scope before acting. It must
+verify the deployed revisions on that instance and prevent a duplicate run for the same
+receipt. Conductor supplies no shell commands or credentials to this service. General
+deployment settings, the agent's network access and a destination typed in chat cannot
+establish these restrictions. Without the service, restricted deployment stays unavailable.
+
+The service listens on the root-owned Unix socket `/run/conductor-deploy/service.sock`
+in a root-owned directory with no group or other write access. Its read-only
+`GET /v1/inspect/{agentId}` returns the `EnvironmentGrant` scope from the shared
+contract with `restricted` and `targetVerified` both true. The primary repository
+comes first. All directories must be registered on the project. The service handles
+`POST /v1/deploy/{agentId}` and `POST /v1/verify/{agentId}` with the exact scope and
+receipt, returning the same attestation and receipt with `completed` true only on
+success. An interrupted operation holds the project for manual review. Conductor
+never retries through the general shell or substitutes the production grant.
+
 The tool answers with the result once the operation ends. A long deployment answers "running" after 45
-seconds and goes on, and the agent follows it with **command_status** and **wait**. The deployment step
-itself still stops at Conductor's 30-minute limit for a test or deployment command.
+seconds and goes on, and the agent follows it with **command_status** and **wait**. The Agent screen
+shows the current stage, start time, elapsed time and limit. Follow the command report link in an
+Action or transcript to see the recorded steps.
+
+In **Settings → Agent Instructions → Project deployment**, choose the project and set **Deployment
+timeout in minutes** to a whole number from 1 to 180. Leave it blank for 30 minutes. For a long full
+release, 120 minutes is a suggested starting point. Save the setting before requesting the
+release. It applies only to that project’s deployment command, including a deployment after a merge.
+Tests and verification each keep their own 30-minute limit. Changing the setting cannot extend a
+running command. A changed configuration invalidates the remaining release steps.
+
+A timeout names the step that ran out of time. Conductor stops the local command group. A remote
+process may still finish, so a deployment timeout leaves the live outcome unknown. Conductor skips
+later steps, including cleanup, and never retries the deployment automatically.
 
 Each outcome goes into the agent's transcript and its Action, naming who ran it, the target, the
 revisions and anything kept. There is no Commands row under the message box any more. A failure says
@@ -2229,7 +2332,7 @@ Conductor restarts mid-way, its outcome is unknown and it keeps holding the proj
   press **I checked it: release**.
 
 A missing process never counts as proof that nothing is still running, so nothing is released on its own.
-Conductor never signals a deployment's process. A restart leaves a running deployment to finish, and an
+A restart leaves a running deployment to finish under observation, and an
 agent can't account for one itself. Other projects are never held.
 
 While a deployment runs, a message to any of the project's agents, a launch or a resume waits for it.

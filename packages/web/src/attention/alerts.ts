@@ -126,7 +126,7 @@ export function jobRaiseTarget(jobId: string | null, agents: readonly Agent[]): 
 }
 
 /** The buttons for one alert, the one that fixes it first. */
-export function alertActions(alert: Alert, agents: readonly Agent[]): AlertAction[] {
+export function alertActions(alert: Alert, agents: readonly Agent[], labels?: ReadonlyMap<string, string>): AlertAction[] {
   const mine = alert.agentIds.flatMap((id) => agents.filter((a) => a.id === id));
   const first = mine[0];
   const open: AlertAction[] = first ? [{ id: 'open', agentId: first.id }] : [];
@@ -161,7 +161,7 @@ export function alertActions(alert: Alert, agents: readonly Agent[]): AlertActio
       if (!target) return [dismiss];
       const b = budgetOf(target);
       const raises = b !== null ? raisesFor(target, b, true) : [];
-      const go: AlertAction[] = [{ id: 'open', agentId: target.id, ...(target === first ? {} : { role: target.role }) }];
+      const go: AlertAction[] = [{ id: 'open', agentId: target.id, ...(target === first ? {} : { role: labels?.get(target.id) ?? target.name ?? target.role }) }];
       return [...raises, ...go, dismiss];
     }
 
@@ -194,13 +194,13 @@ export function alertActions(alert: Alert, agents: readonly Agent[]): AlertActio
       if (by.status === 'stopped') {
         return [
           ...(first?.status === 'paused' ? [{ id: 'continue', label: 'resume', agentIds: [first.id] } as const] : []),
-          { id: 'open', agentId: by.id, role: by.role },
+          { id: 'open', agentId: by.id, role: labels?.get(by.id) ?? by.name ?? by.role },
           dismiss,
         ];
       }
       return [
-        ...(resumable(by) ? [{ id: 'continue', label: 'continue', agentIds: [by.id], role: by.role } as const] : []),
-        { id: 'open', agentId: by.id, role: by.role },
+        ...(resumable(by) ? [{ id: 'continue', label: 'continue', agentIds: [by.id], role: labels?.get(by.id) ?? by.name ?? by.role } as const] : []),
+        { id: 'open', agentId: by.id, role: labels?.get(by.id) ?? by.name ?? by.role },
         dismiss,
       ];
     }
@@ -382,8 +382,9 @@ export function alertNotice(
   alert: Alert,
   agents: readonly Agent[],
   projects: readonly Project[],
+  labels?: ReadonlyMap<string, string>,
 ): { title: string; body: string } {
-  const { head, subject } = alertTitle(alert, agents);
+  const { head, subject } = alertTitle(alert, agents, labels);
   const project = alertProject(alert, projects);
   const within = (t: string) => (project ? `${project} · ${t}` : t);
   // Worded like a request's notification, "demo · builder needs you", with the why below.
@@ -438,10 +439,10 @@ export function handOffMissing(summary: string, agent: Pick<Agent, 'closingHeadi
  * Who the hand-off is for, by role: the agents that wait for the held one and have not
  * started. The daemon's own rule (`waitersOf`), so the card names who the tool would have.
  */
-export function waitingRoles(heldId: string, agents: readonly Agent[]): string[] {
+export function waitingRoles(heldId: string, agents: readonly Agent[], labels?: ReadonlyMap<string, string>): string[] {
   return waitersOf(heldId, agents)
     .filter((a) => a.status === 'queued' || a.status === 'paused')
-    .map((a) => a.role);
+    .map((a) => labels?.get(a.id) ?? a.name ?? a.role);
 }
 
 /** Send the summary: it is what the agents after it are told first. */
@@ -509,16 +510,17 @@ export interface HandOffChip {
  * for it: the daemon's rule for the alert, so the chip and the card appear and clear together.
  */
 export function handOffChip(
-  agent: Pick<Agent, 'id' | 'role' | 'status' | 'handoffHeld'>,
+  agent: Pick<Agent, 'id' | 'role' | 'name' | 'status' | 'handoffHeld'>,
   agents: readonly Agent[],
   alerts: readonly Alert[],
+  labels?: ReadonlyMap<string, string>,
 ): HandOffChip | null {
   if (agent.status !== 'done' || agent.handoffHeld !== true) return null;
-  const waiting = waitingRoles(agent.id, agents);
+  const waiting = waitingRoles(agent.id, agents, labels);
   if (waiting.length === 0) return null;
   const card = alerts.find((a) => a.kind === 'handoff_held' && a.agentIds.includes(agent.id));
   const who = waiting.length === 1 ? waiting[0]! : `${waiting.slice(0, -1).join(', ')} and ${waiting.at(-1)}`;
-  const why = `${agent.role} stopped without handing off, so ${who} ${waiting.length === 1 ? "hasn't" : "haven't"} started.`;
+  const why = `${labels?.get(agent.id) ?? agent.name ?? agent.role} stopped without handing off, so ${who} ${waiting.length === 1 ? "hasn't" : "haven't"} started.`;
   return card
     ? { label: 'not handed off', action: 'hand off in Needs You', title: `${why} Open its card in Needs You to hand off.`, alertId: card.id }
     : {

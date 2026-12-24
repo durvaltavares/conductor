@@ -12,6 +12,7 @@
  * shows its description alone and nothing looks broken.
  */
 
+import { requestAgent, useAgentLabels } from '../agent/label.js';
 import { useEffect, useMemo, useRef } from 'react';
 import type { Decision, PendingRequest, Question, QuestionOption } from '@conductor/shared';
 import type { SubmitState } from './decisions.js';
@@ -58,6 +59,7 @@ export function QuestionCard({
   onDecide,
   onRetry,
 }: QuestionCardProps) {
+  const labels = useAgentLabels();
   const questions = request.questions ?? [];
   const busy = state.phase === 'submitting' || state.phase === 'sent';
   const tier = ageTier(waitMs);
@@ -119,6 +121,7 @@ export function QuestionCard({
       </div>
 
       <div className="atn-cardbody">
+        <div>{request.projectName} · {requestAgent(request, labels)}</div>
         <div style={{ marginBottom: 14 }}>
           <AgeBar ms={waitMs} />
         </div>
@@ -150,7 +153,7 @@ export function QuestionCard({
           </button>
           <span style={{ alignSelf: 'center', color: 'var(--ink3)', fontSize: 'var(--fs-md)' }}>
             {complete
-              ? `${request.projectName} · ${request.agentRole} resumes as soon as the daemon confirms.`
+              ? `${request.projectName} · ${requestAgent(request, labels)} resumes as soon as the daemon confirms.`
               : 'Pick an option, or choose Other and say it in your own words.'}
           </span>
         </div>

@@ -3,13 +3,13 @@
  * Commands row this file drew under the message box is gone (Amendment 251): agents run releases
  * under their permissions, and each outcome is in the transcript.
  */
-import { COMMAND_LABELS, type CommandPlan } from '@conductor/shared';
+import { COMMAND_LABELS, DEFAULT_DEPLOY_MINUTES, type CommandPlan } from '@conductor/shared';
 
 export function CommandScope({ plan }: { plan: CommandPlan }) {
   return <>
     <div>{COMMAND_LABELS[plan.command]} · target <code>{plan.target}</code> at <code>{plan.targetHead || 'unavailable'}</code></div>
     {plan.source && <div>Job branch <code>{plan.source.name}</code> at <code>{plan.source.head}</code></div>}
-    {plan.destination && <div>Deployment destination {plan.destination}</div>}
+    {plan.destination && <div>Deployment destination {plan.destination} · deploy limit {plan.deployTimeoutMinutes ?? DEFAULT_DEPLOY_MINUTES} min</div>}
     {plan.cleanupAfter && <div>Preview and safely clean up this worktree after all requested release steps succeed.</div>}
     {plan.reason && <div role="status">{plan.reason}</div>}
     {plan.eligible.length > 0 && <ul aria-label="Eligible branches">

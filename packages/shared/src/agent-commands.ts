@@ -40,6 +40,8 @@ export interface CommandPlan {
   target: string;
   targetHead: string;
   destination: string | null;
+  /** Absent on legacy plans and projects using the default. */
+  deployTimeoutMinutes?: number;
   source?: CommandBranch;
   eligible: CommandBranch[];
   skipped: { branch: string; why: string }[];
@@ -53,6 +55,7 @@ export interface CommandRun {
   plan: CommandPlan;
   state: 'awaiting_approval' | 'queued' | 'running' | 'done' | 'failed' | 'interrupted';
   current: string | null;
+  check?: { stage: string; startedAt: string; limitMinutes: number; elapsedMs?: number };
   report: string[];
   /** Amendment 251: the deployment command was started, and it passed. Absent on older reports. */
   deployStarted?: true;
@@ -102,12 +105,64 @@ export const COMMAND_SAFETY = 'When the user explicitly asks you to merge, push,
 export const DEFAULT_COMMAND_GUIDANCE = 'Check Preview cleanup and review the target, skipped branches and final report before taking any further action.';
 export const deploymentKey = (projectId: string) => `conductor.deployment.${projectId}`;
 
-export function commandDeployment(raw: string | null | undefined): { destination: string; command: string; verify: string } | null {
+export const DEFAULT_DEPLOY_MINUTES = 30;
+export const MAX_DEPLOY_MINUTES = 180;
+
+export interface DeploymentConfig {
+  destination: string;
+  command: string;
+  verify: string;
+  deployTimeoutMinutes?: number;
+}
+
+export function commandDeployment(raw: string | null | undefined): DeploymentConfig | null {
   try {
     const p = JSON.parse(raw ?? 'null');
+    const minutes = p?.deployTimeoutMinutes;
+    if (minutes !== undefined && (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_DEPLOY_MINUTES)) return null;
     return p && ['destination', 'command', 'verify'].every((k) => typeof p[k] === 'string' && p[k].trim() && p[k].length <= 2000)
-      ? { destination: p.destination.trim(), command: p.command.trim(), verify: p.verify.trim() } : null;
+      ? { destination: p.destination.trim(), command: p.command.trim(), verify: p.verify.trim(),
+          ...(minutes === undefined ? {} : { deployTimeoutMinutes: minutes }) } : null;
   } catch {
     return null;
   }
 }
+
+/** An operator's immutable manifest. Commands are content digests, never shell input. */
+export interface EnvironmentGrant {
+  projectId: string;
+  agentId: string;
+  jobId: string;
+  actionId: string;
+  actionNumber: number;
+  actionUpdatedAt: string;
+  host: string;
+  instance: string;
+  region: string;
+  identity: string;
+  deployDigest: string;
+  verifyDigest: string;
+  repositories: { directory: string; branch: string; revision: string }[];
+}
+
+export const NO_ENVIRONMENT_GRANT = 'No environment grant for this agent and job.';
+export interface DeployEligibility {
+  agentId: string;
+  agentName: string;
+  projectId: string;
+  projectName: string;
+  jobId: string;
+  actionNumber?: number;
+  general: boolean;
+  source: 'environment' | 'general' | 'none';
+  target: string | null;
+  revision: string | null;
+  approved: EnvironmentGrant | null;
+  candidate: EnvironmentGrant | null;
+  reasons: string[];
+  denials: { seq: number; ts: string; agentId: string; jobId: string }[];
+}
+/** Where a deployment's permission comes from, as a person reads it. The standard grant is the usual one. */
+export const DEPLOY_SOURCES: Record<DeployEligibility['source'], string> = {
+  general: RELEASE_PERMISSIONS.deploy, environment: 'environment grant', none: 'none',
+};

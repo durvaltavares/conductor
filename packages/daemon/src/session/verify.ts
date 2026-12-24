@@ -41,6 +41,8 @@ import { toolSummary } from './translate.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import { localInstructions } from './store.js';
+import { readingAutonomy, type AgentEdit, type AgentEditSnapshot, type Autonomy } from '@conductor/shared';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8685,6 +8687,67 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const fix30 = (id: string, jobId: string, a: Partial<Agent>): void => fixture(id, jobId, { projectId: spid, ...a });
     await setPersonas(null);
 
+    // Edit Agent uses the same storage and runner as Reply and Setup.
+    {
+      job30('edit_peer');
+      fix30('edit_peer', 'edit_peer', { role: 'developer', persona: 'developer', skills: ['original'] } as Partial<Agent>);
+      const peer = await get<AgentEditSnapshot>('/api/agents/edit_peer/edit');
+      for (const provider of ['claude', 'codex'] as const) {
+        const id = 'edit_' + provider;
+        const path = '/api/agents/' + id + '/edit';
+        job30(id);
+        fix30(id, id, { role: 'developer', model: provider === 'claude' ? OPUS : 'codex-fixture', provider,
+          sdkSessionId: 'sess_' + id, persona: 'developer', autonomy: { ...DEFAULT_AUTONOMY, mode: 'default', allowedTools: [], disallowedTools: [] } } as Partial<Agent>);
+        const read = async () => (await get<AgentEditSnapshot>(path)).body;
+        const save = (base: AgentEditSnapshot, patch: Partial<AgentEdit>) =>
+          send<AgentEditSnapshot>('POST', path, { ...base, values: { ...base.values, ...patch } });
+        const before = await read();
+        check(provider + ' closing a draft without saving leaves the agent alone', before.values.persona === 'developer' &&
+          before.inherited.instructions === DEV.systemPrompt.trim() && (await read()).revision === before.revision);
+        check(provider + ' job and agent identity are mandatory', (await save({ ...before, jobId: 'wrong' }, {})).status === 409 &&
+          (await save({ ...before, agentId: 'wrong' }, {})).status === 409);
+        check(provider + ' no partial rename on validation failure', (await save(before, { name: 'wrong', instructions: 'x'.repeat(20001) })).status === 400 &&
+          (await read()).revision === before.revision);
+        check(provider + ' malformed grant or automatic step cannot change anything',
+          (await save(before, { autonomy: { ...before.values.autonomy, release: { deploy: 'yes' } } as unknown as Autonomy })).status === 400 &&
+          (await save(before, { autonomy: { ...before.values.autonomy, mergeWhenDone: true } as Autonomy })).status === 400 &&
+          (await read()).revision === before.revision);
+        const result = await save(before, { name: 'Mine', role: 'implementer', instructions: 'Local instruction',
+          ...(provider === 'claude' ? { skills: ['pdf'] } : {}) });
+        check(provider + ' effective edit is for the original agent and job', result.status === 200 && result.body.agentId === id &&
+          result.body.jobId === id && result.body.values.role === 'implementer' && getAgent(db, id)?.sdkSessionId === 'sess_' + id, JSON.stringify(result.body).slice(0, 160));
+        check(provider + ' a stale draft does not undo a save', (await save(before, { name: 'later' })).status === 409 && (await read()).values.name === 'Mine');
+        const reopened = new DatabaseSync(process.env['CONDUCTOR_DB']!);
+        check(provider + ' local instructions and identity survive reopening the database', localInstructions(reopened, id).instructions === 'Local instruction' &&
+          getAgent(reopened, id)?.role === 'implementer' && getAgent(reopened, id)?.jobId === id);
+        reopened.close();
+        if (provider === 'claude') {
+          const live = await again(id, 'edit agent private instructions');
+          check('the next Claude turn gets just its own instructions and skills', JSON.stringify(live?.options.systemPrompt) === JSON.stringify(append('Your role is implementer.\n\nLocal instruction')) &&
+            JSON.stringify(live?.options.skills) === '["pdf"]');
+          check('a working agent cannot be edited mid-turn', (await save(await read(), { role: 'writer' })).status === 409 && getAgent(db, id)?.role === 'implementer');
+          live?.finish({ cost: 0, reason: 'completed' });
+          await until(() => !sup.isBusy(id));
+        } else {
+          check('another agent with the same persona keeps its overrides', (await get<AgentEditSnapshot>('/api/agents/edit_peer/edit')).body.revision === peer.body.revision &&
+            getAgentPersona(db, 'edit_peer').skills?.[0] === 'original' &&
+            (await read()).inherited.instructions === DEV.systemPrompt.trim() && (await read()).values.skills === null);
+          check('Codex refuses Claude skills and tool rules', (await save(await read(), { skills: ['pdf'] })).status === 400 &&
+            (await save(await read(), { autonomy: { ...before.values.autonomy, allowedTools: ['Bash'] } })).status === 400);
+        }
+        const latest = await read();
+        check(provider + ' a reading role refuses retained permissions', (await save(latest, { role: 'reviewer', persona: 'reviewer' })).status === 400);
+        const reading = await save(latest, { role: 'reviewer', persona: 'reviewer', instructions: null, skills: null,
+          autonomy: readingAutonomy(latest.values.autonomy, provider) });
+        check(provider + ' switching to a reading persona keeps the conversation and removes incompatible grants', reading.status === 200 &&
+          reading.body.readOnly && reading.body.values.persona === 'reviewer' && !reading.body.values.autonomy.release && getAgent(db, id)?.editReadOnly === true,
+          JSON.stringify(reading.body).slice(0, 140));
+        check(provider + ' switching back or using Reply cannot bypass reading restrictions',
+          (await save(await read(), { role: 'developer', persona: 'developer', autonomy: before.values.autonomy })).status === 400 &&
+          (await autonomyOf(id, { mode: 'bypassPermissions' })).status === 400);
+      }
+    }
+
     // ── one agent, its settings changed between two runs ─────────────────────────
     job30('job_s30_dev');
     fix30('s30_dev', 'job_s30_dev', {
@@ -9052,6 +9115,18 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const npid = (await send<{ project: { id: string } }>('POST', '/api/projects', { path: ROOT, name: 'name184' })).body.project.id;
     insertJob(db, { id: 'job_n184', projectId: npid, prompt: 'the name prompt', isolation: 'in_place', worktreePath: ROOT, branch: 'main', status: 'done', budgetUsd: null });
     fixture('agt_n184', 'job_n184', { projectId: npid });
+    const namedLaunch = (name: string, agents: { role: string; name?: string; dependsOnRoles?: string[] }[]) =>
+      send<{ agents: Agent[] }>('POST', '/api/jobs', { projectId: npid, isolation: 'in_place', waitForInstructions: true, name,
+        agents: agents.map((a) => ({ ...a, model: OPUS, autonomy: DEFAULT_AUTONOMY })) });
+    const solo = await namedLaunch('Developer (Sol)', [{ role: 'developer' }]);
+    check('a single agent keeps the stack name across reload', solo.status === 201 &&
+      getAgent(db, solo.body.agents[0]!.id)?.name === 'Developer (Sol)', JSON.stringify(solo.body).slice(0, 200));
+    const multi = await namedLaunch('Website launch', [{ role: 'developer' }, { role: 'reviewer', dependsOnRoles: ['developer'] },
+      { role: 'scribe', name: 'Copy editor' }]);
+    const [lead, reviewer, editor] = multi.body.agents;
+    check('stack names never change roles, explicit names or dependency ids', lead?.name === 'Website launch' &&
+      reviewer?.name === 'Website launch · Reviewer' && reviewer.role === 'reviewer' && reviewer.dependsOn[0] === lead.id &&
+      editor?.name === 'Copy editor' && getAgent(db, reviewer.id)?.name === reviewer.name);
     const eyes = await connect();
     check('an agent from before has no name on the wire', getAgent(db, 'agt_n184')?.name === undefined);
     const set = await send<Named>('PATCH', '/api/agents/agt_n184', { name: '  parser fix  ' });

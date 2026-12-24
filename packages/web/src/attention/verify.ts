@@ -13,6 +13,7 @@
  * fails closed without one — nothing unsanitised can reach innerHTML by that route.
  */
 
+import { labelsFor, requestAgent } from '../agent/label.js';
 import { readFileSync } from 'node:fs';
 import { HANDOFF_BY_USER_NOTE, HANDOFF_HELD_NOTE, HANDOFF_SUMMARY_MAX, localDayOf } from '@conductor/shared';
 import type { Agent, Alert, Event, PendingRequest, PermissionSuggestion, Project, Question } from '@conductor/shared';
@@ -261,6 +262,19 @@ console.log('\n5 · a stopped agent is offered only what can work, and is counte
   const ids = (xs: AlertAction[]) =>
     xs.map((a) => (a.id === 'raise' ? `raise:${a.by}->${a.to}` : a.id === 'continue' ? `${a.label}:${a.agentIds.join('+')}` : a.id)).join(' ');
 
+  const pending = { agentId: 'a1', agentRole: 'builder' };
+  const names = [agent({ name: 'Developer (Sol)' }), agent({ id: 'a2', name: 'Developer (Opus)' })];
+  const labels = labelsFor(names, []);
+  const renamed = labelsFor([{ ...names[0]!, name: 'Parser' }, names[1]!], []);
+  check('pending requests follow renames by ID and fall back to the stored role when missing',
+    requestAgent(pending, labels) === 'Developer (Sol)' && requestAgent(pending, renamed) === 'Parser' &&
+    requestAgent(pending, new Map()) === 'builder' && renamed.get('a2') === 'Developer (Opus)');
+  check('a notification and its action identify the same agent', alertNotice(alert(), names,
+    [{ id: 'p1', name: 'Shop' } as Project], labels).title === 'Shop · Developer (Sol) needs you' &&
+    alertActions(alert(), names, labels).some((a) => a.id === 'continue' && a.agentIds.join() === 'a1'));
+  const numbered = labelsFor([agent(), agent({ id: 'a2' })], []);
+  check('duplicate labels are distinct, old agents retain numbered roles', numbered.get('a1') === 'builder 1' &&
+    numbered.get('a2') === 'builder 2' && new Set(labelsFor(names.map((a) => ({ ...a, name: 'Website' })), []).values()).size === 2);
   check('a paused agent resumes, session or not', resumable(agent({ status: 'paused', sdkSessionId: null })));
   check('a failed one with its session can go on', resumable(agent()));
   check('a failed one without cannot', !resumable(agent({ sdkSessionId: null })));
@@ -515,7 +529,7 @@ console.log('\n7 · "not handed off", on Fleet’s card and the Project lane (Am
   check('pressing it does not also open the card or the lane it is on: clicks and keys stop here', /e\.stopPropagation\(\);/.test(chipSrc) && /onKeyDown=\{\(e\) => e\.stopPropagation\(\)\}/.test(chipSrc));
   check('it goes to the alert’s card, else to the agent, through the named destinations', /openAlert\(chip\.alertId\)/.test(chipSrc) && /openAgent\(agent\)/.test(chipSrc) && /export function openAlert\(alertId: string\): void \{\s*navigate\(SCREEN\.attention, \{ alertId \}\);/.test(navSrc));
   check('openAttention is as it was: the top bar passes it as a click handler', /export function openAttention\(\): void \{\s*navigate\(SCREEN\.attention\);/.test(navSrc));
-  check('what it says and when it is there is the pure function, asked of the store’s alerts', /handOffChip\(agent, siblings, useAlerts\(\)\)/.test(chipSrc));
+  check('what it says and when it is there is the pure function, asked of the store’s alerts', /handOffChip\(agent, siblings, useAlerts\(\), labels\)/.test(chipSrc));
   check('both themes read: tokens only, amber like every waiting-for-you state', !/#[0-9a-fA-F]{3,8}\b|rgb\(|hsl\(/.test(chipCss) && /var\(--need\)/.test(chipCss) && /color-mix\(in srgb, var\(--need\)/.test(chipCss) && !/style=/.test(chipSrc));
 }
 

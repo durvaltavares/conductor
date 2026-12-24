@@ -28,12 +28,15 @@ function and(xs: readonly string[]): string {
  * What removing `removedId` does to who waits for whom, as the confirm says it: "scribe will
  * wait for architect instead." One sentence per agent that moves; '' when none does.
  */
-export function rewirePreview(agents: readonly Agent[], removedId: string): string {
-  const role = (id: string): string => agents.find((a) => a.id === id)?.role ?? 'an agent';
+export function rewirePreview(agents: readonly Agent[], removedId: string, labels?: ReadonlyMap<string, string>): string {
+  const role = (id: string): string => {
+    const agent = agents.find((a) => a.id === id);
+    return labels?.get(id) ?? agent?.name ?? agent?.role ?? 'an agent';
+  };
   return rewireOnRemoval(agents, removedId)
     .map((r) => {
       const a = agents.find((x) => x.id === r.agentId);
-      const who = a?.role ?? 'an agent';
+      const who = role(r.agentId);
       const pending = r.dependsOn.filter((id) => agents.find((x) => x.id === id)?.status !== 'done');
       // Paused for some other reason than this one being stopped, it stays paused.
       if (a?.status === 'paused' && !(agents.find((x) => x.id === removedId)?.status === 'stopped')) {

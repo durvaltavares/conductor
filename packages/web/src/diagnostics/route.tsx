@@ -7,6 +7,7 @@
  * check here first to see whether the problem is the data or the UI.
  */
 
+import { requestAgent, useAgentLabels } from '../agent/label.js';
 import {
   useAgents,
   useFeedStatus,
@@ -23,10 +24,12 @@ import type { EventPayload } from '@conductor/shared';
 import { useEffect, useState } from 'react';
 import { hrefFor } from '../lib/nav.js';
 import { errorText } from '../lib/errors.js';
-import { behindLine, buildTag, fmtWhen, getBuild, type Build } from './build.js';
+import { refreshBuild, useBuild } from './useBuild.js';
+import { behindLine, buildTag, comparisonLink, fmtWhen, updateStatus, type Build } from './build.js';
 import { cleanUp, confirmLine, doneLine, getStorage, storageLine, type Storage } from './storage.js';
 
 function Diagnostics() {
+  const labels = useAgentLabels();
   const status = useFeedStatus();
   const { seq, slots, costToday } = useStatusBar();
   const projects = useProjects();
@@ -36,26 +39,14 @@ function Diagnostics() {
   const servers = useServers();
 
   const [inspect, setInspect] = useState<string | null>(null);
-  const [build, setBuild] = useState<Build | null>(null);
-  const [buildNote, setBuildNote] = useState<string | null>(null);
-  useEffect(() => {
-    let current = true;
-    getBuild().then((next) => {
-      if (!current) return;
-      setBuild(next);
-      setBuildNote(null);
-    }, (err: unknown) => {
-      if (current) setBuildNote(errorText(err));
-    });
-    return () => { current = false; };
-  }, [status]);
+  const { build, note: buildNote, busy } = useBuild();
   const focused = inspect ?? agents[0]?.id ?? null;
   const events = useAgentEvents(focused);
   const spark = useSparkline(focused);
 
   return (
     <div style={{ padding: 20, display: 'grid', gap: 18, maxWidth: 1100 }}>
-      <BuildSection build={build} note={buildNote} />
+      <BuildSection build={build} note={buildNote} busy={busy} />
 
       <section>
         <h2 style={h2}>Feed</h2>
@@ -97,7 +88,7 @@ function Diagnostics() {
           <table style={table}>
             <thead>
               <tr>
-                {['role', 'status', 'block', 'cost', 'tokens', 'session', ''].map((h) => (
+                {['agent', 'status', 'block', 'cost', 'tokens', 'session', ''].map((h) => (
                   <th key={h} style={th}>
                     {h}
                   </th>
@@ -107,7 +98,7 @@ function Diagnostics() {
             <tbody>
               {agents.map((a) => (
                 <tr key={a.id} style={a.id === focused ? { background: 'var(--surf2)' } : undefined}>
-                  <td style={td}>{a.role}</td>
+                  <td style={td}>{labels.get(a.id) ?? a.role}</td>
                   <td style={{ ...td, color: `var(--status-${a.status})` }}>{a.status}</td>
                   <td style={td}>{a.blockMode ?? '—'}</td>
                   <td style={td}>${a.costUsd.toFixed(3)}</td>
@@ -170,7 +161,7 @@ function Diagnostics() {
             {pending
               .map(
                 (p) =>
-                  `${p.projectName} · ${p.agentRole}  [${p.blockMode}]  ${p.toolName}  ${p.createdAt}`,
+                  `${p.projectName} · ${requestAgent(p, labels)}  [${p.blockMode}]  ${p.toolName}  ${p.createdAt}`,
               )
               .join('\n')}
           </pre>
@@ -181,7 +172,10 @@ function Diagnostics() {
 }
 
 /** What the daemon is running, and since when (Amendment 38). */
-function BuildSection({ build, note }: { build: Build | null; note: string | null }) {
+function BuildSection({ build, note, busy }: { build: Build | null; note: string | null; busy: boolean }) {
+  const u = build?.updates;
+  const compare = build && comparisonLink(build);
+  const relation = (value: string) => u?.stale || note ? 'unknown' : value;
   return (
     <section>
       <h2 style={h2}>Build</h2>
@@ -189,11 +183,33 @@ function BuildSection({ build, note }: { build: Build | null; note: string | nul
         <div style={{ display: 'grid', gap: 8 }}>
           <div style={grid}>
             <Kv k="version" v={build.version} />
-            <Kv k="commit" v={buildTag(build)} />
+            <Kv k="running" v={buildTag(build)} />
+            <Kv k="checkout HEAD" v={(build.head ?? '—') + (build.checkout?.detached ? ' · detached' : '') + (build.checkout?.dirty ? ' · local edits' : '')} />
             <Kv k="committed" v={fmtWhen(build.committedAt)} />
             <Kv k="daemon started" v={fmtWhen(build.startedAt)} />
             <Kv k="node" v={build.node} />
           </div>
+          {u && (
+            <>
+              <div style={grid}>
+                <Kv k="local main" v={u.main?.slice(0, 12) ?? 'Unavailable'} />
+                <Kv k="GitHub main" v={u.github?.slice(0, 12) ?? 'Unavailable'} />
+                <Kv k="last successful check" v={fmtWhen(u.checkedAt)} />
+              </div>
+              <div style={{ ...grid, alignItems: 'center' }}>
+                <strong>{updateStatus(build, !!note).text}</strong>
+                <button type="button" style={btn} disabled={busy} onClick={() => void refreshBuild(true)}>
+                  {busy ? 'Checking…' : 'Check now'}
+                </button>
+                {compare && <a href={compare} target="_blank" rel="noreferrer">Compare on GitHub ↗</a>}
+              </div>
+              <div>Compared with GitHub main · local main {relation(u.local)} · running daemon {relation(u.running)}</div>
+              {(note || u.error || u.stale || !u.main || u.running === 'unknown' || u.local === 'unknown') && (
+                <div>{note ?? u.error ?? (u.checking ? 'Checking GitHub…' : !u.main ? 'Local main is unavailable.' :
+                  u.stale ? 'No recent GitHub check.' : 'Commit history is unavailable for comparison.')}</div>
+              )}
+            </>
+          )}
           {build.dirty && (
             <div style={{ color: 'var(--ink3)', fontSize: 'var(--fs-base)' }}>
               * the daemon started with uncommitted changes, so the commit is not the whole story.

@@ -15,6 +15,7 @@
  */
 
 import { WRITE_TOOLS, type AgentSpec, type Autonomy, type ProviderModelList } from '@conductor/shared';
+import { workspaceNetwork } from '../agent/guardrails.js';
 import { effortsFor, nearestEffort } from './autonomy.js';
 import { CODEX_PIPELINE_WORKER } from './orchestrated.js';
 import type { RoleModels } from './presets.js';
@@ -31,6 +32,7 @@ export interface EngineLaunch {
   /** Tokens per agent per day, input plus output, for an engine without dollars. Null is uncapped. */
   budgetTokens: number | null;
   allowGithub?: boolean;
+  allowNetwork?: boolean;
   /**
    * Amendment 228: the model an orchestrator's plain helpers run on, a second model of the engine
    * (Codex: another ChatGPT model). Empty or the launch's own model: they run on `model`.
@@ -54,10 +56,13 @@ export function modeOn(mode: Autonomy['mode'], caps: Capabilities): Autonomy['mo
 export function autonomyOn(a: Autonomy, l: EngineLaunch): Autonomy {
   if (l.provider === CLAUDE) return a;
   const { effort, budgetTokens: _dropped, ...rest } = a;
+  const codex = l.provider === CODEX ? codexAutonomy(rest, true) : null;
   return {
     ...rest,
     // On Codex the launch mode is from CODEX_MODES (spawn/route.tsx), so a bypass here is its Full access.
-    ...(l.provider === CODEX ? codexAutonomy({ ...rest, ...(l.allowGithub ? { allowGithub: true } : {}) }, true) : { mode: modeOn(a.mode, l.caps) }),
+    ...(codex ?? { mode: modeOn(a.mode, l.caps) }),
+    ...(codex && l.allowGithub ? { allowGithub: true } : {}),
+    ...(codex && workspaceNetwork(codex.mode) && l.allowNetwork ? { allowNetwork: true } : {}),
     ...(l.caps.costUsd
       ? { budgetUsd: a.budgetUsd }
       : { budgetUsd: null, ...(l.budgetTokens !== null ? { budgetTokens: l.budgetTokens } : {}) }),

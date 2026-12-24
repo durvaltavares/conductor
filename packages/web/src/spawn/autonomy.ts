@@ -16,7 +16,7 @@
  * permission mode, so anything genuinely forbidden goes there.
  */
 
-import { GRANT_HINTS, PUSH_PERMISSION, WHEN_DONE_LABELS, WHEN_DONE_STEPS, type Autonomy, type EffortLevel, type WhenDone, type WhenDoneStep } from '@conductor/shared';
+import { GRANT_HINTS, PUSH_PERMISSION, WRITE_TOOLS, WHEN_DONE_LABELS, WHEN_DONE_STEPS, type Autonomy, type EffortLevel, type WhenDone, type WhenDoneStep } from '@conductor/shared';
 import { tokenWords } from '../lib/providers.js';
 
 export interface PillDef {
@@ -79,25 +79,30 @@ export const PILLS: PillDef[] = [
   // "auto-accept edits" was a pill here; it is a mode, and moved to MODES (Amendment 65).
   {
     id: 'allowBash',
-    label: 'run shell unattended',
+    label: 'Bash',
     interruptsWhenOff: true,
-    hint: 'Off means every shell command waits for you — which is what puts it in your queue. On, even the commands Claude Code itself would question (cd + git, $VARIABLES) run without asking.',
+    hint: 'Off leaves approval to Interaction mode. On, even the commands Claude Code itself would question (cd + git, $VARIABLES) run without asking.',
+  },
+  {
+    id: 'allowWrite',
+    label: 'Write',
+    hint: 'Off denies Edit, Write, MultiEdit and NotebookEdit even under bypass. On lets the interaction mode decide when to ask.',
+  },
+  {
+    id: 'network',
+    label: 'Web',
+    hint: 'Lets the agent fetch and search the web. Off blocks WebFetch and WebSearch.',
+  },
+  {
+    id: 'mcp',
+    label: 'MCP tools',
+    hint: 'Tools from your MCP servers (Jira, Lucid, Obsidian…) run without asking. Off leaves approval to Interaction mode. Some of them change things outside this folder.',
   },
   {
     id: 'allowPush',
     // The push grant (Amendment 251): on, the agent pushes when you ask; off, `git push` is denied in every mode.
     label: PUSH_PERMISSION,
     hint: `${GRANT_HINTS.push} Off adds a deny rule on \`git push\` that survives every permission mode.`,
-  },
-  {
-    id: 'network',
-    label: 'allow network',
-    hint: 'Lets the agent fetch and search the web. Off blocks WebFetch and WebSearch.',
-  },
-  {
-    id: 'mcp',
-    label: 'allow MCP tools',
-    hint: 'Tools from your MCP servers (Jira, Lucid, Obsidian…) run without asking. Off sends each to your queue. Some of them change things outside this folder.',
   },
 ];
 
@@ -132,8 +137,8 @@ export function withoutWhenDone(pills: PillState): PillState {
 export type PillState = Record<string, boolean>;
 
 /** Spawn's ✓ enable all (Amendment 250): every guardrail pill on; the when-done steps stay as they are. */
-export function withEveryPill(pills: PillState): PillState {
-  return { ...pills, ...Object.fromEntries(PILLS.map((p) => [p.id, true])) };
+export function withEveryPill(pills: PillState, available: (id: string) => boolean = () => true): PillState {
+  return { ...pills, ...Object.fromEntries(PILLS.filter((p) => available(p.id)).map((p) => [p.id, true])) };
 }
 
 /**
@@ -151,7 +156,7 @@ export const MODES: { id: Autonomy['mode']; label: string; hint: string; warn?: 
     id: 'bypassPermissions',
     label: 'bypass permissions',
     hint: 'Nothing asks you.',
-    warn: 'Nothing will ask you. Every edit and every command runs unattended, and nothing reaches Needs You. Only the deny rules still hold: no push and no network unless allowed, and a reading role still can’t write.',
+    warn: 'Nothing will ask you. Every edit and every command runs unattended, and nothing reaches Needs You. Only the deny rules still hold: no git push or Web tools unless allowed, and a reading role still can’t write.',
   },
 ];
 
@@ -164,7 +169,7 @@ export const CODEX_MODES: typeof MODES = [
     label: 'Full access, no prompts',
     hint: 'No sandbox: Codex runs every command and edit anywhere, with the network, and never asks.',
     warn:
-      'No sandbox. Codex can change anything your user can, anywhere on this machine, and reach the network, and nothing reaches Needs You. Git commits, installs and pushes all run unasked. (Amendment 226)',
+      'No sandbox. Shell commands can change files anywhere, reach the network and push or deploy outside Conductor’s release controls. Conductor still checks permissions for its own tools.',
   },
 ];
 
@@ -180,6 +185,7 @@ export function defaultPills(): PillState {
   return {
     acceptEdits: true,
     allowBash: true,
+    allowWrite: true,
     allowPush: false,
     network: false,
     mcp: false,
@@ -260,6 +266,8 @@ export function toAutonomy(
   // Otherwise it is absent, which is what routes it to canUseTool.
   if (pills['allowBash']) allowedTools.push('Bash');
 
+  if (pills['allowWrite'] === false) disallowedTools.push(...WRITE_TOOLS);
+
   if (pills['network']) {
     allowedTools.push('WebFetch', 'WebSearch');
   } else {
@@ -288,6 +296,7 @@ export function toAutonomy(
 export function describeAutonomy(a: Autonomy): string {
   const bits: string[] = [];
   bits.push(
+    WRITE_TOOLS.every((t) => a.disallowedTools.includes(t)) ? 'file editing tools denied' :
     a.mode === 'plan'
       ? 'plans only, executes nothing'
       : a.mode === 'acceptEdits'

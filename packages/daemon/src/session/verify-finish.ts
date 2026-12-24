@@ -1,4 +1,9 @@
-import { commandDeployment, deploymentKey, type AgentCommand, type CommandPlan, type CommandRun, type WorkerIdentity } from '@conductor/shared';
+import { environmentService } from './environment.js';
+import { addProjectDir, removeProjectDir, setAgentName } from './store.js';
+import type { DeployEligibility, EnvironmentGrant } from '@conductor/shared';
+import { mock } from 'node:test';
+import { createHash } from 'node:crypto';
+import { DEFAULT_DEPLOY_MINUTES, commandDeployment, deploymentKey, type AgentCommand, type CommandPlan, type CommandRun, type WorkerIdentity } from '@conductor/shared';
 import { WorkspaceStore } from '../workspace/store.js';
 import { commandPause, failedStep, recoverAgentCommands, readCommand, saveCommand } from './agent-commands.js';
 import { recoverReleaseRequests, releaseToolWait } from './release-requests.js';
@@ -766,6 +771,27 @@ async function main(): Promise<void> {
   await send('PATCH', '/api/settings', { settings: { [key]: JSON.stringify({
     destination: 'fixture', command: 'test "$(git rev-parse HEAD)" = "$CONDUCTOR_DEPLOY_REVISION"', verify: 'test -n "$CONDUCTOR_DEPLOY_REVISION"',
   }) } });
+  const legacyConfig = commandDeployment(readSettings()[key])!;
+  const legacyHash = createHash('sha256').update(JSON.stringify([legacyConfig.destination, legacyConfig.command, legacyConfig.verify])).digest('hex');
+  check('legacy deployment settings and recovery fingerprints are unchanged at the 30-minute default',
+    DEFAULT_DEPLOY_MINUTES === 30 && JSON.stringify(legacyConfig) === readSettings()[key] && deployConfigPrint(legacyConfig) === legacyHash);
+  const timeoutSetting = (minutes: unknown) => send('PATCH', '/api/settings', {
+    settings: { [key]: JSON.stringify({ ...legacyConfig, deployTimeoutMinutes: minutes }) },
+  });
+  for (const value of [null, '120', 0, -1, 1.5, 181, true]) {
+    check(`invalid timeout ${JSON.stringify(value)} refused without changing settings`,
+      (await timeoutSetting(value)).status === 400 && readSettings()[key] === JSON.stringify(legacyConfig));
+  }
+  const otherKey = deploymentKey(String(db.prepare('SELECT id FROM projects WHERE id != ? LIMIT 1').get(commandProject)?.id));
+  await send('PATCH', '/api/settings', { settings: { [otherKey]: JSON.stringify(legacyConfig) } });
+  await timeoutSetting(120);
+  const scoped = await proposal('cmd_one', 'deploy');
+  check('the limit is scoped to the project, preview and recovery fingerprint', scoped.body.plan.deployTimeoutMinutes === 120 &&
+    deployConfigPrint(commandDeployment(readSettings()[key])!) !== legacyHash && readSettings()[otherKey] === JSON.stringify(legacyConfig));
+  await timeoutSetting(180);
+  check('changing only the deadline invalidates a confirmation', !!scoped.body.confirmation &&
+    (await launch('cmd_one', scoped.body.confirmation)).status === 409);
+  await timeoutSetting(undefined);
   const deploy = await proposal('cmd_one', 'deploy');
   const deployed = await finishCommand('cmd_one', (await launch('cmd_one', deploy.body.confirmation)).body);
   check('standalone deploy uses the verified revision and checks the deployment', deployed.state === 'done' && deployed.report.some((line) => line.startsWith('Verify deployment')), JSON.stringify(deployed));
@@ -874,8 +900,8 @@ async function main(): Promise<void> {
   const verifyLog = join(SCRATCH, 'verifies.log');
   const gate = join(SCRATCH, 'deploy.gate');
   const countLines = (file: string) => existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).length : 0;
-  const deployment = (o: { hold?: boolean; verify?: string } = {}) => send('PATCH', '/api/settings', { settings: { [key]: JSON.stringify({
-    destination: 'local fixture',
+  const deployment = (o: { hold?: boolean; verify?: string; minutes?: number } = {}) => send('PATCH', '/api/settings', { settings: { [key]: JSON.stringify({
+    destination: 'local fixture', deployTimeoutMinutes: o.minutes,
     command: `${o.hold ? `while [ ! -f ${gate} ]; do sleep 0.05; done; ` : ''}echo "$CONDUCTOR_DEPLOY_REVISION" >> ${deployLog} && test "$(git rev-parse HEAD)" = "$CONDUCTOR_DEPLOY_REVISION"`,
     verify: o.verify ?? `echo "$CONDUCTOR_DEPLOY_REVISION" >> ${verifyLog} && test "$(git rev-parse HEAD)" = "$CONDUCTOR_DEPLOY_REVISION"`,
   }) } });
@@ -1225,8 +1251,214 @@ async function main(): Promise<void> {
   check('and command_status with wait follows it to its end, deployed once', followed.state === 'succeeded' && countLines(deployLog) === 1, JSON.stringify(followed));
   await deployment();
   const longRun = await runTestCommand('sleep 5', commandRoot, 200);
-  check('but the deployment step itself still stops at Conductor\'s test limit, 30 minutes: a longer deployment is cut off (#33 applies)', TEST_TIMEOUT_MS === 30 * 60_000 && longRun.timedOut === true &&
-    /await runTestCommand\(script, cwd, TEST_TIMEOUT_MS, revision, runner\);/.test(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'agent-commands.ts'), 'utf8')));
+  check('a short local deadline still stops the command', longRun.timedOut && TEST_TIMEOUT_MS === 30 * 60_000);
+  check('a release tool cannot supply its own deadline', !!(await requestTool('long_deploy', 'command_deploy', { deployTimeoutMinutes: 120 })).isError);
+
+  // Scale only the command deadlines. Leave tool waits, Git and the process-group grace period alone.
+  const deadlines: number[] = [];
+  const realTimer = globalThis.setTimeout;
+  const minute = 20;
+  const clock = mock.method(globalThis, 'setTimeout', (fn: (...values: unknown[]) => void, delay: number, ...args: unknown[]) => {
+    if ([60_000, TEST_TIMEOUT_MS, 120 * 60_000].includes(delay)) {
+      deadlines.push(delay / 60_000);
+      return realTimer(fn, delay / 60_000 * minute, ...args);
+    }
+    return realTimer(fn, delay, ...args);
+  });
+  try {
+    owned('slow_ok', 'developer', 'codex');
+    grant('slow_ok', 'codex', { deploy: true });
+    resetLogs();
+    await deployment({ hold: true, minutes: 120 });
+    const pending = submitRelease('slow_ok', 'command_deploy');
+    if (!await until(() => !!runOf('agt_slow_ok')?.reservation?.worker)) throw new Error('deployment did not start');
+    const live = await submitRelease('slow_ok', 'command_status');
+    check('status reports the configured limit, stage, start and elapsed time', live.state === 'running' &&
+      live.plan.deployTimeoutMinutes === 120 && live.check?.limitMinutes === 120 && live.check.stage.startsWith('Deploy ') &&
+      !!live.check.startedAt && typeof live.check.elapsedMs === 'number');
+    await settle(31 * minute);
+    writeFileSync(gate, '');
+    const ok = await terminal('slow_ok', await pending);
+    check('31 simulated minutes passes at 120, then verification has its own 30 minutes', ok.state === 'done' &&
+      deadlines.includes(120) && ok.check?.limitMinutes === 30 && ok.check.stage.startsWith('Verify') &&
+      countLines(deployLog) === 1 && countLines(verifyLog) === 1, JSON.stringify(ok));
+
+    owned('slow_timeout');
+    grant('slow_timeout', 'claude', ALL);
+    resetLogs();
+    deadlines.length = 0;
+    await deployment({ hold: true, minutes: 1 });
+    await setCommandTest('exit 0');
+    const expired = await terminal('slow_timeout', await submitRelease('slow_timeout', 'command_finalize', { deploy: true, cleanup: true }));
+    await setCommandTest(null);
+    check('combined command runs tests at 30, stops deploy at 1, holds the unknown outcome and preserves the worktree',
+      expired.state === 'failed' && deadlines.includes(30) && deadlines.includes(1) && expired.check?.limitMinutes === 1 &&
+      expired.report.some((l) => /Deploy .*timed out after 1 minute/.test(l)) &&
+      expired.report.some((l) => l.includes('may have changed the live service')) && expired.reservation?.phase === 'uncertain' &&
+      countLines(verifyLog) === 0 && existsSync(commandWorktree('slow_timeout')) && reportsOf('agt_slow_timeout', expired.id) === 1,
+      JSON.stringify(expired));
+    await account(expired.id, 'release');
+  } finally {
+    clock.mock.restore();
+  }
+
+  console.log('\nStandard production permission · read-only preflight (Action #38)');
+  await deployment();
+  for (const provider of ['claude', 'codex'] as const) {
+    const id = 'standard_' + provider;
+    const twin = id + '_twin';
+    const agentId = 'agt_' + id;
+    for (const who of [id, twin]) { owned(who, 'developer', provider); setAgentName(db, 'agt_' + who, 'Same Developer'); working(who); }
+    grant(id, provider, { deploy: true });
+    grant(twin, provider, {});
+    resetLogs();
+    const read = async (who: string) => (await send<DeployEligibility>('GET', '/api/agents/agt_' + who + '/commands/eligibility')).body;
+    const ready = await read(id);
+    check(provider + ': the standard grant alone is eligible, naming this agent, job, target and revision, and the check runs nothing',
+      ready.source === 'general' && ready.general && ready.reasons.length === 0 && ready.agentId === agentId && ready.jobId === id &&
+      ready.agentName === 'Same Developer' && ready.target === 'local fixture' && ready.revision === git(commandRoot, 'rev-parse', 'main') &&
+      !ready.approved && !runOf(agentId) && countLines(deployLog) === 0, JSON.stringify(ready));
+    const other = await read(twin);
+    check(provider + ': a same-name agent in another job is read as itself, without the grant', other.agentId === 'agt_' + twin && other.jobId === twin &&
+      other.source === 'none' && !other.general && other.reasons.some((r) => r.includes('"Allow Production Deployments by Agents"')), JSON.stringify(other));
+    const refused = await requestTool(twin, 'command_deploy');
+    check(provider + ': its deploy is refused naming the agent and the permission, and nothing runs', refused.isError === true &&
+      refused.content[0]!.text.includes('agt_' + twin) && refused.content[0]!.text.includes('Allow Production Deployments by Agents') &&
+      !runOf('agt_' + twin) && countLines(deployLog) === 0, refused.content[0]?.text);
+    if (provider === 'claude') {
+      check('claude: the push guardrail off does not stop a deploy, but the shell off entirely still does', ready.reasons.length === 0 &&
+        getAgent(db, agentId)!.autonomy.disallowedTools.includes(PUSH_RULE) &&
+        (setAgentAutonomy(db, 'agt_' + twin, { ...DEFAULT_AUTONOMY, disallowedTools: ['Bash'], release: { deploy: true } } as Autonomy),
+        (await read(twin)).reasons.includes('This agent cannot run configured shell checks.')));
+      grant(twin, provider, {});
+    }
+    await send('PATCH', '/api/settings', { settings: { [key]: null } });
+    const unset = await read(twin);
+    check(provider + ': with no deployment configuration every unmet condition is listed, not only the first', unset.reasons.some((r) => r.includes('Allow Production Deployments by Agents')) &&
+      unset.reasons.some((r) => /Configure deployment/.test(r)) && (await read(id)).reasons.some((r) => /Configure deployment/.test(r)) && !runOf(agentId), JSON.stringify(unset.reasons));
+    await deployment();
+    const ran = await terminal(id, await submitRelease(id, 'command_deploy'));
+    check(provider + ': a simulated deployment runs under the standard grant: one deploy, one verification', ran.state === 'done' && ran.deployed === true &&
+      countLines(deployLog) === 1 && countLines(verifyLog) === 1, JSON.stringify(ran.report));
+    // Changed between the check and the deployment: a different destination, then a different revision. Neither deploys.
+    const tip = git(commandRoot, 'rev-parse', 'main');
+    for (const change of ['target', 'revision'] as const) {
+      let go!: () => void;
+      const gone = new Promise<void>((r) => { go = r; });
+      let reached = false;
+      commandPause.at = async (point) => { if (point !== 'checkout') return; reached = true; await gone; };
+      // A new ask, so it is a new request and not the last one's receipt again.
+      eventLog().append({ projectId: commandProject, jobId: id, agentId, payload: { kind: 'user_text', text: 'Deploy again: ' + change } });
+      const pending = submitRelease(id, 'command_deploy');
+      await until(() => reached);
+      if (change === 'target') await send('PATCH', '/api/settings', { settings: { [key]: JSON.stringify({ ...JSON.parse(readSettings()[key]!), destination: 'production.example.org' }) } });
+      else git(commandRoot, 'commit', '-q', '--allow-empty', '-m', 'moved after the check');
+      go();
+      const stopped = await terminal(id, await pending);
+      commandPause.at = undefined;
+      check(provider + ': a ' + change + ' changed after the check is refused before deploying, with no hold', stopped.state === 'failed' && !stopped.deployStarted &&
+        countLines(deployLog) === 1 && !unaccountedDeployment(db, commandProject), JSON.stringify(stopped.report));
+      if (change === 'revision') git(commandRoot, 'reset', '-q', '--hard', tip);
+      await deployment();
+    }
+    grant(id, provider, {});
+    const revoked = await read(id);
+    const after = await requestTool(id, 'command_deploy');
+    check(provider + ': revoked, the check and the tool both deny, and nothing more runs', revoked.source === 'none' && !revoked.general &&
+      after.isError === true && countLines(deployLog) === 1 && countLines(verifyLog) === 1);
+    for (const who of [id, twin]) { setAgentStatus(db, 'agt_' + who, 'done'); setJobStatus(db, who, 'done'); }
+  }
+  await send('PATCH', '/api/settings', { settings: { [key]: null } });
+
+  console.log('\nEnvironment-only deployment · independent fixture service');
+  const dashboard = join(SCRATCH, 'dashboard-fixture');
+  mkdirSync(dashboard);
+  git(dashboard, 'init', '-q', '-b', 'main');
+  git(dashboard, 'commit', '--allow-empty', '-m', 'dashboard');
+  addProjectDir(db, commandProject, dashboard);
+  const operations: string[] = [];
+  let offered: EnvironmentGrant | undefined;
+  const service = mock.method(environmentService, 'call', async (op: string, agentId: string, scope?: EnvironmentGrant, receipt?: string) => {
+    if (!offered || offered.agentId !== agentId) throw new Error('private fixture detail');
+    if (op !== 'inspect') {
+      if (!scope || scope.host !== 'workflow.dev.example.com' || scope.instance !== offered.instance || !receipt) throw new Error('out of scope');
+      operations.push(op);
+    }
+    return { restricted: true, targetVerified: true, scope: offered, completed: true, receipt };
+  });
+  try {
+    for (const provider of ['claude', 'codex'] as const) {
+      const id = 'restricted_' + provider;
+      const agentId = 'agt_' + id;
+      owned(id, 'developer', provider);
+      grant(id, provider, {});
+      setAgentName(db, agentId, 'Same Developer');
+      const group = addActionGroup(db, commandProject, 'Environment ' + provider);
+      const item = addActionItem(db, group.id, { name: 'Deploy fixture' });
+      assignActions(db, agentId, { itemId: item.id });
+      if (provider === 'claude') nextAction(db, agentId);
+      working(id);
+      const url = '/api/agents/' + agentId + '/commands/';
+      const read = async () => (await send<DeployEligibility>('GET', url + 'eligibility')).body;
+      const write = (scope: EnvironmentGrant | null, jobId = id) => send<DeployEligibility>('POST', url + 'environment', { jobId, scope });
+      const n = operations.length;
+      const savedOff = await send<{ agentId: string; jobId: string; autonomy: Autonomy }>('POST', '/api/agents/' + agentId + '/autonomy', { autonomy: { release: {} } });
+      check(provider + ' the permission save reads back this job and agent', savedOff.status === 200 &&
+        savedOff.body.agentId === agentId && savedOff.body.jobId === id && !savedOff.body.autonomy.release?.deploy);
+      const noAccess = await read();
+      check(provider + ' no service, configuration or grant gives no authority or receipt', !noAccess.candidate && !noAccess.general &&
+        noAccess.reasons.length >= 2 && !JSON.stringify(noAccess).includes('private fixture') && !runOf(agentId));
+      const scope: EnvironmentGrant = {
+        agentId, projectId: commandProject, jobId: id, actionId: item.id, actionNumber: item.number, actionUpdatedAt: getActionItem(db, item.id)!.updatedAt,
+        host: 'workflow.dev.example.com', instance: 'i-0123456789abcdef0', region: 'us-east-1', identity: 'fixture-dev-only',
+        deployDigest: 'a'.repeat(64), verifyDigest: 'b'.repeat(64),
+        repositories: [commandRoot, dashboard].map((directory) => ({ directory, branch: 'main', revision: git(directory, 'rev-parse', 'main') })),
+      };
+      offered = scope;
+      const before = await read();
+      check(provider + ' same name, different job cannot save, and absence of a grant denies without side effects',
+        before.agentName === 'Same Developer' && before.agentId === agentId && (await write(scope, 'another-job')).status === 409 &&
+        !!(await requestTool(id, 'command_deploy')).isError && !runOf(agentId) && n === operations.length, JSON.stringify(before));
+      const saved = await write(scope);
+      check(provider + ' approval is read back for this exact job and survives recovery with general deployment off',
+        saved.status === 200 && !saved.body.general && saved.body.source === 'environment' && saved.body.approved?.jobId === id, JSON.stringify(saved));
+      recoverAgentCommands(db);
+      check(provider + ' recovered scope is unchanged', (await read()).approved?.actionId === item.id);
+      for (const patch of [{ host: 'production.example.org' }, { instance: 'i-11111111111111111' }, { deployDigest: 'c'.repeat(64) },
+        { verifyDigest: 'd'.repeat(64) }, { jobId: 'switched' }, { agentId: 'agt_another' }]) {
+        offered = { ...scope, ...patch };
+        check(provider + ' rejects changed ' + Object.keys(patch)[0], !!(await requestTool(id, 'command_deploy')).isError &&
+          operations.length === n && !runOf(agentId));
+      }
+      offered = scope;
+      for (const { directory, revision } of scope.repositories) {
+        git(directory, 'commit', '--allow-empty', '-m', 'fixture drift');
+        check(provider + ' rejects a moved ref in ' + directory, !!(await requestTool(id, 'command_deploy')).isError &&
+          n === operations.length && !runOf(agentId));
+        git(directory, 'update-ref', 'refs/heads/main', revision);
+      }
+      grant(id, provider, { deploy: true });
+      check(provider + ' cannot fall back to general production', !!(await requestTool(id, 'command_deploy')).isError && !runOf(agentId) && n === operations.length);
+      grant(id, provider, {});
+      await write(null);
+      check(provider + ' revoked is denied without touching the service', !!(await requestTool(id, 'command_deploy')).isError && n === operations.length && !runOf(agentId));
+      await write(scope);
+      if (provider === 'codex') {
+        check('checking and approving do not claim an assigned Action or let it deploy early', getActionItem(db, item.id)?.status === 'assigned' &&
+          !!(await requestTool(id, 'command_deploy')).isError && n === operations.length && !runOf(agentId));
+        nextAction(db, agentId);
+        check('claiming that exact assignment preserves its grant', (await read()).source === 'environment');
+      }
+      const result = await terminal(id, await submitRelease(id, 'command_deploy'));
+      check(provider + ' uses only the restricted service for both operations', result.state === 'done' &&
+        result.reservation?.phase === 'settled' && operations.slice(n).join() === 'deploy,verify' && !getAgent(db, agentId)!.autonomy.release?.deploy, JSON.stringify(result));
+      await write(null);
+      offered = undefined;
+    }
+  } finally {
+    service.mock.restore();
+    removeProjectDir(db, commandProject, dashboard);
+  }
 
   owned('release_stale');
   grant('release_stale', 'claude', ALL);

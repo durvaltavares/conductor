@@ -16,6 +16,7 @@
  * agent has handed off or is working, so a refusal stays on screen, with its reason.
  */
 
+import { useAgentLabel } from '../agent/label.js';
 import { useState } from 'react';
 import type { Agent } from '@conductor/shared';
 import { sendMessage, sentText, type CommandHandle } from '../agent/endpoints.js';
@@ -31,6 +32,7 @@ export interface HandOffPanelProps {
 }
 
 export function HandOffPanel({ agent, editing, onClose, cmd }: HandOffPanelProps) {
+  const label = useAgentLabel(agent);
   const events = useAgentEvents(agent.id);
   const suggested = handOffDraft(events);
   // What was typed over the suggestion, or null while it is still the agent's own words. Kept
@@ -62,7 +64,7 @@ export function HandOffPanel({ agent, editing, onClose, cmd }: HandOffPanelProps
       {editing && (
         <div className="atn-handoff-box" data-box="summary">
           <label className="atn-handoff-lab" htmlFor={`handoff-${agent.id}`}>
-            What the agents after {agent.role} are told first
+            What the agents after {label} are told first
           </label>
           <textarea
             id={`handoff-${agent.id}`}
@@ -84,14 +86,14 @@ export function HandOffPanel({ agent, editing, onClose, cmd }: HandOffPanelProps
             {problem === null && missing !== null && <span className="atn-handoff-missing">{missing}</span>}
           </div>
           <div className="atn-handoff-hint">
-            It starts as {agent.role}’s last reply. It goes above the whole conversation, which they are given as well.
+            It starts as {label}’s last reply. It goes above the whole conversation, which they are given as well.
           </div>
         </div>
       )}
 
       <div className="atn-handoff-box" data-box="reply">
         <label className="atn-handoff-lab" htmlFor={`handoff-reply-${agent.id}`}>
-          Reply to {agent.role} instead
+          Reply to {label} instead
         </label>
         <textarea
           id={`handoff-reply-${agent.id}`}

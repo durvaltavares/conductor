@@ -5,10 +5,11 @@
  * Reserved slot: order 30, hotkey `3`.
  */
 
-import { useAgentLabel } from './label.js';
+import { useAgentLabel, useAgentLabels } from './label.js';
 import { readSetting, useSetting, writeSetting } from '../lib/settings.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Agent, Event } from '@conductor/shared';
+import { api } from '../lib/feed.js';
+import { DEFAULT_DEPLOY_MINUTES, type Agent, type CommandRun, type Event } from '@conductor/shared';
 import { useAgent, useAgentEvents, useAgents, useJobs, useNeedsAlerts, usePending, useProjects } from '../lib/store.js';
 import { useNavParams } from '../lib/nav.js';
 import { SCREEN, highlight, openAgent, openProject, recall } from '../shell/nav.js';
@@ -39,6 +40,7 @@ import {
 import { ActionLookup, Transcript, buildTranscript, replyKeys, replyStates, startFoldedKeys, type ActionDetail } from './transcript.js';
 import { ReadAllButton, toTick } from './readall.js';
 import { Composer } from './composer.js';
+import { EditAgent } from './EditAgent.js';
 import { AgentSetup } from './AgentSetup.js';
 import { HelperLock, lockedBy } from './HelperLock.js';
 import { projClass, projectColors } from '../lib/projectColor.js';
@@ -166,7 +168,7 @@ function StopControls({
    * Removing is also removing from the stack (Amendments 88, 89): who moves is said before
    * you press, in the banner under the header, since it can be longer than the header is wide.
    */
-  const moves = rewirePreview(job, agent.id) || 'Nothing in its job waits for it.';
+  const moves = rewirePreview(job, agent.id, useAgentLabels()) || 'Nothing in its job waits for it.';
   const consequence = !armed
     ? null
     : ended
@@ -378,7 +380,8 @@ function RerunControl({
   const [armed, setArmed] = useState(false);
   const siblings = useAgents(agent.jobId);
   const hasReply = events.some((e) => e.payload.kind === 'text');
-  const control = rerunControl(siblings, agent.id, hasReply);
+  const names = useAgentLabels();
+  const control = rerunControl(siblings, agent.id, hasReply, names);
 
   // It stopped being possible while armed (the agent started again, another tab removed one).
   const open = armed && control !== null && control.blocked === null;
@@ -405,7 +408,7 @@ function RerunControl({
           disabled={cmd.busy}
           onClick={() =>
             void cmd
-              .run('Re-running', () => rerunAfter(agent.id), rerunDone)
+              .run('Re-running', () => rerunAfter(agent.id), (done) => rerunDone(done, names, agent.id))
               .then(() => setArmed(false))
           }
         >
@@ -455,8 +458,43 @@ const clampH = (h: number): number => Math.min(COMPOSER_MAX, Math.max(COMPOSER_M
 /** Whether the inspector is shown (F18). Persisted like the composer height. */
 const DETAILS_KEY = 'conductor.agentDetails';
 
+/** Follow a running deployment or the specific receipt linked from a transcript or Action. */
+function DeploymentStatus({ agentId, receipt }: { agentId: string; receipt?: string }) {
+  const [run, setRun] = useState<CommandRun | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      const path = `/api/agents/${encodeURIComponent(agentId)}/commands/${encodeURIComponent(receipt || 'latest')}`;
+      const result = await api<CommandRun | null>(path).catch(() => undefined);
+      if (stopped) return;
+      setFailed(result === undefined);
+      setRun(result ?? null);
+      if (!receipt || result?.state === 'running' || result === undefined) {
+        timer = setTimeout(refresh, result?.state === 'running' ? 2000 : 10000);
+      }
+    };
+    void refresh();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [agentId, receipt]);
+  if (failed && receipt) return <div role="status">Could not load the command report.</div>;
+  if (!run || (!receipt && (!run.plan.destination || run.state !== 'running'))) return null;
+  const check = run.check;
+  const elapsed = check?.elapsedMs ?? (check && run.state === 'running' ? Date.now() - Date.parse(check.startedAt) : null);
+  return <div className="ag-command-report">
+    <strong>{run.current ?? run.state}</strong>
+    {run.plan.destination && <> · {run.plan.destination} · deploy limit {run.plan.deployTimeoutMinutes ?? DEFAULT_DEPLOY_MINUTES} min</>}
+    {check && <div>
+      {check.stage !== run.current && <>{check.stage} · </>}
+      Started {fullStamp(check.startedAt)}{elapsed !== null && <> · elapsed {fmtElapsed(elapsed)}</>} · limit {check.limitMinutes} min
+    </div>}
+    {receipt && <ol>{run.report.map((line, i) => <li key={i}>{line}</li>)}</ol>}
+  </div>;
+}
+
 export function AgentScreen() {
-  const routed = useNavParams(SCREEN.agent)['agentId'];
+  const { agentId: routed, commandId } = useNavParams(SCREEN.agent);
   const agents = useAgents();
   const projects = useProjects();
   const remembered = recall();
@@ -552,6 +590,7 @@ export function AgentScreen() {
   const events = useAgentEvents(active);
   const jobs = useJobs(agent?.projectId);
   const job = jobs.find((j) => j.id === agent?.jobId) ?? null;
+  const labels = useAgentLabels();
   const allPending = usePending();
   const allAlerts = useNeedsAlerts();
   // The agents whose latest reply you haven't ticked read; their tabs say so (Amendment 193).
@@ -731,7 +770,7 @@ export function AgentScreen() {
   const modelWait = allAlerts.some((a) => isOutage(a) && a.agentIds.includes(agent.id));
   const asleep = shown === 'paused' && pausedChip(agent, modelWait) !== null;
   const key = asleep ? 'pause' : STATUS_KEY[shown];
-  const action = currentAction(agent, events, pending, dependencyNames(agent, siblings));
+  const action = currentAction(agent, events, pending, dependencyNames(agent, siblings, labels));
 
   const elapsed = elapsedMs === null ? null : fmtElapsed(elapsedMs);
   /*
@@ -829,6 +868,7 @@ export function AgentScreen() {
             <i>/</i>
             <b title={label !== agent.role ? `${label} · ${agent.role}` : undefined}>{label}</b>
           </button>
+          <EditAgent key={agent.id} agent={agent} />
           <Dot status={shown} />
           <Tag tone={key}>
             {asleep && agent.resumeAt ? pausedPill(agent) : STATUS_WORD[shown]}
@@ -918,6 +958,7 @@ export function AgentScreen() {
           </div>
         </div>
 
+        <DeploymentStatus key={`${agent.id}:${commandId ?? ''}`} agentId={agent.id} receipt={commandId} />
         {(ask ?? rerunAsk) && <div className="ag-notice is-banner t-warn" role="status">{ask ?? rerunAsk}</div>}
         {control.notice && (
           <div className={`ag-notice is-banner t-${control.notice.tone}`} onClick={control.dismiss}>
@@ -999,7 +1040,7 @@ export function AgentScreen() {
           {bottomTab === 'terminal' ? <TermPanel agent={agent} /> : bottomTab === 'setup' ? <AgentSetup key={agent.id} agent={agent} /> : lockOf ? (
             <HelperLock orchestrator={lockOf} onOpen={() => openAgent(lockOf)} onUnlock={() => setUnlocked(agent.id)} />
           ) : (
-            <Composer agent={agent} />
+            <Composer key={agent.id} agent={agent} />
           )}
         </div>
       </div>

@@ -23,6 +23,7 @@
  * want the real origin.
  */
 
+import { useAgentLabels } from '../agent/label.js';
 import { inScope, liveScope, useScope } from '../shell/scope.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DevServer, SendConsoleToAgentResponse } from '@conductor/shared';
@@ -64,6 +65,7 @@ function Preview() {
   const servers = useServers();
   const jobs = useJobs();
   const projects = useProjects();
+  const labels = useAgentLabels();
   const agents = useAgents();
 
   // Live servers first; a dead one is still worth listing so the pane can say
@@ -221,7 +223,7 @@ function Preview() {
       setNotice(
         res.delivered
           ? {
-              text: `${res.count} error${res.count === 1 ? '' : 's'} sent to ${recipient.role}.`,
+              text: `${res.count} error${res.count === 1 ? '' : 's'} sent to ${labels.get(recipient.id) ?? recipient.role}.`,
               tone: 'info',
             }
           : {
@@ -374,7 +376,7 @@ function Preview() {
         log={log}
         server={server}
         serverLabel={serverLabel}
-        ownerRole={recipient?.role ?? null}
+        ownerRole={recipient ? labels.get(recipient.id) ?? recipient.role : null}
         onStop={() => void onStop()}
         onSend={() => void onSend()}
         stopping={stopping}

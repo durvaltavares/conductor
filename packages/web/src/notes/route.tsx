@@ -17,6 +17,7 @@
  * delete and the due badge, and the agent it was typed beside, which opens it.
  */
 
+import { useAgentLabels } from '../agent/label.js';
 import { liveScope, useScope } from '../shell/scope.js';
 import { useMemo, useState } from 'react';
 import type { ScreenDef } from '../lib/screens.js';
@@ -52,7 +53,7 @@ function Notes() {
     const job = jobs.find((j) => j.id === allAgents.find((a) => a.id === agentId)?.jobId);
     return job ? jobWords(job) : undefined;
   };
-  const agents = noteAgents(projects, projectId, jobOf);
+  const agents = noteAgents(projects, projectId, jobOf, useAgentLabels());
   const agentId = filter.agentId !== null && agents.some((a) => a.agentId === filter.agentId) ? filter.agentId : null;
   const shown = { ...filter, projectId, agentId };
   const groups = noteGroups(projects, shown, today);

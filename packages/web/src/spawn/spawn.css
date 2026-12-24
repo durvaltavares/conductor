@@ -1256,3 +1256,25 @@
   border-style: dashed;
   color: var(--ink3);
 }
+
+.sp-grants {
+  align-items: center;
+  margin-top: 9px;
+}
+
+.sp-grants .sp-pill {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.sp-pill[aria-disabled='true'] {
+  border-style: dashed;
+  cursor: default;
+  color: var(--ink3);
+}
+
+.sp-wrap .ui-grant-note {
+  flex-basis: 100%;
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}

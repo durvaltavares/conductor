@@ -14,6 +14,7 @@
  * by the UI and silently dropped by the SDK. Better to disable it and say why.
  */
 
+import { requestAgent, useAgentLabels } from '../agent/label.js';
 import { useEffect, useRef } from 'react';
 import type { Decision, PendingRequest } from '@conductor/shared';
 import type { SubmitState } from './decisions.js';
@@ -81,6 +82,7 @@ export function PermissionCard({
   onDecide,
   onRetry,
 }: PermissionCardProps) {
+  const labels = useAgentLabels();
   const held = request.blockMode === 'held';
   const busy = state.phase === 'submitting' || state.phase === 'sent';
   const tier = ageTier(waitMs);
@@ -161,7 +163,7 @@ export function PermissionCard({
             tone={request.reversible.value ? 'var(--done)' : 'var(--fail)'}
           />
         )}
-        <Kv k="agent" v={`${request.projectName} · ${request.agentRole}`} />
+        <Kv k="agent" v={`${request.projectName} · ${requestAgent(request, labels)}`} />
         {rest.length > 0 &&
           rest.map(([k, v]) => <Kv key={k} k={k} v={v.length > 160 ? `${v.slice(0, 160)}…` : v} />)}
 

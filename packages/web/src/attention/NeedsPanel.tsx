@@ -15,6 +15,7 @@
  *  - When the last one is answered the panel stays open and says so, so you see it took.
  */
 
+import { useAgentLabel } from '../agent/label.js';
 import { useEffect, useMemo, useState } from 'react';
 import type { Agent, Decision } from '@conductor/shared';
 import { useAgents, useNeedsAlerts, usePending, useProjects } from '../lib/store.js';
@@ -32,6 +33,7 @@ import './attention.css';
 export { needsFor } from './needs.js';
 
 export function NeedsPanel({ agent, onClose }: { agent: Agent; onClose: () => void }) {
+  const label = useAgentLabel(agent);
   const allPending = usePending();
   const allAlerts = useNeedsAlerts();
   const agents = useAgents();
@@ -60,7 +62,7 @@ export function NeedsPanel({ agent, onClose }: { agent: Agent; onClose: () => vo
   return (
     <>
       <Splitter orientation="vertical" grow={-1} label="Resize the needs you panel" {...handle} />
-      <aside className="atn-side" style={{ width: `${size}px` }} aria-label={`Waiting on you for ${agent.role}`}>
+      <aside className="atn-side" style={{ width: `${size}px` }} aria-label={`Waiting on you for ${label}`}>
         <div className="atn-side-head">
           <span className="ui-lab">Needs you</span>
           {count > 0 && <span className="atn-side-count">{count}</span>}
@@ -71,7 +73,7 @@ export function NeedsPanel({ agent, onClose }: { agent: Agent; onClose: () => vo
         <div className="atn-side-body">
           {count === 0 ? (
             <div className="atn-side-empty">
-              <p>Nothing is waiting on {agent.role}.</p>
+              <p>Nothing is waiting on {label}.</p>
               <button type="button" className="atn-btn" onClick={onClose}>
                 close
               </button>

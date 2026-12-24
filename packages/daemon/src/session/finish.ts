@@ -213,7 +213,7 @@ function gitSaid(text: string): string {
 /** Why the steps can't run by themselves, or null when they can. Every agent must be done: a paused one still needs its folder. */
 function notAllDone(agents: Agent[]): string | null {
   const open = agents.find((a) => a.status !== 'done');
-  return open ? `${open.role} is ${open.status}, not done, so it may still need the folder` : null;
+  return open ? `${open.name ?? open.role} is ${open.status}, not done, so it may still need the folder` : null;
 }
 
 const short = (sha: string): string => sha.slice(0, 7);

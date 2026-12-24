@@ -20,13 +20,17 @@
  * input in the ordinary sense.
  */
 
+import { matchesJob, ScopeDetails } from './DeployAccess.js';
+import type { DeployEligibility, EnvironmentGrant } from '@conductor/shared';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createElement } from 'react';
-import { localDayOf, type Agent, type Event, type FileNode } from '@conductor/shared';
-import { deployOutcome, GRANT_HINTS, PUSH_PERMISSION, RELEASE_PERMISSIONS, reservationHolds } from '@conductor/shared';
+import { BUILT_IN_PERSONAS, readingAgent, readingAutonomy, WRITE_TOOLS, localDayOf, type Agent, type Event, type FileNode } from '@conductor/shared';
+import { CommandScope } from './AgentCommands.js';
+import { commandDeployment, DEPLOY_SOURCES, deployOutcome, GRANT_HINTS, PUSH_PERMISSION, RELEASE_PERMISSIONS, reservationHolds } from '@conductor/shared';
 import { DEPLOY_WAIT_TEXT, sentText } from './endpoints.js';
 import type { Autonomy } from '@conductor/shared';
-import { enableAllPatch, everyGuardrailOn, type GuardrailPill } from './guardrails.js';
+import { GrantControls } from './GrantControls.js';
+import { releaseRestriction, workspaceNetwork, enableAllPatch, everyGuardrailOn, type GuardrailPill } from './guardrails.js';
 import { hrefFor } from '../lib/nav.js';
 import { BUDGET_RAISES, budgetOf, parseBudget } from '../shell/autonomy.js';
 import { fileLinks, filesIn, linkablePath } from './links.js';
@@ -809,8 +813,8 @@ console.log('\n9 · the settings under the message box fold away (Amendment 96)'
 
   const comp = readFileSync(new URL('./composer.tsx', import.meta.url), 'utf8');
   check('one setting for every agent, read the same way', /const open = settingsShown\(useSetting\(SETTINGS_KEY\)\);/.test(comp) && SETTINGS_KEY === 'conductor.agentSettings');
-  check('folded hides the guardrails pills and shows the line instead', /\{open && \(\s*<>\s*\{!codex && <span className="ui-lab">guardrails<\/span>\}/.test(comp) && /\{!open && \(\s*<span className=\{`ag-summary\$\{summaryAlarm \? ' is-alarm' : ''\}`\}/.test(comp));
-  check('folded hides interaction, effort, model and budget', /\{open && \(\s*<>\s*\{\/\*[\s\S]*?\*\/\}\s*<div className="ag-modes">\s*<span className="ui-lab">interaction/.test(comp));
+  check('folded hides the guardrails pills and shows the line instead', /\{open && \(\s*<>\s*<span className="ui-lab">GUARDRAILS<\/span>/.test(comp) && /\{!open && \(\s*<span className=\{`ag-summary\$\{summaryAlarm \? ' is-alarm' : ''\}`\}/.test(comp));
+  check('folded hides interaction, effort, model and budget', /\{open && \(\s*<>\s*\{\/\*[\s\S]*?\*\/\}\s*<div className="ag-modes" ref={modeRow} tabIndex={-1}>\s*<span className="ui-lab">Interaction mode/.test(comp));
   check('send stays, and the fold says whether it is open', /aria-expanded=\{open\}/.test(comp) && /\{send\.busy \? 'sending…' : 'send'\}/.test(comp));
   // Amendment 110: a header with the shared chevron, like every other fold, not a "settings" button.
   check('the fold is a header with the shared chevron, first in the row', /<div className="ag-crow">[\s\S]{0,600}?<button[^>]*?className=\{`ag-fold\$\{open \? ' is-open' : ''\}`\}[\s\S]{0,400}?<Chevron open=\{open\} \/>\s*<span className="ag-fold-lab">agent<\/span>/.test(comp));
@@ -882,8 +886,8 @@ console.log('\n10 · re-run the agents after this one (Amendment 102)');
 
   const screen = readFileSync(new URL('./agent.tsx', import.meta.url), 'utf8');
   const block = screen.slice(screen.indexOf('function RerunControl'), screen.indexOf('/** Composer height limits'));
-  check('the screen asks the control, so the button is there only when agents follow', /const control = rerunControl\(siblings, agent\.id, hasReply\);/.test(block) && /if \(control === null \|\| \(hidden && !open\)\) return null;/.test(block));
-  check('the first press arms and says what it will do; the second commits', /setArmed\(true\)/.test(block) && /onAsk\(explain\)/.test(block) && /cmd\s*\.run\('Re-running', \(\) => rerunAfter\(agent\.id\), rerunDone\)/.test(block));
+  check('the screen asks the control, so the button is there only when agents follow', /const control = rerunControl\(siblings, agent\.id, hasReply, names\);/.test(block) && /if \(control === null \|\| \(hidden && !open\)\) return null;/.test(block));
+  check('the first press arms and says what it will do; the second commits', /setArmed\(true\)/.test(block) && /onAsk\(explain\)/.test(block) && /cmd\s*\.run\('Re-running', \(\) => rerunAfter\(agent\.id\), \(done\) => rerunDone\(done, names, agent\.id\)\)/.test(block));
   check('a refusal from the daemon is shown as it said it: 409s pass through useCommand', /status === 409\) \{[\s\S]{0,200}const text = said \?\?[\s\S]{0,200}tone: 'warn', text \}/.test(readFileSync(new URL('../lib/errors.ts', import.meta.url), 'utf8')));
   check('a button that cannot be pressed keeps its reason as its hover text', /title=\{control\.blocked \?\? control\.title\}/.test(block) && /disabled=\{cmd\.busy \|\| control\.blocked !== null\}/.test(block));
   check('it takes the header while armed: the other controls give way, and the banner shows the explanation', /\{ask === null && rerunAsk === null &&/.test(screen) && /\{rerunAsk === null && <StopControls/.test(screen) && /\(ask \?\? rerunAsk\) && <div className="ag-notice is-banner t-warn"/.test(screen));
@@ -1032,7 +1036,7 @@ console.log('\n11 · the re-run button knows a held agent (Amendment 120)');
 
   const screen = readFileSync(new URL('./agent.tsx', import.meta.url), 'utf8');
   const block = screen.slice(screen.indexOf('function RerunControl'), screen.indexOf('/** Composer height limits'));
-  check('the screen has no second copy of the rule: it asks the control, whose plan comes from shared', /rerunControl\(siblings, agent\.id, hasReply\)/.test(block) && !/handoffHeld/.test(block));
+  check('the screen has no second copy of the rule: it asks the control, whose plan comes from shared', /rerunControl\(siblings, agent\.id, hasReply, names\)/.test(block) && !/handoffHeld/.test(block));
   check('and the button is disabled with that reason as before', /disabled=\{cmd\.busy \|\| control\.blocked !== null\}/.test(block) && /title=\{control\.blocked \?\? control\.title\}/.test(block));
   const shared = readFileSync(new URL('../../../shared/src/rerun.ts', import.meta.url), 'utf8');
   const daemon = readFileSync(new URL('../../../daemon/src/session/supervisor.ts', import.meta.url), 'utf8');
@@ -1252,7 +1256,7 @@ console.log("\n· when done: commit, test, merge, push and clean up, in the agen
   const comp = readFileSync(new URL('./composer.tsx', import.meta.url), 'utf8');
   check('the composer has the five, worded as Spawn words them', /label: WHEN_DONE_LABELS\[step\],\s*hint: WHEN_DONE_HINTS\[step\],/.test(comp) && /WHEN_DONE_STEPS\.map\(\(step\) => \(\{/.test(comp) && /from '\.\.\/spawn\/autonomy\.js'/.test(comp) && !/mergeWhenDone|merge_when_done/.test(comp));
   check('each reads the normalised steps and sends the whole set', /on: \(a\) => whenDoneOf\(a\)\[step\] === true,/.test(comp) && /const next: WhenDone = \{ \.\.\.whenDoneOf\(a\) \};[\s\S]{0,120}return \{ whenDone: next \};/.test(comp) && /normaliseAutonomy\(agent\.autonomy\)/.test(comp));
-  check('it sits with the guardrails, after "WHEN DONE, CONDUCTOR WILL →", so it folds with them', comp.indexOf('<span className="ui-lab">WHEN DONE, CONDUCTOR WILL →</span>') > comp.indexOf('<span className="ui-lab">guardrails</span>') && comp.indexOf('{WHEN_DONE_PILLS.map((p) => {') > comp.indexOf('<span className="ui-lab">WHEN DONE, CONDUCTOR WILL →</span>') && comp.indexOf('{WHEN_DONE_PILLS.map((p) => {') < comp.indexOf('<div className="ag-crow-r">'));
+  check('it sits with the guardrails, after "WHEN DONE, CONDUCTOR WILL →", so it folds with them', comp.indexOf('<span className="ui-lab">WHEN DONE, CONDUCTOR WILL →</span>') > comp.indexOf('<span className="ui-lab">GUARDRAILS</span>') && comp.indexOf('{WHEN_DONE_PILLS.map((p) => {') > comp.indexOf('<span className="ui-lab">WHEN DONE, CONDUCTOR WILL →</span>') && comp.indexOf('{WHEN_DONE_PILLS.map((p) => {') < comp.indexOf('<div className="ag-crow-r">'));
 }
 
 console.log("\n· an orchestrator's auto turns start folded, and one you open stays open (Amendment 164)");
@@ -1416,10 +1420,49 @@ console.log('\n· agents release under four standing grants, with no Commands ro
     RELEASE_PERMISSIONS.cleanup === 'Allow Safe Cleanup by Agents' && PUSH_PERMISSION === 'Allow GitHub Push by Agents');
   check('and says on its control that it runs on request with no further approval', Object.values(GRANT_HINTS).every((h) => /when you ask, with no further approval/.test(h)) && /does not push, deploy or delete/.test(GRANT_HINTS.finalize));
   const comp = readFileSync(new URL('./composer.tsx', import.meta.url), 'utf8');
-  check('the composer: ✓ enable all leads the guardrails, in one change, none on Codex', /<span className="ui-lab">guardrails<\/span>\}\s*<button\s+type="button"\s+className="ag-pill ag-allon"\s+disabled=\{policy\.busy \|\| allGuardrails\}/.test(comp) &&
-    /const guardPills = codex \? \[\] : PILLS;/.test(comp) && /const patch = enableAllPatch\(autonomy, guardPills, offered\);/.test(comp));
-  check('the grants are drawn with their names and hints; the GitHub switch and the git push pill are the push grant', /title=\{GRANT_HINTS\[key\]\}\s*onClick=\{\(\) => void toggleRelease\(key\)\}>\{RELEASE_PERMISSIONS\[key\]\}<\/button>/.test(comp) &&
-    /\{PUSH_PERMISSION\}\s*<\/button>/.test(comp) && /id: 'push',[\s\S]{0,200}label: PUSH_PERMISSION,/.test(comp));
+  const grantScope: EnvironmentGrant = {
+    agentId: 'a', projectId: 'p', jobId: 'j', actionId: 'item', actionNumber: 16, actionUpdatedAt: '2026-12-22',
+    host: 'workflow.dev.example.com', region: 'us-east-1', instance: 'i-0123456789abcdef0', identity: 'dev-only',
+    deployDigest: 'c'.repeat(64), verifyDigest: 'd'.repeat(64),
+    repositories: ['Automation', 'Dashboard'].map((directory, i) => ({ directory, branch: 'dev', revision: String(i).repeat(40) })),
+  };
+  const info: DeployEligibility = { ...grantScope, agentName: 'Same name', projectName: 'Project', candidate: grantScope, approved: grantScope,
+    source: 'environment', general: false, target: grantScope.host, revision: grantScope.repositories[0]!.revision, reasons: [], denials: [] };
+  const shown = renderToStaticMarkup(createElement(ScopeDetails, { scope: grantScope }));
+  check('both immutable revisions, target identity and operations are shown before granting', [grantScope.host, grantScope.instance, grantScope.region,
+    grantScope.identity, grantScope.deployDigest, grantScope.verifyDigest, ...grantScope.repositories.map((r) => r.revision)].every((v) => shown.includes(v)));
+  const owner = { id: info.agentId, projectId: info.projectId, jobId: info.jobId };
+  check('an old response cannot name a same-name agent or another job after switching tabs', matchesJob(owner, info) &&
+    !matchesJob({ ...owner, id: 'other' }, info) && !matchesJob({ ...owner, jobId: 'other' }, info) &&
+    !matchesJob({ ...owner, projectId: 'other' }, info));
+  const access = readFileSync(new URL('./DeployAccess.tsx', import.meta.url), 'utf8');
+  check('Check deployment access names the standard grant as the permission source, and its state', DEPLOY_SOURCES.general === RELEASE_PERMISSIONS.deploy &&
+    DEPLOY_SOURCES.none === 'none' && access.includes('Permission: {DEPLOY_SOURCES[access.source]}') && access.includes("{RELEASE_PERMISSIONS.deploy} {access.general ? 'on' : 'off'}"));
+  check('a release save confirms the stored permission, agent and job', comp.includes('saved.agentId !== agent.id') &&
+    comp.includes('saved.jobId !== agent.jobId') && comp.includes('saved.autonomy.release?.[permission]'));
+  check('the composer: ✓ enable all leads the guardrails, in one change, none on Codex', /<span className="ui-lab">GUARDRAILS<\/span>\s*<button\s+type="button"\s+className="ag-pill ag-allon"\s+disabled=\{policy\.busy \|\| allGuardrails\}/.test(comp) &&
+    /const guardPills = codex \? \[\] : PILLS\.filter\(available\);/.test(comp) && /const patch = enableAllPatch\(autonomy, guardPills, offered\);/.test(comp));
+  const noop = () => {};
+  const draw = (mode: Autonomy['mode'], restriction: string | null, codex = true) => renderToStaticMarkup(
+    createElement(GrantControls, { pill: 'ag-pill', codex, mode, focusMode: noop, github: true, githubOn: true,
+      toggleGithub: noop, networkOn: false, toggleNetwork: noop, ownsFolder: true, release: { deploy: true },
+      restriction, toggleRelease: noop }));
+  const grants = draw('default', null);
+  const labels = [PUSH_PERMISSION, ...Object.values(RELEASE_PERMISSIONS)];
+  check('the grants are drawn with their names and hints in order and the git push pill is the Claude push grant',
+    labels.every((label, i) => grants.indexOf(label) > (i ? grants.indexOf(labels[i - 1]!) : 0)) &&
+    Object.values(GRANT_HINTS).every((hint) => grants.includes(hint)) && /id: 'push',[\s\S]{0,200}label: PUSH_PERMISSION,/.test(comp) &&
+    draw('default', null, false).includes(RELEASE_PERMISSIONS.cleanup));
+  check('Codex points to mode and explains unavailable Web and MCP switches',
+    grants.includes('Bash → Interaction mode') && grants.includes('Write → Interaction mode') &&
+    /aria-disabled="true">Web/.test(grants) && /aria-disabled="true">MCP tools/.test(grants) && grants.includes('no separate Web search'));
+  check('network is selectable in workspace only, always on under full access',
+    workspaceNetwork('default') && workspaceNetwork('dontAsk') && !workspaceNetwork('plan') && !workspaceNetwork('bypassPermissions') &&
+    /aria-pressed="true"[^>]*aria-disabled="true">Shell network/.test(draw('bypassPermissions', null)));
+  check('readers, helpers and shared jobs see the reason and cannot enable release',
+    [releaseRestriction(true, false, true), releaseRestriction(false, true, true), releaseRestriction(false, false, false)]
+      .every((why) => why && draw('plan', why).includes(why) && /aria-disabled="true">Allow Branch Merges/.test(draw('plan', why))) &&
+      releaseRestriction(false, false, true) === null);
   check('Run releases autonomously is gone, from the composer and enable all', !/releaseAutonomous|Run releases autonomously/.test(comp + readFileSync(new URL('./guardrails.ts', import.meta.url), 'utf8')));
   check('the finish section reads WHEN DONE, CONDUCTOR WILL →', /<span className="ui-lab">WHEN DONE, CONDUCTOR WILL →<\/span>\s*\{WHEN_DONE_PILLS\.map\(/.test(comp) && !/>when done:</.test(comp));
   const agentScreen = readFileSync(new URL('./agent.tsx', import.meta.url), 'utf8');
@@ -1430,6 +1473,20 @@ console.log('\n· agents release under four standing grants, with no Commands ro
   check('a message during a deployment says it waits for it', sentText({ ok: true, delivery: 'deferred', waitingFor: 'deployment' }) === 'Message queued until deployment finishes.' && DEPLOY_WAIT_TEXT === 'Message queued until deployment finishes.');
   check('and for another command, or the when-done steps, says that', sentText({ ok: true, delivery: 'deferred', waitingFor: 'command' }) === 'Message queued until the running command finishes.' &&
     sentText({ ok: true, delivery: 'deferred', waitingFor: 'finish' }) === 'Message queued until the when-done steps finish.' && sentText({ ok: true, delivery: 'resumed' }, 'ok') === 'ok');
+  const config = { destination: 'local fixture', command: 'true', verify: 'true' };
+  const setting = (deployTimeoutMinutes?: unknown) => commandDeployment(JSON.stringify({ ...config, deployTimeoutMinutes }));
+  check('deployment timeout is optional and bounded to whole minutes', JSON.stringify(setting()) === JSON.stringify(config) &&
+    [1, 120, 180].every((n) => setting(n)?.deployTimeoutMinutes === n) &&
+    [null, '10', false, 0, 1.5, 181].every((n) => setting(n) === null));
+  const scope = (deployTimeoutMinutes?: number) => renderToStaticMarkup(createElement(CommandScope, {
+    plan: { command: 'deploy', target: 'main', targetHead: 'abc', destination: 'fixture', deployTimeoutMinutes,
+      eligible: [], skipped: [], reason: null },
+  }));
+  check('scope shows the effective deadline for legacy and configured deployments',
+    scope().includes('deploy limit 30 min') && scope(120).includes('deploy limit 120 min'));
+  check('Agent follows the specific receipt or latest run and shows its stage, start, elapsed time and limit',
+    agentScreen.includes('receipt={commandId}') && agentScreen.includes("receipt || 'latest'") &&
+    ['run.current', 'fullStamp(check.startedAt)', 'fmtElapsed(elapsed)', 'check.limitMinutes'].every((s) => agentScreen.includes(s)));
   const outcome = (state: 'failed' | 'interrupted' | 'done', flags: { deployStarted?: true; deployed?: true }, command: 'deploy' | 'finalize' = 'deploy') => deployOutcome({ state, plan: { command }, ...flags });
   check('a deployment that ran but was not verified is told apart from one that failed before deploying', /^Deployed, but verification did not complete\. Check the live revision before you retry\.$/.test(outcome('failed', { deployStarted: true, deployed: true }) ?? '') &&
     /may have changed the live service\. Check the live revision before you retry\./.test(outcome('interrupted', { deployStarted: true }) ?? '') &&
@@ -1447,6 +1504,36 @@ console.log('\n· a deployment whose outcome is unknown holds its project until 
   check('a reservation holds until it is settled, and grants nothing', reservationHolds({ revision: 'a', destination: 'd', phase: 'uncertain', since: 'x', config: 'c' }) &&
     reservationHolds({ revision: 'a', destination: 'd', phase: 'deploying', since: 'x', config: 'c' }) && !reservationHolds({ revision: 'a', destination: 'd', phase: 'settled', since: 'x', config: 'c', settled: 'verified' }) &&
     !reservationHolds(undefined) && /Mutual exclusion only: it grants and approves nothing\./.test(shared));
+}
+
+console.log('\n· Edit Agent keeps one draft for one agent and job');
+{
+  const editor = readFileSync(new URL('./EditAgent.tsx', import.meta.url), 'utf8');
+  const header = readFileSync(new URL('./agent.tsx', import.meta.url), 'utf8');
+  check('switching agents discards the editor and ignores late settings', header.includes('<EditAgent key={agent.id} agent={agent}') &&
+    editor.includes('if (active) readback(result)') && editor.includes('result.agentId !== agent.id || result.jobId !== agent.jobId'));
+  check('only Save posts a versioned draft, Cancel closes it and working agents wait',
+    editor.match(/method: 'POST'/g)?.length === 1 && editor.includes('revision: saved.revision') &&
+    editor.includes('onClick={close}') && editor.includes('saving || busy') && editor.includes('Reload saved settings'));
+  check('permissions and automatic steps use separate shared controls with a review before saving',
+    editor.includes('<GrantControls') && editor.includes('WHEN_DONE_PILLS.map') && editor.includes('Review changes') &&
+    editor.includes('Edit shared personas') && editor.includes('Use inherited instructions') && editor.includes('Use inherited skills'));
+  check('the role or the selected persona can impose a reading restriction',
+    readingAgent('Reviewer', 'developer', BUILT_IN_PERSONAS) && readingAgent('developer', 'analyst', BUILT_IN_PERSONAS) &&
+    !readingAgent('developer', 'developer', BUILT_IN_PERSONAS));
+  const writer: Autonomy = { mode: 'bypassPermissions', allowedTools: ['Bash'], disallowedTools: ['WebFetch'],
+    release: { deploy: true, finalize: true }, whenDone: { push: true }, effort: 'high', budgetUsd: 75 };
+  const claude = readingAutonomy(writer, 'claude');
+  check('Claude drops writing, unattended shell, push and release and keeps unrelated settings',
+    claude.mode === 'default' && !claude.allowedTools.length && !claude.release && !claude.whenDone &&
+    [...WRITE_TOOLS, 'Bash(git push:*)', 'WebFetch'].every((t) => claude.disallowedTools.includes(t)) &&
+    claude.budgetUsd === 75 && claude.effort === 'high');
+  const codex = readingAutonomy({ ...writer, budgetUsd: null, budgetTokens: 750, allowGithub: true, allowNetwork: true }, 'codex');
+  check('Codex takes read-only mode without tool lists, network, GitHub, releases or automatic steps',
+    codex.mode === 'plan' && !codex.allowedTools.length && !codex.disallowedTools.length && !codex.allowGithub &&
+    !codex.allowNetwork && !codex.release && !codex.whenDone && codex.budgetTokens === 750);
+  check('a draft cannot mutate the saved permissions', writer.release?.deploy === true && writer.whenDone?.push === true &&
+    writer.disallowedTools.length === 1 && writer.allowedTools[0] === 'Bash');
 }
 
 console.log(

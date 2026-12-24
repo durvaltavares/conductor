@@ -80,7 +80,9 @@ import {
   type RoleModels,
 } from './presets.js';
 import { useIsRepo } from './browse.js';
-import { GRANT_HINTS, HELPERS_MAX, PUSH_PERMISSION, RELEASE_PERMISSIONS, type ReleasePermission } from '@conductor/shared';
+import { GrantControls } from '../agent/GrantControls.js';
+import { releaseRestriction, workspaceNetwork } from '../agent/guardrails.js';
+import { HELPERS_MAX, type ReleasePermission } from '@conductor/shared';
 import { DEVELOPMENT_MODES, developmentCodexModel, developmentOrdinaryHelpers, developmentPreset, parallelClaudeModel, preferredDevelopment, unavailableDevelopmentModels, type DevelopmentMode } from './development.js';
 import { launchDefaults } from './defaults.js';
 import { readSetting, useSetting, writeSetting } from '../lib/settings.js';
@@ -338,6 +340,8 @@ function SpawnForm() {
   const [mode, setMode] = useState<Autonomy['mode']>(start.mode);
   const [codexChoice, setCodexMode] = useState<Autonomy['mode'] | null>(null);
   const codexMode = codexChoice ?? (mode === 'plan' || mode === 'dontAsk' ? mode : 'default');
+  const modeRow = useRef<HTMLDivElement>(null);
+  const [allowNetwork, setAllowNetwork] = useState(false);
   const [allowGithub, setAllowGithub] = useState(false);
   const [release, setRelease] = useState<Partial<Record<ReleasePermission, true>>>({});
   /** The exact id picked per role. A role with none keeps its preset's tier — the default. */
@@ -499,10 +503,11 @@ function SpawnForm() {
       caps,
       model: resolvedEngineModel,
       budgetTokens: tokenCap,
+      ...(codex && allowNetwork ? { allowNetwork: true } : {}),
       ...(codex && caps.githubTools && allowGithub ? { allowGithub: true } : {}),
       ...(helperModel.trim() ? { helperModel: helperModel.trim() } : {}),
     }),
-    [provider, caps, resolvedEngineModel, tokenCap, codex, allowGithub, helperModel],
+    [provider, caps, resolvedEngineModel, tokenCap, codex, allowNetwork, allowGithub, helperModel],
   );
   /*
    * Guided modes offer the efforts shared by their lead and workers. Manual keeps its existing
@@ -638,14 +643,21 @@ function SpawnForm() {
   // When-done steps are for a job in a folder of its own (Amendment 219): in the project's folder
   // their pills are shut, and what is launched has none of them, whatever they were left at.
   const ownsFolder = isolationOf(method) === 'worktree';
-  const launchPills = useMemo(() => (ownsFolder ? pills : withoutWhenDone(pills)), [pills, ownsFolder]);
+  const launchPills = useMemo(() => {
+    const launch = ownsFolder ? pills : withoutWhenDone(pills);
+    // A Claude Write deny must never turn a Codex workspace into a read-only launch.
+    return claude ? launch : { ...launch, allowWrite: true };
+  }, [pills, ownsFolder, claude]);
   const autonomy = useMemo(
     () => autonomyOn(toAutonomy(launchPills, budgetPerAgent, effort, launchMode), launchOn),
     [launchPills, budgetPerAgent, effort, launchMode, launchOn],
   );
   const codexPipeline = codex && (codexOrchestrated || presetId === 'full' || preset.roles.some((r) => r.dependsOnRoles?.length));
   const fullCheck = thorough ? selected?.testCommand?.trim() : null;
-  const releaseAvailable = (claude || codex) && ownsFolder && preset.roles.length === 1;
+  const readersOnly = preset.roles.every((r) => readsOnly(r, personas));
+  const restriction = releaseRestriction(false, readersOnly || shownMode === 'plan' || (claude && !pills.allowWrite),
+    ownsFolder && preset.roles.length === 1);
+  const releaseAvailable = (claude || codex) && !restriction;
   const specs = useMemo(
     () => specsOn(
       toAgentSpecs(preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll)
@@ -763,11 +775,12 @@ function SpawnForm() {
             waitForInstructions,
             method,
             branch: branchName,
+            ...(isCustom && loadedFrom ? { savedName: loadedFrom } : {}),
             preset: presetLabel(preset.label, changed),
             agents: specs,
             budgetUsd: jobBudget,
           },
-    [projectId, title, prompt, waitForInstructions, method, branchName, preset.label, changed, specs, jobBudget],
+    [projectId, title, loadedFrom, isCustom, prompt, waitForInstructions, method, branchName, preset.label, changed, specs, jobBudget],
   );
   /** Why launch can't go, for repeat…: the stacks and an empty prompt it says itself. */
   const repeatBlocked = pipelineBlocked ?? (!modelsReady
@@ -822,10 +835,14 @@ function SpawnForm() {
     setPills((prev) => ({ ...prev, [id]: !prev[id] }));
   // ✓ enable all (Amendment 250): every guardrail below on at once, as the Agent screen's does.
   const releaseOn = releaseAvailable && shownMode !== 'plan';
-  const everyOn = (codex ? !caps.githubTools || allowGithub : PILLS.every((p) => pills[p.id] === true)) &&
+  const network = codex && !readersOnly && workspaceNetwork(shownMode);
+  const available = (id: string) => (!readersOnly || id === 'network') && (claude || id !== 'allowWrite');
+  const everyOn = (codex ? (!caps.githubTools || allowGithub) && (!network || allowNetwork)
+    : PILLS.every((p) => !available(p.id) || pills[p.id] === true)) &&
     (!releaseOn || (release.finalize === true && release.deploy === true && release.cleanup === true));
   const enableAll = (): void => {
-    if (!codex) setPills(withEveryPill);
+    if (!codex) setPills((prev) => withEveryPill(prev, available));
+    if (network) setAllowNetwork(true);
     if (codex && caps.githubTools) setAllowGithub(true);
     if (releaseOn) setRelease({ finalize: true, deploy: true, cleanup: true });
   };
@@ -1515,7 +1532,8 @@ function SpawnForm() {
          * How the agents interact with you (Amendment 65): one choice, the SDK's permission
          * mode. The pills below keep the tool rules, which hold in every mode.
          */}
-        <div className="sp-pills sp-modes" role="radiogroup" aria-label="How the agents interact with you">
+        <span className="ui-lab">Interaction mode</span>
+        <div ref={modeRow} className="sp-pills sp-modes" role="radiogroup" aria-label="Interaction mode">
           {(codex ? CODEX_MODES : MODES.filter((m) => offersMode(m.id, caps))).map((m) => (
             <button
               key={m.id}
@@ -1543,47 +1561,28 @@ function SpawnForm() {
          * state rather than the pill, so it marks the setting that will actually stop and
          * ask you — which is the only thing that glyph is allowed to mean.
          */}
-        <div className="sp-pills">
+        <div className="sp-pills sp-grants">
+          <span className="ui-lab">GUARDRAILS</span>
           <button
             type="button"
             className="sp-pill sp-allon"
             disabled={everyOn}
-            title={everyOn ? 'Every guardrail is on.' : `Turn every guardrail on at once: ${codex ? PUSH_PERMISSION : 'every pill here'}${releaseOn ? `, ${Object.values(RELEASE_PERMISSIONS).join(', ')}` : ''}. Each runs on request with no further approval. The interaction mode and when done stay as they are.`}
+            title="Enable all available grants without changing Interaction mode or When Done."
             onClick={enableAll}
           >
             ✓ enable all
           </button>
-          {codex && (
-            <button
-              type="button"
-              className="sp-pill"
-              aria-pressed={allowGithub}
-              title={caps.githubTools ? `${GRANT_HINTS.push} It also reads the project’s GitHub origin and opens pull requests from a job worktree.` : 'GitHub tools require the updated Conductor daemon.'}
-              disabled={!caps.githubTools}
-              onClick={() => setAllowGithub(!allowGithub)}
-            >
-              {PUSH_PERMISSION}
-            </button>
-          )}
-          {(claude || codex) && (Object.keys(RELEASE_PERMISSIONS) as ReleasePermission[]).map((key) => (
-            <button key={key} type="button" className="sp-pill" aria-pressed={release[key] === true}
-              disabled={!releaseAvailable || shownMode === 'plan'}
-              title={releaseAvailable ? GRANT_HINTS[key] : 'Requires one agent in its own worktree.'}
-              onClick={() => setRelease((current) => {
-                const next = { ...current };
-                if (next[key]) delete next[key];
-                else next[key] = true;
-                return next;
-              })}>{RELEASE_PERMISSIONS[key]}</button>
-          ))}
           {!codex && PILLS.map((p) => {
-            const on = pills[p.id] === true;
+            if (!claude && p.id === 'allowWrite') return null;
+            const on = (available(p.id) || p.id === 'allowPush') && pills[p.id] === true;
             const warns = p.interruptsWhenOff === true && !on;
             return (
               <button
                 key={p.id}
                 className={`sp-pill${warns ? ' sp-interrupts' : ''}`}
                 aria-pressed={on}
+                disabled={!available(p.id)}
+                title={available(p.id) ? p.hint : 'Restricted by the reading role.'}
                 onClick={() => togglePill(p.id)}
                 onMouseEnter={() => setHint(p.hint)}
                 onMouseLeave={() => setHint('')}
@@ -1593,6 +1592,51 @@ function SpawnForm() {
               </button>
             );
           })}
+          {(claude || codex) && <GrantControls pill="sp-pill" codex={codex}
+            mode={readersOnly ? 'plan' : shownMode}
+            focusMode={() => modeRow.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus()}
+            github={caps.githubTools === true} githubOn={caps.githubTools === true && allowGithub}
+            toggleGithub={() => setAllowGithub(!allowGithub)}
+            networkOn={allowNetwork} toggleNetwork={() => setAllowNetwork(!allowNetwork)}
+            ownsFolder={ownsFolder} release={releaseOn ? release : undefined} restriction={restriction}
+            toggleRelease={(key) => setRelease((current) => {
+              const next = { ...current };
+              if (next[key]) delete next[key];
+              else next[key] = true;
+              return next;
+            })} />}
+        </div>
+        {/*
+         * What the job does by itself when it's done (Amendment 219): not rope either, so a row
+         * of its own. Shut for a job in the project's own folder, and Test for a project with no
+         * test command, each saying why on hover.
+         */}
+        <div className="sp-efforts">
+          <span className="ui-lab">WHEN DONE, CONDUCTOR WILL →</span>
+          {WHEN_DONE_PILLS.map((p) => {
+            const noCommand = p.step === 'test' && !selected?.testCommand?.trim();
+            const shut = !ownsFolder || (noCommand && pills[p.id] !== true);
+            const why = !ownsFolder ? WHEN_DONE_NEEDS_WORKTREE : noCommand ? NO_TEST_COMMAND_TITLE : p.hint;
+            return (
+              <button
+                key={p.id}
+                className="sp-pill is-tight is-step"
+                aria-pressed={ownsFolder && pills[p.id] === true}
+                disabled={shut}
+                title={why}
+                onClick={() => togglePill(p.id)}
+                onMouseEnter={() => setHint(why)}
+                onMouseLeave={() => setHint('')}
+              >
+                {p.label}
+              </button>
+            );
+          })}
+          {(!ownsFolder || !selected?.testCommand?.trim()) && <span className="ui-grant-note">
+            {!ownsFolder ? WHEN_DONE_NEEDS_WORKTREE : 'Test requires a test command in the project’s Edit settings.'}
+          </span>}
+        </div>
+        <div className="sp-efforts">
           {has.budget === 'usd' ? (
           <span
             className="sp-pill"
@@ -1631,33 +1675,7 @@ function SpawnForm() {
         {/* Each stack is a job with this budget of its own (Amendment 181). */}
         {stacksBudgetLine(stacks, jobBudget) && <div className="sp-cf-note">{stacksBudgetLine(stacks, jobBudget)}</div>}
 
-        {/*
-         * What the job does by itself when it's done (Amendment 219): not rope either, so a row
-         * of its own. Shut for a job in the project's own folder, and Test for a project with no
-         * test command, each saying why on hover.
-         */}
-        <div className="sp-efforts">
-          <span className="ui-lab">WHEN DONE, CONDUCTOR WILL →</span>
-          {WHEN_DONE_PILLS.map((p) => {
-            const noCommand = p.step === 'test' && !selected?.testCommand;
-            const shut = !ownsFolder || (noCommand && pills[p.id] !== true);
-            const why = !ownsFolder ? WHEN_DONE_NEEDS_WORKTREE : noCommand ? NO_TEST_COMMAND_TITLE : p.hint;
-            return (
-              <button
-                key={p.id}
-                className="sp-pill is-tight is-step"
-                aria-pressed={ownsFolder && pills[p.id] === true}
-                disabled={shut}
-                title={why}
-                onClick={() => togglePill(p.id)}
-                onMouseEnter={() => setHint(why)}
-                onMouseLeave={() => setHint('')}
-              >
-                {p.label}
-              </button>
-            );
-          })}
-        </div>
+
 
         {/*
          * Effort is not rope — it buys thinking, not permission — so it gets its own row
@@ -1705,10 +1723,10 @@ function SpawnForm() {
           <summary>
             {/* A <details> keeps its own open state: shell.css turns the chevron while it's open. */}
             <Chevron open={false} />
-            resulting SDK options — {describeAutonomy(autonomy)}
+            resulting SDK options — {codex ? CODEX_MODES.find((m) => m.id === (readersOnly ? 'plan' : shownMode))?.label : describeAutonomy(autonomy)}
           </summary>
           <div>
-            permissionMode <code>{autonomy.mode}</code>
+            permissionMode <code>{codex && readersOnly ? 'plan' : autonomy.mode}</code>
             <br />
             allowedTools <code>[{autonomy.allowedTools.join(', ')}]</code>
             <br />
@@ -1738,7 +1756,7 @@ function SpawnForm() {
             )}
             <br />
             <span style={{ color: 'var(--ink3)' }}>
-              tools absent from allowedTools are the ones that will ask you
+              {codex ? 'Interaction mode manages shell commands and file edits.' : 'Deny rules hold in every mode. Interaction mode controls prompts.'}
             </span>
           </div>
         </details>

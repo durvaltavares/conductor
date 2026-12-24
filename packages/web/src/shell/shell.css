@@ -1011,6 +1011,23 @@ summary:has(> .sh-nav-chev)::-webkit-details-marker {
   inset-inline: 12px auto;
 }
 
+.sh-allowance > summary {
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  padding: 1px 6px;
+  overflow-wrap: anywhere;
+}
+
+.sh-allowance > summary:hover,
+.sh-allowance[open] > summary {
+  border-color: var(--ink3);
+}
+
+.sh-allowance > summary:focus-visible {
+  outline: 2px solid var(--live);
+  outline-offset: 1px;
+}
+
 .sh-allowance[data-tone="steady"] summary { color: var(--done); }
 .sh-allowance[data-tone="fast"] summary { color: var(--need); }
 .sh-allowance[data-tone="low"] summary { color: var(--fail); }
@@ -1062,6 +1079,15 @@ summary:has(> .sh-nav-chev)::-webkit-details-marker {
 .sh-down:hover {
   border-color: var(--need);
 }
+
+.sh-update {
+  color: var(--ink3);
+  text-decoration: none;
+}
+.sh-update:hover { text-decoration: underline; }
+.sh-update[data-tone="current"] { color: var(--live); }
+.sh-update[data-tone="update"] { color: var(--proj-yellow); }
+.sh-update[data-tone="restart"] { color: var(--need); }
 
 .sh-feed[data-status="live"] {
   color: var(--live);

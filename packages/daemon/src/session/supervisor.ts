@@ -130,6 +130,7 @@ import {
   projectDirs,
   insertAgent,
   getAgentPersona,
+  localInstructions,
   getAgentProvider,
   insertJob,
   insertProject,
@@ -191,6 +192,12 @@ function personaFields(p: AgentPersona): { persona?: string; systemPrompt?: stri
   };
 }
 
+function memberName(stack: string | undefined, role: string): string | undefined {
+  if (!stack) return undefined;
+  const suffix = ' · ' + role.charAt(0).toUpperCase() + role.slice(1);
+  return stack.slice(0, Math.max(1, 60 - suffix.length)).trimEnd() + suffix.slice(0, 59);
+}
+
 /**
  * One agent's row from its spec — what `createJob` inserts for each spec and `addAgent` for
  * one more (ADR 0002), so the two can't copy a spec differently.
@@ -198,9 +205,11 @@ function personaFields(p: AgentPersona): { persona?: string; systemPrompt?: stri
 function agentRow(
   spec: AgentSpec,
   at: { id: string; jobId: string; projectId: string; dependsOn: string[] },
+  defaultName?: string,
 ): Parameters<typeof insertAgent>[1] {
   return {
     ...at,
+    name: spec.name?.trim() || defaultName,
     role: spec.role,
     model: spec.model,
     sdkSessionId: null,
@@ -232,7 +241,7 @@ function agentRow(
  * setting can get past. Only the prompt and skills: the agent's model and autonomy are its own.
  * Read at each run and not written back, so the row keeps the copy to fall back to.
  */
-function currentPersona(p: AgentPersona): AgentPersona {
+export function currentPersona(p: AgentPersona): AgentPersona {
   if (!p.persona) return p;
   const now = personaFor(personasFrom(readSettings()[PERSONAS_KEY] ?? null), renamedPersona(p.persona));
   if (!now || systemPromptProblem(now.systemPrompt) || skillsProblem(now.skills)) return p;
@@ -939,13 +948,15 @@ export class Supervisor implements AgentControl {
     for (const spec of req.agents) idByRole.set(spec.role, newId('agt'));
 
     const agents: Agent[] = [];
+    const lead = req.agents.find((a) => a.role === 'orchestrator' || a.role === 'lead') ?? req.agents[0];
     for (const spec of req.agents) {
       const id = idByRole.get(spec.role)!;
       const dependsOn = (spec.dependsOnRoles ?? [])
         .map((role) => idByRole.get(role))
         .filter((x): x is string => Boolean(x) && x !== id);
 
-      agents.push(insertAgent(this.#db, agentRow(spec, { id, jobId, projectId: project.id, dependsOn })));
+      agents.push(insertAgent(this.#db, agentRow(spec, { id, jobId, projectId: project.id, dependsOn },
+        spec === lead ? job.name : memberName(job.name, spec.role))));
     }
 
     eventLog().emit(
@@ -1016,7 +1027,7 @@ export class Supervisor implements AgentControl {
     const readOnly = provider === 'codex' && spec.autonomy.mode === 'plan' ? null : readOnlyRefusal(spec.role, spec.autonomy);
     if (readOnly) throw new Error(readOnly);
 
-    const agent = insertAgent(this.#db, agentRow(spec, { id: newId('agt'), jobId, projectId: job.projectId, dependsOn }));
+    const agent = insertAgent(this.#db, agentRow(spec, { id: newId('agt'), jobId, projectId: job.projectId, dependsOn }, memberName(job.name, spec.role)));
     for (const f of fed) setAgentDependsOn(this.#db, f.id, [...f.dependsOn, agent.id]);
     eventLog().emit(
       { projectId: agent.projectId, jobId, agentId: agent.id },
@@ -1166,7 +1177,9 @@ export class Supervisor implements AgentControl {
   }
 
   #personaScope(agent: Agent, job: Job, resuming: boolean): { systemPrompt?: string; skills?: string[] } {
-    const persona = currentPersona(getAgentPersona(this.#db, agent.id));
+    const inherited = currentPersona(getAgentPersona(this.#db, agent.id));
+    const local = localInstructions(this.#db, agent.id);
+    const persona = { ...inherited, systemPrompt: local.instructions ?? inherited.systemPrompt, skills: local.skills ?? inherited.skills };
     const roles = this.#rolesScope(agent).roles;
     const helperCap = agent.helperCap ?? 0;
     const pipeline = roles?.length && helperCap > 0 ? pipelineSection(agent.role, helperCap, roles, SEND_BACKS_MAX) : null;
@@ -1177,6 +1190,7 @@ export class Supervisor implements AgentControl {
       pipeline,
       COMMAND_SAFETY,
       `Command guidance within those rules: ${readSettings()[COMMAND_GUIDANCE_KEY]?.trim().slice(0, 2000) || DEFAULT_COMMAND_GUIDANCE}`,
+      local.roleEdited && `Your role is ${agent.role}.`,
       personaPrompt && (pipeline ? `Apply the following persona guidance where it supports the orchestration instructions above.\n\n${personaPrompt}` : personaPrompt),
       !pipeline && resuming && helperCap > 0 && orchestratorSection(agent.role, helperCap, getHelperModel(this.#db, agent.id)),
       push && 'When done → push is enabled for this job. Conductor will push to origin after the whole job finishes ' +
@@ -1835,7 +1849,7 @@ export class Supervisor implements AgentControl {
     // Waiting for the model to come back (Amendment 192): its provider is checked now.
     const provider = outages().of(agentId);
     if (provider !== undefined && this.#waitsForModel(agent)) return this.checkProvider(provider);
-    if (!retryBook().waiting(agentId)) throw new RetryRefusedError(`${agent.role} is not waiting to retry.`);
+    if (!retryBook().waiting(agentId)) throw new RetryRefusedError(`${agent.name ?? agent.role} is not waiting to retry.`);
     if (this.#hold) throw new RetryRefusedError('Everything is paused until the scheduled time, so nothing starts yet.');
     // Fires the same handler as its timer: pump().
     retryBook().now(agentId);
@@ -1856,7 +1870,7 @@ export class Supervisor implements AgentControl {
       return getAgent(this.#db, agentId)!;
     }
     const wait = retryBook().waiting(agentId);
-    if (!wait) throw new RetryRefusedError(`${agent.role} is not waiting to retry.`);
+    if (!wait) throw new RetryRefusedError(`${agent.name ?? agent.role} is not waiting to retry.`);
     this.#forgetRetries(agentId);
     setAgentStatus(this.#db, agentId, 'failed');
     eventLog().emit(
@@ -2360,7 +2374,7 @@ export class Supervisor implements AgentControl {
     if (!agent) throw new Error('no such agent');
     if (agent.status !== 'done' || !getHandoff(this.#db, agentId).held) {
       throw new HandOffRefusedError(
-        `${agent.role} is not waiting to be handed off: it ${agent.status === 'done' ? 'handed off already' : `is ${agent.status}, not stopped`}.`,
+        `${agent.name ?? agent.role} is not waiting to be handed off: it ${agent.status === 'done' ? 'handed off already' : `is ${agent.status}, not stopped`}.`,
       );
     }
     const text = summary.trim();
@@ -2452,6 +2466,7 @@ export class Supervisor implements AgentControl {
       id: newId('agt'),
       jobId: orch.jobId,
       projectId: orch.projectId,
+      name: memberName(getJob(this.#db, orch.jobId)?.name, role),
       role,
       model,
       sdkSessionId: null,
@@ -2559,7 +2574,7 @@ export class Supervisor implements AgentControl {
     // Its own clean-up took the folder (Amendment 219): put back first, as the other paths do; the row stays, and goes
     // when the agent is next done (`#sendWhenDone`), in the folder put back.
     if (job && this.#restoreFirst(job, () => this.pump())) return '';
-    const refusal = job && !existsSync(job.worktreePath) ? `${agent.role}: ${folderGoneDetail(job.worktreePath, job.isolation === 'worktree')}` : null;
+    const refusal = job && !existsSync(job.worktreePath) ? `${agent.name ?? agent.role}: ${folderGoneDetail(job.worktreePath, job.isolation === 'worktree')}` : null;
     if (refusal) failScheduled(this.#db, m.id, refusal);
     else deleteScheduled(this.#db, m.id);
     broadcastScheduled(this.#db);
@@ -2851,7 +2866,7 @@ export class Supervisor implements AgentControl {
         { projectId: agent.projectId, jobId: job.id, agentId },
         { kind: 'folder_refused', path: job.worktreePath, restorable },
       );
-      throw new FolderGoneError(`${agent.role}: ${folderGoneDetail(job.worktreePath, restorable)}`, {
+      throw new FolderGoneError(`${agent.name ?? agent.role}: ${folderGoneDetail(job.worktreePath, restorable)}`, {
         code: 'folder_gone',
         jobId: job.id,
         restorable,
@@ -2930,7 +2945,7 @@ export class Supervisor implements AgentControl {
       failScheduled(
         this.#db,
         m.id,
-        job ? `${agent.role}: ${folderGoneDetail(job.worktreePath, job.isolation === 'worktree')}` : `agent ${agent.id} cannot receive messages yet`,
+        job ? `${agent.name ?? agent.role}: ${folderGoneDetail(job.worktreePath, job.isolation === 'worktree')}` : `agent ${agent.id} cannot receive messages yet`,
       );
       broadcastScheduled(this.#db);
       if (job) this.#refuseGone(agent.id, job);
@@ -3241,6 +3256,11 @@ export class Supervisor implements AgentControl {
       console.error(`[supervisor] ${agentId} could not take its autonomy live`, err);
       return 'next run';
     }
+  }
+
+  agentEdited(agent: Agent): void {
+    this.#pushEntities({ agents: [agent] });
+    budgetChanged();
   }
 
   updateHelperSetup(agentId: string, setup: HelperSetup): void {

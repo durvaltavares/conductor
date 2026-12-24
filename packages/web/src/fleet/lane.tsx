@@ -33,7 +33,7 @@ import {
   fmtTokens,
 } from '../shell/ui.js';
 import { SourceMark } from '../shell/SourceMark.js';
-import { useAgentLabel } from '../agent/label.js';
+import { useAgentLabel, useAgentLabels } from '../agent/label.js';
 import { agentPairWords } from '../shell/spend.js';
 
 export function Lane({
@@ -45,6 +45,7 @@ export function Lane({
   siblings: readonly Agent[];
   pending: readonly PendingRequest[];
 }) {
+  const labels = useAgentLabels();
   const events = useAgentEvents(agent.id);
   const activity = useActivity(agent.id);
   const budget = budgetOf(agent);
@@ -63,7 +64,7 @@ export function Lane({
     agent,
     events,
     pending,
-    agent.dependsOn.map((id) => siblings.find((s) => s.id === id)?.role ?? id),
+    agent.dependsOn.map((id) => labels.get(id) ?? id),
   );
 
   // The left edge: --live while working, --done once finished (Amendment 93). A
@@ -115,7 +116,7 @@ export function Lane({
                     return (
                       <span key={id} className={ok ? 'is-ok' : ''}>
                         {ok ? '✓ ' : ''}
-                        {dep?.role ?? id}{' '}
+                        {labels.get(id) ?? id}{' '}
                       </span>
                     );
                   })}
