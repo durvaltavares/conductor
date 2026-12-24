@@ -65,10 +65,16 @@ export function agentTabs(
   const total = new Map<string, number>();
   for (const a of ordered) if (!a.name) total.set(a.role, (total.get(a.role) ?? 0) + 1);
   const seen = new Map<string, number>();
+  const reserved = new Set(ordered.flatMap((a) => a.name ? [a.name] : []));
+  const used = new Set<string>();
 
   return ordered.map((a, i) => {
     const n = (seen.get(a.role) ?? 0) + 1;
     if (!a.name) seen.set(a.role, n);
+    const base = a.name || ((total.get(a.role) ?? 1) > 1 ? `${a.role} ${n}` : a.role);
+    let label = base;
+    for (let i = 2; used.has(label) || (reserved.has(label) && label !== a.name); i++) label = `${base} ${i}`;
+    used.add(label);
     const mine = alerts.filter((x) => x.agentIds.includes(a.id));
     const needs = pending.filter((p) => p.agentId === a.id).length + mine.length;
     // What stops it, as opposed to a warning that it is over its budget.
@@ -77,7 +83,7 @@ export function agentTabs(
     const b = a.autonomy ? budgetOf({ spentToday: a.spentToday, autonomy: a.autonomy }) : null;
     return {
       id: a.id,
-      label: a.name ? a.name : (total.get(a.role) ?? 1) > 1 ? `${a.role} ${n}` : a.role,
+      label,
       status: stops > 0 ? 'blocked' : a.status,
       needs,
       newJob: i > 0 && a.jobId !== ordered[i - 1]!.jobId,

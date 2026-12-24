@@ -388,6 +388,8 @@ export interface Autonomy {
 }
 
 export interface AgentSpec {
+  /** Optional display name, independent of role and dependency wiring. */
+  name?: string;
   role: AgentRole;
   model: string;
   /** Extra instruction appended to the job prompt for this role. */
@@ -691,6 +693,8 @@ export interface SetAutonomyRequest {
 }
 
 export interface SetAutonomyResponse {
+  agentId?: string;
+  jobId?: string;
   autonomy: Autonomy;
   /**
    * 'now' when a live run took everything the change made: its permission mode and effort;

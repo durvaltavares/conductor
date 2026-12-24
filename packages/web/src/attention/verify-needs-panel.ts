@@ -72,7 +72,7 @@ console.log('\nC · the panel: no keys of its own, the same decide path, the sam
   check('what it shows is needsFor, and needsFor is exported from it', /needsFor\(agent\.id, allPending, allAlerts\)/.test(panel) && /export \{ needsFor \} from '\.\/needs\.js';/.test(panel));
   check('each request keeps its own state, keyed by requestId, pruned when it leaves', /useState<ReadonlyMap<string, CardState>>/.test(panel) && /pruneCards\(prev,/.test(panel) && /cards\.get\(id\) \?\? freshCard\(\)/.test(panel));
   check('it reuses the three cards', /<PermissionCard/.test(panel) && /<QuestionCard/.test(panel) && /<AlertCard[^>]*onAgentScreen/.test(panel));
-  check('empty, it says so for this agent, and can be closed', /Nothing is waiting on \{agent\.role\}\./.test(panel) && (panel.match(/onClick=\{onClose\}/g) ?? []).length >= 2);
+  check('empty, it says so for this agent, and can be closed', /const label = useAgentLabel\(agent\)/.test(panel) && /Waiting on you for \$\{label\}/.test(panel) && /Nothing is waiting on \{label\}\./.test(panel) && (panel.match(/onClick=\{onClose\}/g) ?? []).length >= 2);
   const at = panel.indexOf('<Splitter');
   check('sized like the details it stands in for: usePanel(AGENT_NEEDS) and a Splitter growing leftwards', /usePanel\(AGENT_NEEDS\)/.test(panel) && at >= 0 && panel.slice(at, panel.indexOf('/>', at)).includes('grow={-1}') && /className="atn-side" style=\{\{ width: `\$\{size\}px` \}\}/.test(panel));
   const css = src('./attention.css');

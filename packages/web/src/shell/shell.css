@@ -1063,6 +1063,15 @@ summary:has(> .sh-nav-chev)::-webkit-details-marker {
   border-color: var(--need);
 }
 
+.sh-update {
+  color: var(--ink3);
+  text-decoration: none;
+}
+.sh-update:hover { text-decoration: underline; }
+.sh-update[data-tone="current"] { color: var(--live); }
+.sh-update[data-tone="update"] { color: var(--proj-yellow); }
+.sh-update[data-tone="restart"] { color: var(--need); }
+
 .sh-feed[data-status="live"] {
   color: var(--live);
 }

@@ -21,10 +21,10 @@
 import { useAgentLabel } from './label.js';
 import { projClass, useProjectColor } from '../lib/projectColor.js';
 import { useDraft } from '../lib/drafts.js';
-import { store, useJobs, useProjects } from '../lib/store.js';
+import { store, useAgents, useJobs, useProjects } from '../lib/store.js';
 import { openProject } from '../shell/nav.js';
 import { replyBarLine, replyBarWords } from './replybar.js';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { HELPER_NOT_SCHEDULED, WHEN_DONE_LABELS, WHEN_DONE_STEPS, everyWords, normaliseAutonomy, spentOn, stepsOn, whenDoneOf, type Agent, type Autonomy, type EffortLevel, type Every, type RecurringJob, type SendMessageResponse, type WhenDone, type WhenDoneStep } from '@conductor/shared';
 import { GRANT_HINTS, PUSH_PERMISSION, RELEASE_PERMISSIONS, isReadOnlyRole, type ReleasePermission } from '@conductor/shared';
 import { BUDGET_RAISES, budgetOf, parseBudget, type Budget } from '../shell/autonomy.js';
@@ -58,7 +58,9 @@ import {
 } from '../spawn/autonomy.js';
 import { queueWhenDone, restoreFolder, scheduleMessage, sendMessage, sentText, setAutonomy, setModel, useCommand, type Notice } from './endpoints.js';
 import { LaterRow, RepeatRow, ScheduledList, whenDoneLabel, whenDoneRefusal } from './scheduled.js';
-import { enableAllPatch, everyGuardrailOn, type GuardrailsOffered } from './guardrails.js';
+import { DeployAccess } from './DeployAccess.js';
+import { GrantControls } from './GrantControls.js';
+import { releaseRestriction, workspaceNetwork, enableAllPatch, everyGuardrailOn, type GuardrailsOffered } from './guardrails.js';
 import { saveRecurringMessage } from '../fleet/endpoints.js';
 import { fmtWhen } from '../lib/when.js';
 import { agentPairWords } from '../shell/spend.js';
@@ -117,17 +119,17 @@ const without = (list: string[], tools: string[]): string[] =>
 const PILLS: PillDef[] = [
   {
     id: 'bash',
-    label: 'allow bash',
+    label: 'Bash',
     guard: true,
-    hint: 'On runs shell commands unattended — even the ones Claude Code itself would question. Off sends every one to your queue; it does not forbid them.',
-    on: (a) => allows(a, BASH),
+    hint: 'On runs shell commands unattended — even the ones Claude Code itself would question. Off leaves approval to Interaction mode.',
+    on: (a) => a.allowedTools.includes(BASH) && !a.disallowedTools.includes(BASH),
     flip: (a, on) => ({
       allowedTools: on ? [...without(a.allowedTools, [BASH]), BASH] : without(a.allowedTools, [BASH]),
     }),
   },
   {
     id: 'write',
-    label: 'allow write',
+    label: 'Write',
     guard: true,
     hint: 'Off denies Edit, Write, MultiEdit and NotebookEdit outright — a deny rule holds even under bypass.',
     on: (a) => !WRITE_TOOLS.some((t) => denies(a, t)),
@@ -139,7 +141,7 @@ const PILLS: PillDef[] = [
   },
   {
     id: 'web',
-    label: 'allow web',
+    label: 'Web',
     hint: 'Off denies WebFetch and WebSearch outright.',
     on: (a) => !WEB_TOOLS.some((t) => denies(a, t)),
     flip: (a, on) => ({
@@ -150,8 +152,8 @@ const PILLS: PillDef[] = [
   },
   {
     id: 'mcp',
-    label: 'allow MCP tools',
-    hint: 'On runs your MCP servers’ tools (Jira, Lucid, Obsidian…) unattended. Off sends each to your queue.',
+    label: 'MCP tools',
+    hint: 'On runs your MCP servers’ tools (Jira, Lucid, Obsidian…) unattended. Off leaves approval to Interaction mode.',
     on: (a) => allows(a, MCP_ALL),
     flip: (a, on) => ({
       allowedTools: on ? [...without(a.allowedTools, [MCP_ALL]), MCP_ALL] : without(a.allowedTools, [MCP_ALL]),
@@ -431,7 +433,11 @@ export function Composer({ agent }: { agent: Agent }) {
     else release[permission] = true;
     setDraft({ ...autonomy, release });
     const ok = await policy.run(`Changing ${RELEASE_PERMISSIONS[permission]}`,
-      () => setAutonomy(agent.id, { autonomy: { release } }), 'Release permission saved.');
+      async () => {
+        const saved = await setAutonomy(agent.id, { autonomy: { release } });
+        if (saved.agentId !== agent.id || saved.jobId !== agent.jobId ||
+            !!saved.autonomy.release?.[permission] !== !!release[permission]) throw new Error('Could not confirm this permission for the selected agent and job.');
+      }, `Release permission saved for ${agent.name ?? agent.role} · ${agent.jobId}.`);
     if (!ok) setDraft(null);
   };
 
@@ -574,13 +580,26 @@ export function Composer({ agent }: { agent: Agent }) {
   // Its name, as the navigator and its tab show it (Amendment 232).
   const label = useAgentLabel(agent);
   const codexReadOnly = codex && autonomy.mode === 'plan';
+  const project = useProjects().find((p) => p.id === agent.projectId);
+  const job = useJobs(agent.projectId).find((j) => j.id === agent.jobId);
+  const bar = replyBarWords(project?.name, label, job?.name);
+  const modeRow = useRef<HTMLDivElement>(null);
+  const ownsFolder = job?.isolation === 'worktree';
+  const noTestCommand = !project?.testCommand?.trim();
+  const reader = isReadOnlyRole(agent.role);
+  const siblings = useAgents(agent.jobId);
+  const restriction = releaseRestriction(Boolean(agent.parentId),
+    reader || autonomy.mode === 'plan' || WRITE_TOOLS.every((t) => autonomy.disallowedTools.includes(t)),
+    ownsFolder && siblings.length === 1);
   // Amendment 249: what "enable all" turns on here.
   const offered: GuardrailsOffered = {
     github: codex && caps.githubTools === true,
-    network: codex && !codexReadOnly,
-    release: (claude || codex) && !agent.parentId && autonomy.mode !== 'plan' && !isReadOnlyRole(agent.role),
+    network: codex && workspaceNetwork(autonomy.mode),
+    release: (claude || codex) && !restriction,
   };
-  const guardPills = codex ? [] : PILLS;
+  const available = (p: PillDef) => !(reader && p.id !== 'web') &&
+    !(p.id === 'bash' && autonomy.disallowedTools.includes(BASH));
+  const guardPills = codex ? [] : PILLS.filter(available);
   const allGuardrails = everyGuardrailOn(autonomy, guardPills, offered);
   const enableAll = async (): Promise<void> => {
     const patch = enableAllPatch(autonomy, guardPills, offered);
@@ -606,12 +625,6 @@ export function Composer({ agent }: { agent: Agent }) {
   // The project's colour (Amendment 210), for the box's edge (Amendment 212).
   const boxColor = useProjectColor(agent.projectId);
   // Which project and agent the box writes to, across its top, tinted in that colour (Amendment 215).
-  const project = useProjects().find((p) => p.id === agent.projectId);
-  const job = useJobs(agent.projectId).find((j) => j.id === agent.jobId);
-  const bar = replyBarWords(project?.name, agent.role, job?.name);
-  // When-done steps need a folder of its own, a worktree, and Test a command to run (Amendment 219).
-  const ownsFolder = job?.isolation === 'worktree';
-  const noTestCommand = !project?.testCommand;
   const toggleSettings = (): void => writeSetting(SETTINGS_KEY, settingsToggled(readSetting(SETTINGS_KEY)));
   const effortLabel = EFFORTS.find((e) => e.id === (autonomy.effort ?? DEFAULT_EFFORT))?.label ?? null;
   // Past the budget it says so (Amendment 124), and nothing stops it (Amendment 180).
@@ -677,6 +690,15 @@ export function Composer({ agent }: { agent: Agent }) {
           }}
         />
 
+        {current && (open || current.danger) && (
+          <div className={`ag-modesays${current.danger ? ' is-danger' : ''}`}>
+            {current.says}
+            {agent.status === 'working' && (
+              <span className="ag-modesays-when"> · {codex ? 'changes apply on the next turn' : WORKING_SAYS}</span>
+            )}
+          </div>
+        )}
+
         <div className="ag-crow">
           {/*
            * The fold (Amendment 110): a header like every other one that opens and closes,
@@ -701,54 +723,16 @@ export function Composer({ agent }: { agent: Agent }) {
           </button>
           {open && (
           <>
-          {!codex && <span className="ui-lab">guardrails</span>}
+          <span className="ui-lab">GUARDRAILS</span>
           <button
             type="button"
             className="ag-pill ag-allon"
             disabled={policy.busy || allGuardrails}
-            title={allGuardrails ? 'Every guardrail is on.' : `Turn every guardrail on at once: ${codex ? `${PUSH_PERMISSION} and Allow network` : `bash, write, web, MCP tools and ${PUSH_PERMISSION}`}${offered.release ? `, ${Object.values(RELEASE_PERMISSIONS).join(', ')}` : ''}. Each runs on request with no further approval. The interaction mode and when done stay as they are.`}
+            title="Enable all available grants without changing Interaction mode or When Done."
             onClick={() => void enableAll()}
           >
             ✓ enable all
           </button>
-          {codex && (
-            <button
-              type="button"
-              className={`ag-pill${autonomy.allowGithub ? ' is-on' : ''}`}
-              aria-pressed={autonomy.allowGithub === true}
-              title={caps.githubTools ? `${GRANT_HINTS.push} It also reads the project’s GitHub origin and opens pull requests from a job worktree.` : 'GitHub tools require the updated Conductor daemon.'}
-              onClick={() => void toggleGithub()}
-              disabled={policy.busy || !caps.githubTools}
-            >
-              {PUSH_PERMISSION}
-            </button>
-          )}
-          {(claude || codex) && (Object.keys(RELEASE_PERMISSIONS) as ReleasePermission[]).map((key) => (
-            <button key={key} type="button" className={`ag-pill${autonomy.release?.[key] ? ' is-on' : ''}`}
-              aria-pressed={autonomy.release?.[key] === true}
-              disabled={policy.busy || Boolean(agent.parentId) || autonomy.mode === 'plan' || isReadOnlyRole(agent.role)}
-              title={GRANT_HINTS[key]}
-              onClick={() => void toggleRelease(key)}>{RELEASE_PERMISSIONS[key]}</button>
-          ))}
-          {codex && !codexReadOnly && (
-            <button
-              type="button"
-              className={`ag-pill${autonomy.allowNetwork ? ' is-on' : ''}`}
-              aria-pressed={autonomy.allowNetwork === true}
-              title="Allow this chat's shell commands to make outbound connections starting on the next turn."
-              disabled={policy.busy}
-              onClick={() => {
-                const allowNetwork = autonomy.allowNetwork !== true;
-                void policy.run(
-                  allowNetwork ? 'Enabling shell network access' : 'Disabling shell network access',
-                  () => setAutonomy(agent.id, { autonomy: { allowNetwork } }),
-                  'Network setting applies on the next turn.',
-                );
-              }}
-            >
-              Allow network
-            </button>
-          )}
           {!codex && PILLS.map((p) => {
             const on = p.on(autonomy);
             /*
@@ -763,13 +747,29 @@ export function Composer({ agent }: { agent: Agent }) {
                 type="button"
                 className={`ag-pill${on ? ' is-on' : ''}${p.guard && !on ? ' is-guard' : ''}`}
                 onClick={() => void togglePill(p)}
-                disabled={policy.busy}
-                title={p.hint}
+                aria-pressed={on}
+                disabled={policy.busy || !available(p)}
+                title={available(p) ? p.hint : 'Restricted by the reading role or a tool deny rule.'}
               >
                 {p.label}
               </button>
             );
           })}
+          {(claude || codex) && <GrantControls pill="ag-pill" busy={policy.busy} codex={codex}
+            mode={autonomy.mode} focusMode={() => (modeRow.current?.querySelector<HTMLElement>('button[aria-pressed="true"]') ?? modeRow.current)?.focus()}
+            github={offered.github} githubOn={autonomy.allowGithub === true} toggleGithub={toggleGithub}
+            networkOn={autonomy.allowNetwork === true} toggleNetwork={() => {
+              const allowNetwork = autonomy.allowNetwork !== true;
+              void policy.run(
+                allowNetwork ? 'Enabling shell network access' : 'Disabling shell network access',
+                () => setAutonomy(agent.id, { autonomy: { allowNetwork } }),
+                'Network setting applies on the next turn.',
+              );
+            }}
+            ownsFolder={ownsFolder && job.branch !== project?.defaultBranch}
+            release={autonomy.release} restriction={restriction} toggleRelease={toggleRelease} />}
+          {(claude || codex) && <DeployAccess key={`${agent.id}:${agent.jobId}:${!!reported.release?.deploy}`} agent={agent} />}
+          <div className="ag-crow ag-finish">
           <span className="ui-lab">WHEN DONE, CONDUCTOR WILL →</span>
           {WHEN_DONE_PILLS.map((p) => {
             const on = p.on(autonomy);
@@ -780,6 +780,7 @@ export function Composer({ agent }: { agent: Agent }) {
                 key={p.id}
                 type="button"
                 className={`ag-pill is-step${on ? ' is-on' : ''}${why !== null && !on ? ' is-shut' : ''}`}
+                aria-pressed={on}
                 onClick={() => void togglePill(p)}
                 disabled={policy.busy || (why !== null && !on)}
                 title={why ?? p.hint}
@@ -788,6 +789,10 @@ export function Composer({ agent }: { agent: Agent }) {
               </button>
             );
           })}
+          {(!ownsFolder || noTestCommand) && <span className="ui-grant-note">
+            {!ownsFolder ? WHEN_DONE_NEEDS_WORKTREE : 'Test requires a test command in the project’s Edit settings.'}
+          </span>}
+          </div>
           </>
           )}
 
@@ -871,9 +876,9 @@ export function Composer({ agent }: { agent: Agent }) {
          * How this agent behaves. Exclusive, so it reads as a choice rather than as
          * three toggles whose combinations the user has to work out.
          */}
-        <div className="ag-modes">
-          <span className="ui-lab">interaction</span>
-          {codexReadOnly && <span>{current?.label}</span>}
+        <div className="ag-modes" ref={modeRow} tabIndex={-1}>
+          <span className="ui-lab">Interaction mode</span>
+          {codexReadOnly && <span>{current?.label} · launch a new agent to enable edits</span>}
           {!codexReadOnly && modes.map((m) => (
             <button
               key={m.id}
@@ -1076,20 +1081,6 @@ export function Composer({ agent }: { agent: Agent }) {
           )}
         </div>
         </>
-        )}
-
-        {/*
-         * The consequence, and when it starts. A working run takes a new mode and effort
-         * live; its tools and budget are options of its start, so they wait for its next
-         * run (Amendment 178).
-         */}
-        {current && (open || current.danger) && (
-          <div className={`ag-modesays${current.danger ? ' is-danger' : ''}`}>
-            {current.says}
-            {agent.status === 'working' && (
-              <span className="ag-modesays-when"> · {codex ? 'changes apply on the next turn' : WORKING_SAYS}</span>
-            )}
-          </div>
         )}
 
         {modelWarning && <div className="ag-modesays is-danger">{modelWarning}</div>}

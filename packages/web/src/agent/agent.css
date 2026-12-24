@@ -2741,3 +2741,28 @@ a.ag-files-p:focus-visible {
   .ag-command-screen > :is(.ag-insp, .atn-side) { width: 100% !important; max-height: 23vh; flex: none; }
   .ag-command-report button { max-width: 100%; white-space: normal; }
 }
+
+.ag-finish {
+  flex-basis: 100%;
+}
+
+.ag-crow-r {
+  flex-wrap: wrap;
+}
+
+.ag-crow .ag-pill {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.ag-pill[aria-disabled='true'] {
+  border-style: dashed;
+  cursor: default;
+  color: var(--ink3);
+}
+
+.ag-crow .ui-grant-note {
+  flex-basis: 100%;
+  font-size: var(--fs-sm);
+  color: var(--ink3);
+}

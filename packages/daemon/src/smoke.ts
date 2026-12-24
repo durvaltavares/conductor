@@ -17,6 +17,7 @@
 
 import { request as httpRequest } from 'node:http';
 import Fastify from 'fastify';
+import { checkOrigin, UpdateChecks } from './updates.js';
 import { build } from './index.js';
 import { refuseNonLocal } from './guard.js';
 import { dbPath, migrate, openDb, openMemoryDb } from './db/index.js';
@@ -137,6 +138,63 @@ function checkTraffic(): void {
   const day = trafficHistory(db, now, { start: now - 24 * 60 * 60_000, end: now });
   check('longer traffic ranges use wider buckets', day.bucketMs === 15 * 60_000);
   db.close();
+}
+
+async function verifyUpdates(): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), 'conductor-update-'));
+  const run = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.org', ...args], { encoding: 'utf8', input: '' }).trim();
+  try {
+    run('init', '-q', '-b', 'main');
+    const tree = run('mktree');
+    const base = run('commit-tree', tree, '-m', 'base');
+    const main = run('commit-tree', tree, '-p', base, '-m', 'main');
+    const next = run('commit-tree', tree, '-p', main, '-m', 'next');
+    const other = run('commit-tree', tree, '-p', base, '-m', 'other');
+    run('update-ref', 'refs/heads/main', main);
+    run('remote', 'add', 'origin', 'https://user:private@github.com/example/conductor.git');
+    const before = run('show-ref');
+    const sample = (id: string, status?: string) => checkOrigin(root, main, new AbortController().signal, async (path) =>
+      path === 'example/conductor/git/ref/heads/main' ? { object: { sha: id } } : { status });
+    const current = await sample(main);
+    check('same, behind, ahead and diverged require actual history', current.local === 'same' && (await sample(next)).local === 'behind' &&
+      (await sample(base)).local === 'ahead' && (await sample(other)).local === 'diverged');
+    check('a missing object needs independent ancestry evidence', (await sample('a'.repeat(40))).local === 'unknown' &&
+      (await sample('a'.repeat(40), 'ahead')).local === 'behind');
+    check('the origin is sanitized and no ref, index or worktree was written', current.repo === 'example/conductor' &&
+      run('show-ref') === before && !existsSync(join(root, '.git/index')) && !existsSync(join(root, '.git/FETCH_HEAD')));
+    let now = 0;
+    let calls = 0;
+    const cache = new UpdateChecks(async () => {
+      if (++calls === 2) throw new Error('private');
+      return current;
+    }, () => now);
+    cache.start();
+    await Promise.all([cache.check(), cache.check()]);
+    check('startup and simultaneous tabs share one check', calls === 1 && !cache.snapshot(main).stale);
+    now += 17 * 60_000;
+    check('a stale sample and a local main that moved cannot claim to be current', cache.snapshot(main).stale && cache.snapshot(next).local === 'unknown');
+    await cache.check();
+    check('failure retains the last good check without exposing errors', !!cache.snapshot(main).error &&
+      !JSON.stringify(cache.snapshot(main)).includes('private') && cache.snapshot(main).checkedAt === new Date(0).toISOString());
+    await cache.check();
+    check('manual refresh recovers', calls === 3 && !cache.snapshot(main).stale);
+    cache.stop();
+    let stopped = false;
+    const pending = new UpdateChecks((signal) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => { stopped = true; resolve(current); });
+    }));
+    pending.start();
+    const attempt = pending.check();
+    pending.stop();
+    await attempt;
+    check('shutdown aborts the active check and leaves no pending work', stopped && !pending.snapshot(main).checking);
+    run('remote', 'remove', 'origin');
+    const missing = new UpdateChecks((signal) => checkOrigin(root, main, signal, async () => { throw new Error(); }));
+    await missing.check();
+    check('a missing origin is explained without requesting credentials', missing.snapshot(main).error?.includes('origin') === true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 async function main(): Promise<void> {
@@ -506,6 +564,7 @@ async function main(): Promise<void> {
   check('nothing has moved since boot', built.head === here && built.behind === false, JSON.stringify(built));
   check('the version is the repo root package', built.version === '0.0.0', built.version);
   check('the daemon reports its actual nondefault port', built.port === PORT);
+  await verifyUpdates();
   const healthApp = Fastify();
   await healthApp.register(healthRoutes);
   check('without a bound address the port field is absent', (await healthApp.inject('/api/build')).json().port === undefined);

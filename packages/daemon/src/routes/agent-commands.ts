@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { AGENT_COMMANDS, type AgentCommand } from '@conductor/shared';
+import { isDeepStrictEqual } from 'node:util';
+import { getAgent } from '../session/store.js';
+import { assignedScope } from '../session/environment.js';
+import { NO_ENVIRONMENT_GRANT, AGENT_COMMANDS, type AgentCommand } from '@conductor/shared';
 import { openDb } from '../db/index.js';
-import { isExecuting, latestCommand, prepareAgentCommand, readCommand, recoverAgentCommands, startAgentCommand, type PreparedCommand } from '../session/agent-commands.js';
+import { inspectDeploy, isExecuting, latestCommand, prepareAgentCommand, readCommand, recoverAgentCommands, startAgentCommand, type PreparedCommand } from '../session/agent-commands.js';
 import { followDeployments, releaseReservation, verifyReservation } from '../session/deploy-reservation.js';
 import { decideRelease, projectReleasePending, recoverReleaseRequests } from '../session/release-requests.js';
 import { RELEASE_SCOPE_HEADER } from '../session/release-scope.js';
@@ -21,6 +24,30 @@ export default async function agentCommandRoutes(app: FastifyInstance): Promise<
   app.addHook('onClose', async () => { stopFollowing(); });
   const proposals = new Map<string, { at: number; prepared: PreparedCommand }>();
   const base = '/api/agents/:agentId/commands';
+  app.get<{ Params: { agentId: string } }>(`${base}/eligibility`, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return (await inspectDeploy(db, req.params.agentId)).eligibility;
+  });
+  app.post<{ Params: { agentId: string }; Body: { jobId?: string; scope?: unknown } }>(`${base}/environment`, async (req, reply) => {
+    if (req.headers[RELEASE_SCOPE_HEADER] !== undefined) return reply.code(403).send({ error: 'Only the user can change an environment grant.' });
+    const { agentId } = req.params;
+    const { jobId, scope } = req.body ?? {};
+    const agent = getAgent(db, agentId);
+    if (!agent || agent.jobId !== jobId) return reply.code(409).send({ error: 'The selected agent or job changed.' });
+    if (scope === null) {
+      db.prepare('DELETE FROM environment_grants WHERE agent_id = ?').run(agentId);
+    } else {
+      const { eligibility } = await inspectDeploy(db, agentId);
+      const fresh = getAgent(db, agentId);
+      const grant = eligibility.candidate;
+      if (!fresh || !grant || !isDeepStrictEqual(grant, scope) || !assignedScope(db, fresh, grant) ||
+          fresh.autonomy.release?.deploy || eligibility.approved || eligibility.reasons.some((r) => r !== NO_ENVIRONMENT_GRANT)) {
+        return reply.code(409).send({ error: 'The restricted scope is unavailable, changed or already granted. Check eligibility again.' });
+      }
+      db.prepare('INSERT INTO environment_grants (agent_id, action_id, scope) VALUES (?, ?, ?)').run(agentId, grant.actionId, JSON.stringify(grant));
+    }
+    return (await inspectDeploy(db, agentId)).eligibility;
+  });
   app.post<{ Params: { agentId: string }; Body: { command?: unknown } }>(`${base}/plan`, async (req, reply) => {
     const command = req.body?.command;
     if (!AGENT_COMMANDS.includes(command as AgentCommand)) return reply.code(400).send({ error: 'Unknown command.' });

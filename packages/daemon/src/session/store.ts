@@ -820,6 +820,7 @@ export function insertAgent(
     jobId: a.jobId,
     projectId: a.projectId,
     role: a.role,
+    ...(a.name ? { name: a.name } : {}),
     model: a.model,
     sdkSessionId: a.sdkSessionId,
     status: a.status,
@@ -843,8 +844,8 @@ export function insertAgent(
     `INSERT INTO agents (id, job_id, project_id, role, model, sdk_session_id, status,
                          block_mode, cost_usd, input_tokens, output_tokens,
                          depends_on, autonomy, brief, started_at, ended_at, helper_cap, parent_id,
-                         persona, system_prompt, skills, provider, helper_roles, helper_role)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                         persona, system_prompt, skills, provider, helper_roles, helper_role, name)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     agent.id,
     agent.jobId,
@@ -868,6 +869,7 @@ export function insertAgent(
     a.provider ?? 'claude',
     a.helperRoles?.length ? JSON.stringify(a.helperRoles) : null,
     a.helperRole ?? null,
+    agent.name ?? null,
   );
   // Written only when there is one (Amendment 228), so a row on a database from before 410 is made as it was.
   if (a.helperModel) db.prepare('UPDATE agents SET helper_model = ? WHERE id = ?').run(a.helperModel, agent.id);

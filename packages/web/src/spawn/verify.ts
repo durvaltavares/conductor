@@ -29,6 +29,7 @@ import {
   NO_TEST_COMMAND_TITLE,
   WHEN_DONE_HINTS,
   WHEN_DONE_NEEDS_WORKTREE,
+  CODEX_MODES,
   WHEN_DONE_PILLS,
   withoutWhenDone,
   MODES,
@@ -1692,12 +1693,12 @@ console.log('\n24 · when done: commit, test, merge, push and clean up, launch o
   check('a set from before either reads them as off', WHEN_DONE_PILLS.every((p) => oldest.pills[p.id] === false));
   const route = readFileSync(new URL('./route.tsx', import.meta.url), 'utf8');
   check('Spawn draws them in a row of their own after "WHEN DONE, CONDUCTOR WILL →", beside the guardrail rows',
-    /<span className="ui-lab">WHEN DONE, CONDUCTOR WILL →<\/span>\s*\{WHEN_DONE_PILLS\.map\(\(p\) => \{/.test(route) && route.indexOf('{WHEN_DONE_PILLS.map') > route.indexOf('{PILLS.map((p) => {'));
+    /<span className="ui-lab">WHEN DONE, CONDUCTOR WILL →<\/span>\s*\{WHEN_DONE_PILLS\.map\(\(p\) => \{/.test(route) && route.indexOf('{WHEN_DONE_PILLS.map') > route.indexOf('<GrantControls') && route.indexOf('<GrantControls') > route.indexOf('>GUARDRAILS</span>'));
   check("shut, saying why, when the method doesn't make its own worktree, and what launches has none",
     /const ownsFolder = isolationOf\(method\) === 'worktree';/.test(route) && /ownsFolder \? pills : withoutWhenDone\(pills\)/.test(route) &&
       /const why = !ownsFolder \? WHEN_DONE_NEEDS_WORKTREE : noCommand \? NO_TEST_COMMAND_TITLE : p\.hint;/.test(route) && /disabled=\{shut\}\s*title=\{why\}/.test(route) &&
       isolationOf('in_place') !== 'worktree' && isolationOf('named') === 'worktree' && isolationOf('worktree') === 'worktree');
-  check('Test shut, with its title, for a project with no test command', /const noCommand = p\.step === 'test' && !selected\?\.testCommand;/.test(route) && NO_TEST_COMMAND_TITLE === "set a test command on the project's Edit first");
+  check('Test shut, with its title, for a project with no test command', /const noCommand = p\.step === 'test' && !selected\?\.testCommand\?\.trim\(\);/.test(route) && NO_TEST_COMMAND_TITLE === "set a test command on the project's Edit first");
   check('the toAutonomy and toAgentSpecs of the launch are from those pills', /toAutonomy\(launchPills,/.test(route) && /toAgentSpecs\(preset, launchPills,/.test(route));
   const css = readFileSync(new URL('./spawn.css', import.meta.url), 'utf8');
   const shut = css.slice(css.indexOf('.sp-pill.is-step:disabled {'));
@@ -1970,6 +1971,11 @@ console.log('\n30 · an orchestrated launch starts several stacks from one plan,
     budgetUsd: 500,
   };
   const three = stacksBodies(input, 3);
+  check('an explicit title wins over the selected saved name, including each batch track',
+    launchBody({ ...input, savedName: 'Other' }).name === input.title && three.every((b, i) => b.name === 'Wave ' + (i + 1)));
+  check('blank titles take the selected stack name and never the prompt',
+    stacksBodies({ ...input, title: ' ', savedName: 'Website {track}' }, 2).map((b) => b.name).join() === 'Website 1,Website 2' &&
+    launchBody({ ...input, title: '' }).name === undefined);
   check('three stacks are three bodies, {track} 1 to 3 in each prompt, every one of them', three.length === 3 && three.every((b, i) => b.prompt === `Run track **${i + 1}** of docs/plans/wave-13-tracks.md.\nStack ${i + 1}: your lanes are in §${i + 1}.`), JSON.stringify(three.map((b) => b.prompt)));
   check('and in the branch named', JSON.stringify(three.map((b) => b.branch)) === JSON.stringify(['w13/t1', 'w13/t2', 'w13/t3']));
   check('with the same project, agents, budget, preset and isolation', three.every((b) => b.projectId === 'p1' && JSON.stringify(b.agents) === JSON.stringify(agents) && b.budgetUsd === 500 && b.preset === 'orchestrated' && b.isolation === 'worktree'));
@@ -2092,11 +2098,26 @@ console.log('\n· ✓ enable all at launch, over the four grants (Amendments 250
   const on = withEveryPill(off);
   check('every guardrail pill on; the when-done steps as they were', on.allowBash === true && on.allowPush === true && on.network === true && on.mcp === true && on['done.commit'] === true && on['done.merge'] === false, JSON.stringify(on));
   const src = readFileSync(new URL('./route.tsx', import.meta.url), 'utf8');
-  check('✓ enable all leads the guardrail pills, shut once every one is on', /<div className="sp-pills">\s*<button\s+type="button"\s+className="sp-pill sp-allon"\s+disabled=\{everyOn\}/.test(src) && /onClick=\{enableAll\}/.test(src) && /✓ enable all/.test(src));
-  check('it turns on the pills (the GitHub push grant on Codex) and, where a release is offered, the merge, deployment and cleanup grants', /if \(!codex\) setPills\(withEveryPill\);/.test(src) && /if \(codex && caps\.githubTools\) setAllowGithub\(true\);/.test(src) && /if \(releaseOn\) setRelease\(\{ finalize: true, deploy: true, cleanup: true \}\);/.test(src));
+  check('✓ enable all leads the guardrail pills, shut once every one is on', /<div className="sp-pills sp-grants">\s*<span className="ui-lab">GUARDRAILS<\/span>\s*<button\s+type="button"\s+className="sp-pill sp-allon"\s+disabled=\{everyOn\}/.test(src) && /onClick=\{enableAll\}/.test(src) && /✓ enable all/.test(src));
+  check('it turns on the pills (the GitHub push grant on Codex) and, where a release is offered, the merge, deployment and cleanup grants', /if \(!codex\) setPills\(\(prev\) => withEveryPill\(prev, available\)\);/.test(src) && /if \(codex && caps\.githubTools\) setAllowGithub\(true\);/.test(src) && /if \(releaseOn\) setRelease\(\{ finalize: true, deploy: true, cleanup: true \}\);/.test(src));
   check('Run releases autonomously is gone from launch', !/releaseAutonomous|Run releases autonomously/.test(src));
-  check('the grants launch with their names and hints, and the git push pill is the push grant', /title=\{releaseAvailable \? GRANT_HINTS\[key\] : 'Requires one agent in its own worktree\.'\}/.test(src) && /\{PUSH_PERMISSION\}\s*<\/button>/.test(src) &&
-    /id: 'allowPush',[\s\S]{0,200}label: PUSH_PERMISSION,/.test(readFileSync(new URL('./autonomy.ts', import.meta.url), 'utf8')));
+  const controls = readFileSync(new URL('../agent/GrantControls.tsx', import.meta.url), 'utf8');
+  check('the grants launch with their names and hints, and the git push pill is the push grant',
+    src.includes('<GrantControls pill="sp-pill"') && controls.includes('button(PUSH_PERMISSION, githubHint') &&
+    controls.includes('button(RELEASE_PERMISSIONS[key], p.restriction ?? GRANT_HINTS[key]') &&
+    PILLS.map((p) => p.label).join() === 'Bash,Write,Web,MCP tools,Allow GitHub Push by Agents');
+  check('Write defaults to allowed for old settings, and off denies edits even under bypass',
+    launchDefaults(() => null).pills.allowWrite === true && WRITE_TOOLS.every((t) =>
+      toAutonomy({ ...defaultPills(), allowWrite: false }, null, undefined, 'bypassPermissions').disallowedTools.includes(t)));
+  check('only offered guardrails change for readers', !withEveryPill(off, (id) => id === 'network').allowBash);
+  for (const { id, warn } of CODEX_MODES) {
+    const a = autonomyOn(toAutonomy(on, null, undefined, id),
+      { provider: 'codex', caps: ALL_ON, model: 'fixture', budgetTokens: null, allowNetwork: true });
+    check('Codex ' + id + ' keeps finish steps, omits tool rules and only sends workspace network when supported',
+      a.mode === id && a.whenDone?.commit === true && !a.allowedTools.length && !a.disallowedTools.length &&
+      !!a.allowNetwork === (id === 'default' || id === 'dontAsk') &&
+      (id !== 'bypassPermissions' || !!warn?.includes('outside Conductor’s release controls')));
+  }
 }
 
 console.log(

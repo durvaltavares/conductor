@@ -15,7 +15,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { commandDeployment, deploymentKey, reservationHolds, type Alert, type CommandRun, type DeployReservation, type WorkerIdentity } from '@conductor/shared';
+import { commandDeployment, deploymentKey, reservationHolds, type Alert, type CommandRun, type DeploymentConfig, type DeployReservation, type WorkerIdentity } from '@conductor/shared';
 import type { Db } from '../db/index.js';
 import { eventLog } from '../eventlog.js';
 import { readSettings } from '../settings.js';
@@ -30,8 +30,10 @@ import { getAgent } from './store.js';
 const short = (sha: string) => sha.slice(0, 12);
 
 /** The approved deployment configuration's fingerprint: recovery verifies with that configuration, or not at all. */
-export function deployConfigPrint(config: { destination: string; command: string; verify: string }): string {
-  return createHash('sha256').update(JSON.stringify([config.destination, config.command, config.verify])).digest('hex');
+export function deployConfigPrint(config: DeploymentConfig): string {
+  const scope: (string | number)[] = [config.destination, config.command, config.verify];
+  if (config.deployTimeoutMinutes !== undefined) scope.push(config.deployTimeoutMinutes);
+  return createHash('sha256').update(JSON.stringify(scope)).digest('hex');
 }
 
 /** Fields after a /proc/<pid>/stat line's command name: [0] is its state, [2] its process group, [19] its start. */

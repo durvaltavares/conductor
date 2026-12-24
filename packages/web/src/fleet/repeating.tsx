@@ -14,6 +14,7 @@
  * from its ⟳ repeat… on the Project screen, the Fleet card and that screen's + new.
  */
 
+import { useAgentLabels } from '../agent/label.js';
 import { useState } from 'react';
 import type { Agent, Job, PatchRecurringRequest, Project, RecurringJob, RunRecurringResponse } from '@conductor/shared';
 import { NOT_REPEATABLE, RECURRING_NAME_MAX, everyProblem, everyWords, readResult, recurringNameProblem } from '@conductor/shared';
@@ -58,9 +59,10 @@ export function repeatingCount(n: number): string | null {
 }
 
 /** What it repeats: "⟳ job", or "⟳ message to developer" by the agent's role. */
-export function kindWords(r: Pick<RecurringJob, 'kind' | 'agentId'>, agents: readonly Pick<Agent, 'id' | 'role'>[]): string {
+export function kindWords(r: Pick<RecurringJob, 'kind' | 'agentId'>, agents: readonly Pick<Agent, 'id' | 'role' | 'name'>[], labels?: ReadonlyMap<string, string>): string {
   if (r.kind === 'job') return '⟳ job';
-  return `⟳ message to ${agents.find((a) => a.id === r.agentId)?.role ?? 'an agent'}`;
+  const agent = agents.find((a) => a.id === r.agentId);
+  return `⟳ message to ${labels?.get(agent?.id ?? '') ?? agent?.name ?? agent?.role ?? 'an agent'}`;
 }
 
 /** Every schedule by its project, in the projects' own order; a project with none left out. */
@@ -131,6 +133,7 @@ export function RepeatingRow({ r, agents }: { r: RecurringJob; agents: readonly 
   const [editing, setEditing] = useState<RepeatEdit | null>(null);
   const now = new Date();
   const message = r.kind === 'message';
+  const labels = useAgentLabels();
   const runAgent = message ? null : firstAgentOf(agents, r.lastJobId);
   const toAgent = message ? (agents.find((a) => a.id === r.agentId) ?? null) : null;
   const result = readResult(r.lastResult);
@@ -142,7 +145,7 @@ export function RepeatingRow({ r, agents }: { r: RecurringJob; agents: readonly 
       <div className="pj-rep-name" title={r.request?.prompt ?? r.text}>
         {r.name}
       </div>
-      <div className="pj-rep-kind">{kindWords(r, agents)}</div>
+      <div className="pj-rep-kind">{kindWords(r, agents, labels)}</div>
       <div className="pj-rep-rule">
         {everyWords(r.every)} · {r.paused ? 'paused' : `next ${fmtStamp(r.nextAt, now)}`}
       </div>

@@ -122,6 +122,7 @@ export function presetLabel(label: string, changed: boolean): string {
 export interface LaunchInput {
   projectId: string;
   title: string;
+  savedName?: string;
   prompt: string;
   waitForInstructions: boolean;
   method: Method;
@@ -134,10 +135,11 @@ export interface LaunchInput {
 
 /** The request a launch makes: `branch` only for (2), so (1) and (3) send what they always did. */
 export function launchBody(i: LaunchInput): CreateJobRequest {
+  const name = i.title.trim() || i.savedName?.trim();
   return {
     projectId: i.projectId,
     prompt: i.prompt.trim(),
-    ...(i.title.trim() ? { name: i.title.trim() } : {}),
+    ...(name ? { name } : {}),
     ...(i.waitForInstructions ? { waitForInstructions: true } : {}),
     isolation: isolationOf(i.method),
     ...(i.method === 'named' ? { branch: i.branch.trim() } : {}),
@@ -202,7 +204,7 @@ export function stacksBodies(input: LaunchInput, n: number): CreateJobRequest[] 
   return Array.from({ length: n }, (_, i) =>
     launchBody({
       ...input,
-      title: withTrack(input.title, i + 1),
+      title: withTrack(input.title.trim() || input.savedName || '', i + 1),
       prompt: withTrack(input.prompt, i + 1),
       branch: withTrack(input.branch, i + 1),
     }),

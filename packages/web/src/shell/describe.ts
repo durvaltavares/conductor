@@ -60,8 +60,11 @@ export function primaryJob(jobs: readonly Job[]): Job | null {
 }
 
 /** Resolve `dependsOn` agent ids to readable role names. */
-export function dependencyNames(agent: Agent, all: readonly Agent[]): string[] {
-  return agent.dependsOn.map((id) => all.find((a) => a.id === id)?.role ?? id);
+export function dependencyNames(agent: Agent, all: readonly Agent[], labels?: ReadonlyMap<string, string>): string[] {
+  return agent.dependsOn.map((id) => {
+    const dep = all.find((a) => a.id === id);
+    return labels?.get(id) ?? dep?.name ?? dep?.role ?? id;
+  });
 }
 
 /**
@@ -486,18 +489,21 @@ function outageWhy(cause: string): string {
 }
 
 /** One line for an alert card: what happened, with the role filled in. */
-export function alertTitle(alert: Alert, agents: readonly Agent[]): { head: string; subject: string } {
-  const who = alert.agentIds.map((id) => agents.find((a) => a.id === id)?.role ?? id);
-  const one = agents.find((a) => a.id === alert.agentIds[0]);
+export function alertTitle(alert: Alert, agents: readonly Agent[], labels?: ReadonlyMap<string, string>): { head: string; subject: string } {
+  const label = (a: Agent) => labels?.get(a.id) ?? a.name ?? a.role;
+  const who = alert.agentIds.map((id) => {
+    const agent = agents.find((a) => a.id === id);
+    return agent ? label(agent) : id;
+  });
   switch (alert.kind) {
     case 'release_approval':
-      return { head: one?.name || who[0] || 'Agent', subject: 'requests a scoped release command' };
+      return { head: who[0] || 'Agent', subject: 'requests a scoped release command' };
     case 'deploy_unaccounted':
-      return { head: one?.name || who[0] || 'Agent', subject: 'has a deployment whose outcome is unknown' };
+      return { head: who[0] || 'Agent', subject: 'has a deployment whose outcome is unknown' };
     case 'turn_manual':
     case 'turn_unresolved':
     case 'turn_complete':
-      return { head: one?.name || who[0] || 'Agent', subject: '' };
+      return { head: who[0] || 'Agent', subject: '' };
     case 'connection': {
       // A provider's outage (Amendment 192): its line, then who waits.
       if (isOutage(alert)) return { head: outageLine(alert), subject: who.join(' · ') };
@@ -527,7 +533,8 @@ export function alertTitle(alert: Alert, agents: readonly Agent[]): { head: stri
     case 'note_due':
       return { head: 'a note', subject: alert.late ? `is late (due ${alert.due ?? '?'})` : 'is due today' };
     case 'blocked_dep': {
-      const by = agents.find((a) => a.id === alert.blockedBy)?.role ?? 'an agent';
+      const blocker = agents.find((a) => a.id === alert.blockedBy);
+      const by = blocker ? label(blocker) : 'an agent';
       return {
         head: who[0] ?? 'an agent',
         subject: `is waiting on ${by}, which ${alert.cause === 'stopped' ? 'was stopped' : 'failed'}`,
@@ -537,7 +544,7 @@ export function alertTitle(alert: Alert, agents: readonly Agent[]): { head: stri
       // Done, and the agents after it are waiting for it to say it is ready (Amendment 104).
       return { head: who[0] ?? 'an agent', subject: 'stopped without handing off, so the agents after it have not started' };
     case 'action_ready':
-      return { head: one?.name || who[0] || 'an agent', subject: `is idle and #${alert.actionNumber ?? '?'} ${alert.actionName ?? 'an Action'} is ready. Start it?` };
+      return { head: who[0] || 'an agent', subject: `is idle and #${alert.actionNumber ?? '?'} ${alert.actionName ?? 'an Action'} is ready. Start it?` };
     case 'action_stalled':
       // Done with one of its Actions still Active (Amendment 230): its group waits behind it.
       return {
@@ -550,12 +557,12 @@ export function alertTitle(alert: Alert, agents: readonly Agent[]): { head: stri
     case 'budget_over': {
       if (alert.cause !== 'job_budget_over') return { head: who[0] ?? 'an agent', subject: overBudgetSentence(alert) };
       // A job's: named by the agents in it, since it has no name of its own on the wire.
-      const roles = agents.filter((a) => a.jobId === alert.jobId).map((a) => a.role);
+      const roles = agents.filter((a) => a.jobId === alert.jobId).map(label);
       return { head: roles.length > 0 ? `the ${roles.join(' · ')} job` : 'a job', subject: overBudgetSentence(alert) };
     }
     case 'budget':
     case 'failed':
-      return { head: who[0] ?? 'an agent', subject: failureSentence(alert.cause, one) };
+      return { head: who[0] ?? 'an agent', subject: failureSentence(alert.cause, agents.find((a) => a.id === alert.agentIds[0])) };
     case 'finished':
       // A worktree job finished ahead of the target (Amendment 144): the card asks. A when-done
       // step that stopped before the merge says which (Amendment 219).
