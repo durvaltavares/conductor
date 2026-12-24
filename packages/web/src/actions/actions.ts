@@ -165,11 +165,11 @@ export function pickWith(pick: ProjectPick, id: string | undefined): ProjectPick
 }
 
 /** What the picker's button says: "All projects", the one project's name, or "3 projects". */
-export function pickLabel(projects: readonly Pick<Project, 'id' | 'name'>[], pick: ProjectPick): string {
-  if (pick === 'all') return 'All projects';
+export function pickLabel(projects: readonly Pick<Project, 'id' | 'name'>[], pick: ProjectPick, noun = 'projects'): string {
+  if (pick === 'all') return `All ${noun}`;
   const shown = pickedProjects(projects, pick);
-  if (shown.length === 0) return 'No projects';
-  return shown.length === 1 ? shown[0]!.name : `${shown.length} projects`;
+  if (shown.length === 0) return `No ${noun}`;
+  return shown.length === 1 ? shown[0]!.name : `${shown.length} ${noun}`;
 }
 
 // ── filtering All projects by project (Action #27) ─────────────────────────
@@ -201,6 +201,25 @@ export function pickSetting(pick: ProjectPick): string | null {
 export function matchProjects<P extends Pick<Project, 'name'>>(projects: readonly P[], query: string): P[] {
   const q = query.trim().toLocaleLowerCase();
   return q ? projects.filter((p) => p.name.toLocaleLowerCase().includes(q)) : [...projects];
+}
+
+/** Group ids belong to one project. A missing filter follows new groups as they arrive. */
+export const groupFilterKey = (projectId: string): string => `conductor.actionsGroups.${projectId}`;
+
+export function pickedGroups(project: Pick<Project, 'id' | 'actions'>, pick: ProjectPick): ActionGroup[] {
+  return groupsOf(project).filter((g) => g.projectId === project.id && (pick === 'all' || pick.includes(g.id)));
+}
+
+/** A direct link always opens its group or item, even from the overview. */
+export function groupOverview(params: Record<string, string>): boolean {
+  return params.allGroups === 'true' && !params.groupId && !params.itemId;
+}
+
+/** Like statuses, the first tick selects one group and clearing the last shows all. */
+export function toggleGroup(pick: ProjectPick, id: string, ids: readonly string[]): ProjectPick {
+  const selected = pick === 'all' ? [] : pick.filter((x) => ids.includes(x));
+  const next = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
+  return next.length ? next : 'all';
 }
 
 /** Why the filtered page is empty: nothing ticked, or only projects that have since gone. */

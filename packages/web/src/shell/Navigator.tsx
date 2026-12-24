@@ -56,7 +56,8 @@ import { NewFileForm } from '../files/NewFileForm.js';
 import { DeleteConfirm } from '../files/DeleteConfirm.js';
 import { onDisk } from '../files/deleting.js';
 import { followRename, openNew } from '../files/useTabs.js';
-import { SCREEN, openActions, openAgent, openProject, recall, selectProject } from './nav.js';
+import { ACTIONS_ALL_KEY } from './navorder.js';
+import { SCREEN, openActionGroups, openActions, openAgent, openProject, recall, selectProject } from './nav.js';
 import { liveScope, useScope } from './scope.js';
 import { GROUP_STATUS, ITEM_STATUS } from '../actions/actions.js';
 import { patchGroup } from '../actions/endpoints.js';
@@ -957,7 +958,10 @@ function ProjectNode({
             <button
               type="button"
               className="sh-nav-row"
-              onClick={() => openActions(project.id)}
+              onClick={() => {
+                writeSetting(ACTIONS_ALL_KEY, null);
+                openActionGroups(project.id);
+              }}
               title={`Open the Actions of ${project.name}`}
             >
               <span className="sh-nav-label">{project.actions.length === 0 ? 'no actions yet: add a group' : 'all groups'}</span>

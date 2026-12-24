@@ -20,7 +20,7 @@ import { ACTION_DESCRIPTION_MAX, ACTION_NAME_MAX, actionAgentIdle, actionDeleteR
 import type { ScreenDef } from '../lib/screens.js';
 import { useAgents, useJobs, useProjects } from '../lib/store.js';
 import { useRoute } from '../shell/Navigator.js';
-import { openActions, openProject } from '../shell/nav.js';
+import { openActionGroups, openActions, openProject } from '../shell/nav.js';
 import { liveScope, useScope } from '../shell/scope.js';
 import { ACTIONS_ALL_KEY, allOn, useNavOrderedProjects } from '../shell/navorder.js';
 import { useSetting, writeSetting } from '../lib/settings.js';
@@ -41,6 +41,11 @@ import {
   agentName,
   ACTIONS_SORT_KEY,
   ACTIONS_PROJECTS_KEY,
+  groupFilterKey,
+  groupOverview,
+  pickedGroups,
+  pickSetting,
+  type ProjectPick,
   pickEmptyWords,
   pickLabel,
   pickedProjects,
@@ -75,7 +80,7 @@ import {
   startItem,
   unassign,
 } from './endpoints.js';
-import { ProjectFilter } from './projectfilter.js';
+import { GroupFilter, ProjectFilter } from './projectfilter.js';
 import { StatusFilter } from './statusfilter.js';
 import './actions.css';
 
@@ -638,20 +643,44 @@ function GroupPane({ project, group, agents, itemId, sort, statuses, onStatuses 
  * project's groups, each group's items with their #, priority, status and agent. A project's name, or an
  * item, goes back to the one-project view on it.
  */
-function AllActions({ projects, agents, colors, sort, statuses, onStatuses }: { projects: Project[]; agents: Agent[]; colors: ReadonlyMap<string, ProjectColor>; sort: ItemSort; statuses: StatusPick; onStatuses: (statuses: StatusPick) => void }) {
+function AllActions({ projects, agents, colors, sort, statuses, onStatuses, groupFilter }: {
+  projects: Project[];
+  agents: Agent[];
+  colors: ReadonlyMap<string, ProjectColor>;
+  sort: ItemSort;
+  statuses: StatusPick;
+  onStatuses: (statuses: StatusPick) => void;
+  groupFilter?: { groups: ActionGroup[]; pick: ProjectPick; onPick: (pick: ProjectPick) => void };
+}) {
   const jobs = useJobs();
   const back = (projectId: string, groupId?: string, itemId?: string): void => {
-    writeSetting(ACTIONS_ALL_KEY, null);
+    if (!groupFilter) writeSetting(ACTIONS_ALL_KEY, null);
     openActions(projectId, groupId, itemId);
   };
   // The same status filter as one project's (Action #28), over the projects shown; a group's count is all its items.
-  const matching = projects.reduce((n, p) => n + groupsOf(p).reduce((m, g) => m + filterItems(g.items, statuses).length, 0), 0);
+  const sections = projects.map((project) => ({
+    project, groups: groupFilter ? pickedGroups(project, groupFilter.pick) : groupsOf(project),
+  }));
+  const matching = sections.some(({ groups }) => groups.some((g) => filterItems(g.items, statuses).length > 0));
   return (
     <div className="ac-all">
       <div className="ac-pickbar">
+        {groupFilter && <GroupFilter {...groupFilter} />}
         <StatusFilter statuses={statuses} onChange={onStatuses} />
       </div>
-      {statuses.length > 0 && matching === 0 && (
+      {groupFilter && !matching ? (
+        <p className="ac-empty">
+          {groupFilter.groups.length === 0 ? 'No groups yet. Name one above.'
+            : !sections[0]?.groups.length ? 'The selected groups are no longer here.'
+            : statuses.length ? 'No Actions match the selected groups and statuses.'
+            : 'These groups are empty. Open a group to add an Action.'}{' '}
+          {(groupFilter.pick !== 'all' || statuses.length > 0) && (
+            <button type="button" className="ac-btn" onClick={() => { groupFilter.onPick('all'); onStatuses([]); }}>
+              Reset filters
+            </button>
+          )}
+        </p>
+      ) : statuses.length > 0 && !matching && (
         <p className="ac-empty">
           Nothing in {projects.length === 1 ? projects[0]!.name : 'these projects'} is {statusWords(statuses)}.{' '}
           <button type="button" className="ac-btn" onClick={() => onStatuses([])}>
@@ -659,12 +688,12 @@ function AllActions({ projects, agents, colors, sort, statuses, onStatuses }: { 
           </button>
         </p>
       )}
-      {(statuses.length === 0 || matching > 0) && projects.map((p) => {
-        const groups = groupsOf(p);
+      {(statuses.length === 0 || matching) && sections.map(({ project: p, groups }) => {
+        if (groupFilter && !groups.length) return null;
         const labels = agentLabelMap(agents, p.id, jobs);
         return (
           <section key={p.id} className={`ac-allproj ${projClass(colors.get(p.id))}`}>
-            <button type="button" className="ac-phead" title={`${p.name}: this project alone`} onClick={() => back(p.id)}>
+            <button type="button" className="ac-phead" title={groupFilter ? 'Open a single group' : `${p.name}: this project alone`} onClick={() => back(p.id, groupFilter ? groups[0]?.id : undefined)}>
               <b>{p.name}</b>
               <span className="ac-quiet">{groups.length === 0 ? 'no Actions' : `${groups.length} group${groups.length === 1 ? '' : 's'}`}</span>
             </button>
@@ -732,12 +761,21 @@ function Actions() {
   const shown = one ? [one] : projects;
   const groupId = route.id === 'actions' ? route.params['groupId'] : undefined;
   const itemId = route.id === 'actions' ? route.params['itemId'] : undefined;
+  const overview = route.id === 'actions' && groupOverview(route.params);
+  const groupKey = groupFilterKey(one?.id ?? '');
+  const groupPick = projectPick(useSetting(groupKey));
+  const setGroups = (next: ProjectPick) => writeSetting(groupKey, pickSetting(next));
   const all = shown.flatMap((p) => groupsOf(p).map((g) => ({ project: p, group: g })));
   const itemGroup = itemId ? all.find(({ group }) => group.items.some((item) => item.id === itemId)) : undefined;
   const here = itemGroup ?? all.find((x) => x.group.id === groupId) ?? all[0];
   const givable = here ? assignable(agents, here.project.id) : [];
   // One project shown: a new group is its. All of them: you choose which, beside its name (Action #4).
   const to = one ? one.id : addTarget(projects, shown, target);
+
+  // An old overview link must never fall through to another project or the global list.
+  if (overview && !allProjects && (!one || one.id !== wanted)) {
+    return <p className="ac-empty">This project is no longer available. Choose a project in the navigator.</p>;
+  }
 
   const add = () => {
     const groupName = name.trim();
@@ -766,6 +804,13 @@ function Actions() {
           {allProjects ? '✓ All projects' : 'All projects'}
         </button>
         {!one && projects.length > 0 && <ProjectFilter projects={ordered} pick={pick} />}
+        {one && (
+          <button type="button" className={`ac-btn ac-allswitch${overview ? ' is-on' : ''}`}
+            aria-pressed={overview} title={overview ? 'Back to one group' : 'Show this project’s groups together'}
+            onClick={() => overview ? openActions(one.id, route.params.fromGroup) : openActionGroups(one.id, here?.group.id)}>
+            {overview ? '✓ All action groups' : 'All action groups'}
+          </button>
+        )}
         <label className="ac-quiet ac-sortlab">
           sort
           <select
@@ -840,6 +885,10 @@ function Actions() {
             </p>
           </div>
         )
+      ) : one && overview ? (
+        <AllActions key={one.id} projects={[one]} agents={agents} colors={colors}
+          groupFilter={{ groups: pickedGroups(one, 'all'), pick: groupPick, onPick: setGroups }}
+          sort={sort} statuses={statuses} onStatuses={setStatuses} />
       ) : projects.length === 0 ? (
         <p className="ac-empty">No projects yet. Add one on Fleet.</p>
       ) : (

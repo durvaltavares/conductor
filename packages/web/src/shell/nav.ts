@@ -107,6 +107,10 @@ export function selectProject(
     else openProject(projectId);
     return;
   }
+  if (here.id === SCREEN.actions && projectId && here.params.allGroups === 'true') {
+    openActionGroups(projectId);
+    return;
+  }
   if (PROJECT_PARAM_SCREENS.includes(here.id)) {
     navigate(here.id, projectId ? { projectId } : {});
     return;
@@ -121,6 +125,12 @@ export function selectProject(
 export function openProject(projectId: string): void {
   remember({ projectId });
   navigate(SCREEN.project, { projectId });
+}
+
+/** A separate history entry lets Back restore the filtered overview after opening an item. */
+export function openActionGroups(projectId: string, fromGroup?: string): void {
+  remember({ projectId });
+  navigate(SCREEN.actions, { projectId, allGroups: 'true', ...(fromGroup ? { fromGroup } : {}) });
 }
 
 /** A project's Actions (Amendment 224), on one of its groups when one is named, and one of its items open. */
