@@ -206,6 +206,7 @@ export function alertActions(alert: Alert, agents: readonly Agent[]): AlertActio
     }
 
     case 'release_approval':
+    case 'deploy_unaccounted':
       return open;
     case 'turn_manual':
       return [

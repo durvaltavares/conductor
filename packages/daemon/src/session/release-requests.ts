@@ -11,7 +11,13 @@ import { projectCommand } from './command-lock.js';
 import { hasQueuedFinish } from './finish.js';
 import { getAgent, getJob, getProject, jobsForProject } from './store.js';
 
-const TTL = 15 * 60_000;
+/** Why a release request from before Amendment 251 did not run. */
+const LEGACY_NOT_RUN = 'Not run: release approvals were replaced by agent permissions. Ask the agent again; it runs under its permissions.';
+/**
+ * How long a release tool waits for its run before answering "running" (Amendment 251): under every
+ * engine's tool-call timeout. The run goes on either way; command_status with wait follows it.
+ */
+export const releaseToolWait = { ms: 45_000 };
 const ACTIVE = "('awaiting_approval', 'queued', 'running')";
 
 interface RequestRow {
@@ -31,6 +37,8 @@ interface RequestRow {
 export interface ReleaseRequest {
   command: AgentCommand;
   cleanupAfter?: boolean;
+  /** Push the merged target too (Amendment 251): only when asked, and under the push grant. */
+  push?: boolean;
 }
 
 export function directRelease(text: string): ReleaseRequest | null {
@@ -73,10 +81,12 @@ function update(db: Db, row: RequestRow, run: CommandRun, publish = false): void
   db.prepare('UPDATE release_requests SET state = ? WHERE id = ?').run(run.state, run.id);
   if (publish) {
     const action = row.action_number === null ? '' : ` for Action #${row.action_number}`;
+    const actor = getAgent(db, row.agent_id);
+    const by = actor ? ` by ${actor.name ?? actor.role}` : '';
     const detail = [...run.report, ...run.plan.skipped.map(({ branch, why }) => `Preserved ${branch}: ${why}`)].join('\n');
     eventLog().emit({ agentId: row.agent_id, projectId: row.project_id, jobId: row.job_id }, {
       kind: 'user_text', synthetic: true,
-      text: `Conductor ${COMMAND_LABELS[run.plan.command]}${action}: ${run.state === 'done' ? 'succeeded' : run.state}.\n${detail}\nCommand report ${reportLink(row.agent_id, run.id)}`,
+      text: `Conductor ${COMMAND_LABELS[run.plan.command]}${action}${by}: ${run.state === 'done' ? 'succeeded' : run.state}.\n${detail}\nCommand report ${reportLink(row.agent_id, run.id)}`,
     });
   }
   actionChanged(db, row);
@@ -94,6 +104,11 @@ function ready(prepared: PreparedCommand): void {
   }
 }
 
+/**
+ * An agent's release, run now (Amendment 251): its grants are the permission, so nothing waits for an
+ * approval, a queue or its job to finish. The receipt keeps the request bound to its user message or
+ * Action revision and its exact scope; the same request again returns the same receipt, never a second run.
+ */
 export async function requestRelease(db: Db, agentId: string, requested: ReleaseRequest, trustedMessage?: string): Promise<CommandRun> {
   const agent = getAgent(db, agentId);
   if (!agent) return fail('No such agent.');
@@ -105,11 +120,9 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   };
   const original = replayedMessage();
   if (original) return readCommand(db, agentId, String(original.receipt))!;
-  const denied = releasePermitted(agent, requested.command, requested.cleanupAfter);
+  const pushes = requested.command.startsWith('finalize') && (requested.push === true || requested.command.endsWith('-deploy'));
+  const denied = releasePermitted(agent, requested.command, requested.cleanupAfter, pushes);
   if (denied) return fail(denied);
-  // Runs without an approval in Needs You: one you typed as `/release …`, or any of an agent you let
-  // run releases autonomously (Amendment 249). Staged changes still ask either way.
-  const unasked = trustedMessage !== undefined || agent.autonomy.releaseAutonomous === true;
   const current = nextAction(db, agentId, undefined, false);
   const action = current.kind === 'item' && current.again ? getActionItem(db, current.item.id) : undefined;
   const revision = action && actionRevision(action);
@@ -120,9 +133,6 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   const replay = replayedMessage();
   if (replay) return readCommand(db, agentId, String(replay.receipt))!;
   ready(prepared);
-  if (projectCommand(agent.projectId) || jobsForProject(db, agent.projectId).some(({ id }) => hasQueuedFinish(id))) {
-    return fail('Another command or When done workflow started for this project. Review its report before requesting a fresh plan.');
-  }
   if (action && revision) validateAction(db, { agent_id: agentId, action_id: action.id, action_revision: revision });
   const fingerprint = hash(prepared);
   const found = db.prepare(`SELECT id FROM release_requests WHERE agent_id = ? AND source = ? AND scope_hash = ?
@@ -131,54 +141,55 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   if (found.length) {
     const existing = requestRow(db, String(found[0]!.id))!;
     if (existing.agent_id === agentId && existing.scope_hash === fingerprint) {
-      const run = readCommand(db, agentId, existing.id)!;
       recordMessage(existing.id);
-      if (unasked && run.state === 'awaiting_approval' &&
-          Date.now() - existing.created_at <= TTL && !run.plan.eligible.some((item) => item.stagedPaths)) {
-        validateAction(db, existing);
-        run.state = 'queued';
-        update(db, existing, run);
-      }
-      return run;
+      return readCommand(db, agentId, existing.id)!;
     }
-    return fail('This project already has a different release request. Review or cancel its receipt before requesting another scope.');
+    return fail('Another release is running for this project. Follow it with command_status, then ask again when it ends.');
   }
-  const state = unasked && !prepared.plan.eligible.some((item) => item.stagedPaths) ? 'queued' : 'awaiting_approval';
-  const run: CommandRun = { id: randomUUID(), plan: prepared.plan, state, current: null, report: [] };
+  if (projectCommand(agent.projectId) || jobsForProject(db, agent.projectId).some(({ id }) => hasQueuedFinish(id))) {
+    return fail('Another command or When done workflow is running for this project. Ask again when it ends.');
+  }
+  const row: RequestRow = {
+    id: randomUUID(), agent_id: agentId, job_id: agent.jobId, project_id: agent.projectId, action_id: action?.id ?? null,
+    action_number: action?.number ?? null, action_revision: revision ?? null, scope_hash: fingerprint, source, state: 'running', created_at: Date.now(),
+  };
   db.exec('SAVEPOINT release_request');
   try {
-    saveCommand(db, agentId, agent.projectId, run);
+    saveCommand(db, agentId, agent.projectId, { id: row.id, plan: prepared.plan, state: 'running', current: 'Checking the confirmed scope', report: [] });
     db.prepare(`INSERT INTO release_requests
       (id, agent_id, job_id, project_id, action_id, action_number, action_revision, scope_hash, source, state, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(run.id, agentId, agent.jobId, agent.projectId, action?.id ?? null, action?.number ?? null, revision ?? null,
-        fingerprint, source, state, Date.now());
-    recordMessage(run.id);
+      .run(row.id, row.agent_id, row.job_id, row.project_id, row.action_id, row.action_number, row.action_revision,
+        row.scope_hash, row.source, row.state, row.created_at);
+    recordMessage(row.id);
     db.exec('RELEASE release_request');
   } catch (error) {
     db.exec('ROLLBACK TO release_request; RELEASE release_request');
     throw error;
   }
-  actionChanged(db, { action_id: action?.id ?? null, project_id: agent.projectId });
+  let run: CommandRun;
+  try {
+    run = startAgentCommand(db, prepared, row.id, {
+      validate: () => validateAction(db, row),
+      complete: (result) => update(db, row, result, true),
+    });
+  } catch (error) {
+    ended(db, row, readCommand(db, agentId, row.id)!, 'failed', error instanceof BranchError ? error.message : 'The command could not be started. Nothing was run.');
+    throw error;
+  }
+  actionChanged(db, row);
   alertsChanged();
   return run;
 }
 
+/** A release request from before Amendment 251 can only be declined: approvals no longer run anything. */
 export function decideRelease(db: Db, id: string, approve: boolean): CommandRun {
   const row = requestRow(db, id);
-  if (!row || row.state !== 'awaiting_approval' && !(row.state === 'queued' && !approve)) {
-    return fail('This request is no longer awaiting your decision.');
-  }
+  if (!row || row.state !== 'awaiting_approval' && row.state !== 'queued') return fail('This request is no longer awaiting your decision.');
   const run = readCommand(db, row.agent_id, id)!;
-  if (!approve) {
-    ended(db, row, run, 'failed', 'The user declined or canceled this request.');
-    return readCommand(db, row.agent_id, id)!;
-  }
-  if (Date.now() - row.created_at > TTL) return fail('This plan expired. Ask the agent to request a fresh plan.');
-  validateAction(db, row);
-  run.state = 'queued';
-  update(db, row, run);
-  return run;
+  if (approve) return fail(LEGACY_NOT_RUN);
+  ended(db, row, run, 'failed', 'The user declined or canceled this request.');
+  return readCommand(db, row.agent_id, id)!;
 }
 
 export function releaseAlerts(db: Db): Alert[] {
@@ -220,62 +231,47 @@ export function recoverReleaseRequests(db: Db): void {
     if (!run) continue;
     // A crash between the executor's final report and the receipt update still has a definitive result.
     if (run.state === 'done' || run.state === 'failed') update(db, row, run, true);
+    // Its deployment outlived the restart and is followed (Amendment 252): the receipt ends, the run and its
+    // reservation stay as they are, so nothing reads it as over while its process runs.
+    else if (run.state === 'running') {
+      db.prepare("UPDATE release_requests SET state = 'interrupted' WHERE id = ?").run(row.id);
+      actionChanged(db, row);
+    }
+    // An approval from before Amendment 251 never runs, migrated or not.
+    else if (row.state !== 'running') ended(db, row, run, 'interrupted', LEGACY_NOT_RUN);
     else ended(db, row, run, 'interrupted', 'Conductor restarted. Review the command report and request a new plan if needed.');
   }
 }
 
-export async function pumpReleaseRequests(db: Db, busy: (agentId: string) => boolean): Promise<void> {
-  const rows = db.prepare("SELECT * FROM release_requests WHERE state IN ('awaiting_approval', 'queued') ORDER BY created_at").all() as unknown as RequestRow[];
-  for (const row of rows) {
-    const run = readCommand(db, row.agent_id, row.id)!;
-    try {
-      validateAction(db, row);
-      if (Date.now() - row.created_at > TTL) fail('The plan expired. Request a new release plan.');
-      if (row.state !== 'queued') continue;
-      const job = getJob(db, row.job_id);
-      const agent = getAgent(db, row.agent_id);
-      if (!agent || !job || agent.jobId !== job.id || job.projectId !== row.project_id) fail('The originating job changed.');
-      if (job?.status === 'failed' || agent?.status === 'stopped') fail('The originating job did not finish successfully. Review its transcript.');
-      if (busy(row.agent_id) || job?.status !== 'done' || projectCommand(row.project_id) ||
-          jobsForProject(db, row.project_id).some(({ id }) => hasQueuedFinish(id))) continue;
-      const prepared = await prepareAgentCommand(db, row.agent_id, run.plan.command,
-        { release: true, cleanupAfter: run.plan.cleanupAfter });
-      if (requestRow(db, row.id)?.state !== 'queued') continue;
-      if (busy(row.agent_id) || projectCommand(row.project_id) ||
-          jobsForProject(db, row.project_id).some(({ id }) => hasQueuedFinish(id))) continue;
-      ready(prepared);
-      if (hash(prepared) !== row.scope_hash) fail('The branch, reviewed files, integration target, remote or configuration changed. Review a new release plan.');
-      validateAction(db, row);
-      startAgentCommand(db, prepared, row.id, {
-        validate: () => validateAction(db, row),
-        complete: (result) => update(db, row, result, true),
-      });
-      db.prepare("UPDATE release_requests SET state = 'running' WHERE id = ?").run(row.id);
-      actionChanged(db, row);
-    } catch (error) {
-      if (requestRow(db, row.id)?.state === row.state) {
-        ended(db, row, run, 'failed', error instanceof BranchError ? error.message : 'The repository or configured origin could not be verified. Review the job’s Branches screen.');
-      }
-    }
-  }
+export function releaseReport(agentId: string, run: CommandRun): object {
+  return { ...run, state: run.state === 'done' ? 'succeeded' : run.state, reportLink: reportLink(agentId, run.id),
+    ...(run.state === 'running' ? { next: 'Still running. Call command_status with wait: true to follow it; it goes on either way.' } : {}) };
 }
 
-export function releaseReport(agentId: string, run: CommandRun): object {
-  return { ...run, state: run.state === 'done' ? 'succeeded' : run.state, reportLink: reportLink(agentId, run.id) };
+/** The run once it ends, or as it stands when the tool must answer (`releaseToolWait`). */
+async function settledRun(db: Db, agentId: string, id: string): Promise<CommandRun | null> {
+  const until = Date.now() + releaseToolWait.ms;
+  let run = readCommand(db, agentId, id);
+  while (run?.state === 'running' && Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    run = readCommand(db, agentId, id);
+  }
+  return run;
 }
 
 export async function callReleaseTool(db: Db, agentId: string, tool: ReleaseTool, args: Record<string, unknown>): Promise<unknown> {
   const agent = getAgent(db, agentId);
   if (!agent || !supportsAgentRelease(agent.provider)) return fail('Release tools are available to Claude and Codex agents.');
-  const allowed = tool === 'command_status' ? ['id'] : tool === 'command_finalize' ? ['deploy', 'cleanup'] : [];
-  if (Object.entries(args).some(([key, value]) => !allowed.includes(key) || typeof value !== (key === 'id' ? 'string' : 'boolean'))) {
+  const allowed: Record<string, 'string' | 'boolean'> = tool === 'command_status' ? { id: 'string', wait: 'boolean' }
+    : tool === 'command_finalize' ? { push: 'boolean', deploy: 'boolean', cleanup: 'boolean' } : {};
+  if (Object.entries(args).some(([key, value]) => !Object.hasOwn(allowed, key) || typeof value !== allowed[key])) {
     return fail('Use only the arguments in this command tool’s schema. Conductor supplies the branch, destination and scripts.');
   }
   if (tool === 'command_status') {
     const row = typeof args.id === 'string'
       ? db.prepare('SELECT id FROM release_requests WHERE agent_id = ? AND id = ?').get(agentId, args.id)
       : db.prepare('SELECT id FROM release_requests WHERE agent_id = ? ORDER BY rowid DESC LIMIT 1').get(agentId);
-    const run = row && readCommand(db, agentId, String(row.id));
+    const run = row && (args.wait === true ? await settledRun(db, agentId, String(row.id)) : readCommand(db, agentId, String(row.id)));
     return run ? releaseReport(agentId, run) : fail('No command report exists in this agent’s scope.');
   }
   if (tool === 'command_preview_cleanup') {
@@ -283,5 +279,6 @@ export async function callReleaseTool(db: Db, agentId: string, tool: ReleaseTool
   }
   const command = tool === 'command_finalize' ? (args.deploy === true ? 'finalize-deploy' : 'finalize')
     : tool === 'command_deploy' ? 'deploy' : 'cleanup';
-  return releaseReport(agentId, await requestRelease(db, agentId, { command, cleanupAfter: args.cleanup === true }));
+  const run = await requestRelease(db, agentId, { command, cleanupAfter: args.cleanup === true, push: args.push === true });
+  return releaseReport(agentId, await settledRun(db, agentId, run.id) ?? run);
 }

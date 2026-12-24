@@ -2729,9 +2729,6 @@ a.ag-files-p:focus-visible {
   gap: 4px;
 }
 
-.ag-commands { display: grid; gap: 4px; min-width: 0; }
-.ag-command-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.ag-command-note { color: var(--ink3); }
 .ag-command-report { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; padding: 6px; border: 1px solid var(--line); }
 .ag-command-report ul, .ag-command-report ol { padding-inline-start: 18px; list-style: revert; }
 /* A failed step's entry carries its last output lines: keep them as printed. */
@@ -2742,5 +2739,5 @@ a.ag-files-p:focus-visible {
   .ag-command-screen { flex-direction: column; }
   .ag-command-screen > .ui-split.is-vertical { display: none; }
   .ag-command-screen > :is(.ag-insp, .atn-side) { width: 100% !important; max-height: 23vh; flex: none; }
-  .ag-command-bar button, .ag-command-report button { max-width: 100%; white-space: normal; }
+  .ag-command-report button { max-width: 100%; white-space: normal; }
 }

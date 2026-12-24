@@ -350,11 +350,6 @@ export interface Autonomy {
   allowGithub?: boolean;
   /** One-shot release authorization is required separately. */
   release?: Partial<Record<import('./agent-commands.js').ReleasePermission, true>>;
-  /**
-   * Amendment 249. A release this agent asks for, within `release`, runs without your approval in
-   * Needs You, as one you typed as `/release …` does. Staged changes still ask. Absent when off.
-   */
-  releaseAutonomous?: boolean;
   /** Allow outbound shell networking for this Codex agent. Defaults to off. */
   allowNetwork?: boolean;
   /** SDK allowedTools. */
@@ -643,11 +638,14 @@ export interface SendMessageRequest {
 /**
  * POST /api/agents/:agentId/message. `sent` into a live run; `resumed` a finished or parked one
  * in a free slot; `queued` with every slot taken (Amendment 168): it waits as a `slot`
- * scheduled message, and goes when one frees.
+ * scheduled message, and goes when one frees. `deferred` (Amendment 251): it waits for the
+ * project's running command (`waitingFor` says whether a deployment) or its job's when-done
+ * steps, and goes once, in order, when they end.
  */
 export interface SendMessageResponse {
   ok: true;
-  delivery: 'sent' | 'resumed' | 'queued';
+  delivery: 'sent' | 'resumed' | 'queued' | 'deferred';
+  waitingFor?: 'deployment' | 'command' | 'finish';
   command?: import('./agent-commands.js').CommandRun;
 }
 
@@ -1059,6 +1057,12 @@ export type AlertKind =
   | 'action_blocked'
   | 'action_ready'
   | 'release_approval'
+  /**
+   * Amendment 252: a deployment whose outcome is not known holds the project's deployments: interrupted,
+   * failed after it started, or a process that outlived a restart and ended unseen. `release` names the
+   * run; `detail` what is known and the safe next step: verify it now, or check it and release it.
+   */
+  | 'deploy_unaccounted'
   | 'turn_complete'
   | 'turn_manual'
   | 'turn_unresolved';

@@ -49,6 +49,7 @@ import {
 
 const KIND: Record<AlertKind, { label: string; tone: string }> = {
   release_approval: { label: 'Review release plan', tone: 'var(--need)' },
+  deploy_unaccounted: { label: 'Deployment not accounted for', tone: 'var(--need)' },
   turn_manual: { label: 'Waiting for a user action', tone: 'var(--need)' },
   turn_complete: { label: 'Complete', tone: 'var(--done)' },
   turn_unresolved: { label: 'Outcome unresolved', tone: 'var(--idle)' },
@@ -315,7 +316,24 @@ export function AlertCard({ alert, agents, projects, focused, onAgentScreen = fa
 
         {alert.confirmationPending && <div className="atn-note" role="status">Confirmation queued. It will be sent when the agent can receive it.</div>}
         {alert.confirmationError && <div className="atn-note" role="alert">{alert.confirmationError}</div>}
-        {alert.release && <div className="ag-command-report">
+        {/* Amendment 252: a deployment with an unknown outcome holds the project until you account for it. */}
+        {alert.kind === 'deploy_unaccounted' && alert.release && <div className="ag-command-report">
+          <CommandScope plan={alert.release.plan} />
+          <p>{alert.detail}</p>
+          <div className="atn-actions">
+            <button type="button" className="atn-btn primary" disabled={cmd.busy}
+              title="Run the approved verification against its revision. Passing releases the project's deployments."
+              onClick={() => void cmd.run('Verifying the deployment', () => api(`/api/deployments/${encodeURIComponent(alert.release!.id)}/reconcile`, { method: 'POST', body: { action: 'verify' } }))}>
+              verify now
+            </button>
+            <button type="button" className="atn-btn" disabled={cmd.busy}
+              title="You checked the live service yourself: release the project's deployments. Nothing runs."
+              onClick={() => void cmd.run('Releasing the deployment', () => api(`/api/deployments/${encodeURIComponent(alert.release!.id)}/reconcile`, { method: 'POST', body: { action: 'release' } }))}>
+              I checked it: release
+            </button>
+          </div>
+        </div>}
+        {alert.kind === 'release_approval' && alert.release && <div className="ag-command-report">
           {alert.actionNumber !== undefined && <div>Action #{alert.actionNumber}</div>}
           <CommandScope plan={alert.release.plan} />
           {alert.release.plan.eligible.some((item) => item.stagedPaths) &&

@@ -39,7 +39,6 @@ import {
 import { ActionLookup, Transcript, buildTranscript, replyKeys, replyStates, startFoldedKeys, type ActionDetail } from './transcript.js';
 import { ReadAllButton, toTick } from './readall.js';
 import { Composer } from './composer.js';
-import { AgentCommands } from './AgentCommands.js';
 import { AgentSetup } from './AgentSetup.js';
 import { HelperLock, lockedBy } from './HelperLock.js';
 import { projClass, projectColors } from '../lib/projectColor.js';
@@ -998,10 +997,7 @@ export function AgentScreen() {
         </div>
         <div className="ag-composer-wrap" style={{ height: `${composerH}px` }}>
           {bottomTab === 'terminal' ? <TermPanel agent={agent} /> : bottomTab === 'setup' ? <AgentSetup key={agent.id} agent={agent} /> : lockOf ? (
-            <>
-              <HelperLock orchestrator={lockOf} onOpen={() => openAgent(lockOf)} onUnlock={() => setUnlocked(agent.id)} />
-              <AgentCommands key={agent.id} agent={agent} locked />
-            </>
+            <HelperLock orchestrator={lockOf} onOpen={() => openAgent(lockOf)} onUnlock={() => setUnlocked(agent.id)} />
           ) : (
             <Composer agent={agent} />
           )}

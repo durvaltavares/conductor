@@ -20,9 +20,6 @@ import { api } from '../lib/feed.js';
 import { explain, folderPresent, type Notice } from '../lib/errors.js';
 import type {
   Agent,
-  AgentCommand,
-  CommandPlan,
-  CommandRun,
   HandOffRequest,
   HelperSetup,
   Job,
@@ -58,9 +55,14 @@ export const SLOT_WAIT_TEXT = 'Waiting for a slot: it goes when one frees.';
 
 /** The notice for a sent message: the slot wait when it waits, else `otherwise`. */
 export function sentText(r: SendMessageResponse, otherwise = ''): string {
-  if (r.command) return r.command.state === 'awaiting_approval' ? 'Review the release plan in Needs You.' : `Release request ${r.command.state}. Open Commands for its report.`;
+  if (r.command) return `Release ${r.command.state === 'done' ? 'succeeded' : r.command.state}. Its report is in the transcript.`;
+  // Waiting for the project's command or the job's when-done steps (Amendment 251): it goes once they end.
+  if (r.delivery === 'deferred') return r.waitingFor === 'deployment' ? DEPLOY_WAIT_TEXT : r.waitingFor === 'finish' ? 'Message queued until the when-done steps finish.' : 'Message queued until the running command finishes.';
   return r.delivery === 'queued' ? SLOT_WAIT_TEXT : otherwise;
 }
+
+/** What a message sent during a deployment says (Amendment 251): it waits, and never stops the deployment. */
+export const DEPLOY_WAIT_TEXT = 'Message queued until deployment finishes.';
 
 export function interruptAgent(agentId: string): Promise<unknown> {
   return api(agentPath(agentId, 'interrupt'), { method: 'POST', body: {} });
@@ -269,16 +271,4 @@ export function queueWhenDone(agentId: string, text: string): Promise<{ message:
 /** Cancel a scheduled message, or clear one that failed. */
 export function cancelScheduled(id: string): Promise<unknown> {
   return api(`/api/scheduled/${encodeURIComponent(id)}`, { method: 'DELETE' });
-}
-
-export function previewAgentCommand(agentId: string, command: AgentCommand): Promise<{ plan: CommandPlan; confirmation: string | null }> {
-  return api(agentPath(agentId, 'commands/plan'), { method: 'POST', body: { command } });
-}
-
-export function startAgentCommand(agentId: string, confirmation: string): Promise<CommandRun> {
-  return api(agentPath(agentId, 'commands'), { method: 'POST', body: { confirmation } });
-}
-
-export function readAgentCommand(agentId: string, id: string): Promise<CommandRun | null> {
-  return api(agentPath(agentId, `commands/${encodeURIComponent(id)}`));
 }

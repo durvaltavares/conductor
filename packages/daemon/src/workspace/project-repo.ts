@@ -36,12 +36,13 @@ export const LIVE: ReadonlySet<AgentStatus> = new Set<AgentStatus>(['working', '
  * The project's jobs, read from the store each time they're asked for: `clean_merged`
  * removes jobs between one branch and the next, and each answer must see that.
  */
-function jobsOf(db: Db, projectId: string): BranchJob[] {
+function jobsOf(db: Db, projectId: string, asking?: string): BranchJob[] {
   return jobsForProject(db, projectId).map((job) => ({
     id: job.id,
     branch: job.branch,
     worktreePath: job.worktreePath,
-    live: agentsForJob(db, job.id).some((a) => LIVE.has(a.status)),
+    // The agent a release runs for (Amendment 251) waits on it mid-turn: it is not live against its own release.
+    live: agentsForJob(db, job.id).some((a) => a.id !== asking && LIVE.has(a.status)),
   }));
 }
 
@@ -50,12 +51,12 @@ function jobsOf(db: Db, projectId: string): BranchJob[] {
  * again after `forget()`: a listing asks for every branch, and `clean_merged` removes
  * jobs between one listing and the next.
  */
-function lookupFor(db: Db, project: Project): { lookup: BranchLookup; forget: () => void } {
+function lookupFor(db: Db, project: Project, asking?: string): { lookup: BranchLookup; forget: () => void } {
   let byBranch: Map<string, { jobId: string; live: boolean }> | null = null;
   const lookup: BranchLookup = (branch) => {
     if (!byBranch) {
       byBranch = new Map();
-      for (const job of jobsOf(db, project.id)) {
+      for (const job of jobsOf(db, project.id, asking)) {
         const seen = byBranch.get(job.branch);
         if (!seen || (job.live && !seen.live)) byBranch.set(job.branch, { jobId: job.id, live: job.live });
       }
@@ -89,18 +90,22 @@ function reachedByAll(project: Project, top: string): boolean {
   });
 }
 
-/** The repo of `projectId`, or null for no such project. A path that isn't a repo is openRepo's 400. */
+/**
+ * The repo of `projectId`, or null for no such project. A path that isn't a repo is openRepo's 400.
+ * `asking`: the agent a release runs for (Amendment 251), whose own work is not counted live against it.
+ */
 export async function projectRepo(
   db: Db,
   projectId: string,
   forgetJob: (jobId: string) => Promise<void>,
+  asking?: string,
 ): Promise<BranchRepo | null> {
   const project = getProject(db, projectId);
-  return project ? openOwn(db, project, forgetJob) : null;
+  return project ? openOwn(db, project, forgetJob, asking) : null;
 }
 
 /** The project's own folder, as it always opened: its default branch, its target, its jobs. */
-async function openOwn(db: Db, project: Project, forgetJob: (jobId: string) => Promise<void>): Promise<BranchRepo> {
+async function openOwn(db: Db, project: Project, forgetJob: (jobId: string) => Promise<void>, asking?: string): Promise<BranchRepo> {
   const chosen = readSettings()[branchTargetKey(project.id)] ?? null;
   const defaultBranchSet = defaultBranchIsSet(db, project.id);
   const rootLive = rootLiveOf(db, project);
@@ -108,9 +113,9 @@ async function openOwn(db: Db, project: Project, forgetJob: (jobId: string) => P
     const updated = setDefaultBranch(db, project.id, branch);
     if (updated) hub().broadcast({ type: 'entities', projects: [updated] });
   };
-  const { lookup, forget } = lookupFor(db, project);
+  const { lookup, forget } = lookupFor(db, project, asking);
   const repo = await openRepo(project.id, project.path, project.defaultBranch, lookup, chosen, defaultBranchSet, rootLive, setDefault, {
-    jobs: () => jobsOf(db, project.id),
+    jobs: () => jobsOf(db, project.id, asking),
     forgetJob: async (jobId) => {
       try {
         await forgetJob(jobId);

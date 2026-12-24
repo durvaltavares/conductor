@@ -3178,9 +3178,9 @@ await (async () => {
 
   const screen = src('../agent/agent.tsx');
   check(
-    "the Agent screen shuts the box and locks commands for a helper, and keeps the composer for anyone else",
+    "the Agent screen shuts the box for a helper, with no Commands row (Amendment 251), and keeps the composer for anyone else",
     /const lockOf = lockedBy\(agent, agents, unlocked\);/.test(screen) &&
-      /<TermPanel agent=\{agent\} \/> : bottomTab === 'setup' \? <AgentSetup key=\{agent\.id\} agent=\{agent\} \/> : lockOf \? \(\s*<>\s*<HelperLock orchestrator=\{lockOf\} onOpen=\{\(\) => openAgent\(lockOf\)\} onUnlock=\{\(\) => setUnlocked\(agent\.id\)\} \/>\s*<AgentCommands key=\{agent\.id\} agent=\{agent\} locked \/>\s*<\/>\s*\) : \(\s*<Composer agent=\{agent\} \/>/.test(screen),
+      /<TermPanel agent=\{agent\} \/> : bottomTab === 'setup' \? <AgentSetup key=\{agent\.id\} agent=\{agent\} \/> : lockOf \? \(\s*<HelperLock orchestrator=\{lockOf\} onOpen=\{\(\) => openAgent\(lockOf\)\} onUnlock=\{\(\) => setUnlocked\(agent\.id\)\} \/>\s*\) : \(\s*<Composer agent=\{agent\} \/>/.test(screen),
   );
   check('…open goes to the orchestrator, unlock to this helper', /onOpen=\{\(\) => openAgent\(lockOf\)\}/.test(screen) && /onUnlock=\{\(\) => setUnlocked\(agent\.id\)\}/.test(screen));
   check(
@@ -3991,8 +3991,8 @@ console.log('\n65 · when done: commit, test, merge, push and clean up, per agen
   check('each hint says what it never does, and that it is for worktree jobs only',
     WHEN_DONE_STEPS.every((st) => /never/.test(WHEN_DONE_HINTS[st]) && WHEN_DONE_HINTS[st].endsWith('Worktree jobs only.')) &&
       /never force-pushes/.test(WHEN_DONE_HINTS.push) && /never pushes commits of yours/.test(WHEN_DONE_HINTS.push) && /never removes an unmerged branch, and never removes the agent/.test(WHEN_DONE_HINTS.cleanup));
-  check('the composer: a "when done:" label and the five pills after the guardrails',
-    /<span className="ui-lab">when done:<\/span>\s*\{WHEN_DONE_PILLS\.map\(/.test(composer) && composer.indexOf('when done:</span>') > composer.indexOf('PILLS.map('));
+  check('the composer: a "WHEN DONE, CONDUCTOR WILL →" label and the five pills after the guardrails',
+    /<span className="ui-lab">WHEN DONE, CONDUCTOR WILL →<\/span>\s*\{WHEN_DONE_PILLS\.map\(/.test(composer) && composer.indexOf('CONDUCTOR WILL →</span>') > composer.indexOf('PILLS.map('));
   check('…Test shut with no test command, saying where to set one; any step shut on a job without a worktree of its own, a branch of the project\'s folder too',
     NO_TEST_COMMAND_TITLE === "set a test command on the project's Edit first" &&
       /const ownsFolder = job\?\.isolation === 'worktree';/.test(composer) && !/isolation === 'in_place'/.test(composer) &&

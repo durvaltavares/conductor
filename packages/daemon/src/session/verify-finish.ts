@@ -1,7 +1,9 @@
-import { deploymentKey, type AgentCommand, type CommandPlan, type CommandRun } from '@conductor/shared';
+import { commandDeployment, deploymentKey, type AgentCommand, type CommandPlan, type CommandRun, type WorkerIdentity } from '@conductor/shared';
 import { WorkspaceStore } from '../workspace/store.js';
-import { failedStep, recoverAgentCommands, readCommand, saveCommand } from './agent-commands.js';
-import { recoverReleaseRequests } from './release-requests.js';
+import { commandPause, failedStep, recoverAgentCommands, readCommand, saveCommand } from './agent-commands.js';
+import { recoverReleaseRequests, releaseToolWait } from './release-requests.js';
+import { deployConfigPrint, followDeployments, unaccountedDeployment, workerIdentity } from './deploy-reservation.js';
+import { readSettings } from '../settings.js';
 import { releaseScopeHeaders } from './release-scope.js';
 import { addActionGroup, addActionItem, assignActions, getActionItem, nextAction } from './actions.js';
 /**
@@ -17,7 +19,7 @@ import { addActionGroup, addActionItem, assignActions, getActionItem, nextAction
  */
 
 import { fakeClaudeOutcome } from './verify-turn-fixture.js';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -31,10 +33,11 @@ import { eventLog } from '../eventlog.js';
 import { modelSources } from './models.js';
 import { sdk } from './runner.js';
 import { alerts } from './alerts.js';
-import { cleanedByFinish, finishAlerts, finishJob, NO_TEST_COMMAND, recoverFinishes, runTestCommand, STARTED_AGAIN, stopRunningTests, testEnv } from './finish.js';
+import { cleanedByFinish, finishAlerts, finishJob, NO_TEST_COMMAND, recoverFinishes, runTestCommand, STARTED_AGAIN, stopRunningTests, TEST_TIMEOUT_MS, testEnv } from './finish.js';
 import { DEFAULT_AUTONOMY, getAgent, getJob, insertAgent, insertJob, setAgentAutonomy, setAgentStatus, setJobStatus } from './store.js';
 import { FINISH_WAIT_NOTE, supervisor } from './supervisor.js';
 import { serveCodexGithub } from './backends/codex-github.js';
+import { codexRuntime } from './backends/codex-client.js';
 
 modelSources.gateway = () => Promise.reject(new Error('verify asked the real model API'));
 modelSources.claudeCode = () => Promise.reject(new Error('verify started a real Claude Code'));
@@ -134,6 +137,28 @@ async function main(): Promise<void> {
   git(ROOT, 'commit', '-q', '-m', 'init');
 
   sdk.query = fakeQuery as typeof sdk.query;
+  // No real Codex either (Amendment 251): a fake App Server that records each turn's input, as fakeQuery does Claude's.
+  let codexThreads = 0;
+  codexRuntime.client = async () => ({
+    call: async (method: string, params: Record<string, unknown>) => {
+      if (method === 'account/read') return { account: { type: 'chatgpt' } };
+      if (method === 'model/list') return { data: [{ model: 'fixture', displayName: 'Fixture', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }] };
+      if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: typeof params?.threadId === 'string' ? params.threadId : `th_fake_${++codexThreads}` } };
+      if (method === 'turn/start') {
+        told.push(JSON.stringify(params?.input ?? params));
+        return { turn: { id: `tu_fake_${++codexThreads}` } };
+      }
+      if (method === 'thread/unsubscribe' || method === 'turn/interrupt') return {};
+      throw new Error(`unexpected Codex method ${method}`);
+    },
+    watch: (_threadId: string, on: (m: Record<string, unknown>) => void) => {
+      setTimeout(() => on({ method: 'turn/completed', params: { turn: { status: 'completed' } } }), 20);
+      return () => {};
+    },
+    reply: () => {},
+    rejectRequest: () => {},
+    close: () => {},
+  });
   const app = await build();
   await app.listen({ host: '127.0.0.1', port: PORT });
   const db = openDb();
@@ -539,7 +564,7 @@ async function main(): Promise<void> {
   const launchedMid = launched;
   const firstAnswer = sup.sendMessage('agt_job_msg', 'one more thing, please');
   const secondAnswer = sup.sendMessage('agt_job_msg', 'and another');
-  check('sent while Test runs: taken, not refused', midFinish !== undefined && firstAnswer === 'resumed' && secondAnswer === 'resumed', `${firstAnswer} ${secondAnswer}`);
+  check('sent while Test runs: taken, not refused, and said to wait (Amendment 251)', midFinish !== undefined && firstAnswer === 'deferred' && secondAnswer === 'deferred', `${firstAnswer} ${secondAnswer}`);
   const waitNotes = () => eventsOf('agt_job_msg').filter((e) => e.kind === 'user_text' && e.text === FINISH_WAIT_NOTE).length;
   check('the transcript says it waits for the when-done steps, once', waitNotes() === 1, `${waitNotes()}`);
   await settle(200);
@@ -772,6 +797,15 @@ async function main(): Promise<void> {
   const failedDeploy = await finishCommand('cmd_failure', (await launch('cmd_failure', badDeploy.body.confirmation)).body);
   check('failed deployment preserves worktrees and never runs verification or cleanup', failedDeploy.state === 'failed' &&
     failedDeploy.report.some((line) => line.includes('Pushed and verified')) && !failedDeploy.report.some((line) => line.startsWith('Verify deployment')) && existsSync(commandWorktree('cmd_failure')), JSON.stringify(failedDeploy));
+  // Amendment 252: a deployment that failed after it started holds the project until you account for it.
+  const heldPlan = await proposal('cmd_failure', 'deploy');
+  check('a failed deployment holds the project: the next deployment is refused, naming it', failedDeploy.reservation?.phase === 'uncertain' &&
+    !heldPlan.body.confirmation && (heldPlan.body.plan.reason ?? '').includes(`receipt ${failedDeploy.id}`), JSON.stringify(heldPlan.body.plan.reason));
+  check('and Needs You says so, with the safe next step', alerts().list().some((a) => a.kind === 'deploy_unaccounted' && a.release?.id === failedDeploy.id && /verify it now, or check the live service yourself and release it/.test(a.detail ?? '')));
+  check('an agent cannot account for it itself', (await send('POST', `/api/deployments/${failedDeploy.id}/reconcile`, { action: 'release' }, releaseScopeHeaders('agt_cmd_failure'))).status === 403);
+  const released = await send<CommandRun>('POST', `/api/deployments/${failedDeploy.id}/reconcile`, { action: 'release' });
+  check('you checking it and releasing it frees the project, and says so', released.status === 200 && released.body.reservation?.phase === 'settled' &&
+    released.body.reservation.settled === 'reviewed' && !alerts().list().some((a) => a.kind === 'deploy_unaccounted') && (await proposal('cmd_failure', 'deploy')).body.plan.reason === null, JSON.stringify(released.body).slice(0, 200));
   check('a failed step\'s report keeps the last of what it printed, so it says why', failedDeploy.report.some((line) => /failed \(exit 8\)\. Its last output:\nrelease: on '\(detached\)', not 'main'$/.test(line)), JSON.stringify(failedDeploy.report));
   check('a failed step that printed nothing reads as before', failed.report.some((line) => /failed \(exit 9\)\.$/.test(line)), JSON.stringify(failed.report));
   const noisy = Array.from({ length: 60 }, (_, n) => `\x1b[31mline ${n + 1}\x1b[0m`).join('\n');
@@ -823,10 +857,6 @@ async function main(): Promise<void> {
     if (result.isError) throw new Error(result.content[0]?.text);
     return JSON.parse(result.content[0]!.text) as CommandRun;
   };
-  const allowRelease = (id: string) => setAgentAutonomy(db, `agt_${id}`, {
-    ...DEFAULT_AUTONOMY, release: { finalize: true, deploy: true, cleanup: true },
-  });
-  const decision = (id: string, approve: boolean) => send<CommandRun>('POST', `/api/release-requests/${id}/decide`, { approve });
   const terminal = async (id: string, run: CommandRun) => {
     const done = await until(() => {
       const state = readCommand(db, `agt_${id}`, run.id)?.state;
@@ -839,6 +869,39 @@ async function main(): Promise<void> {
     destination: 'local fixture', command: 'test "$(git rev-parse HEAD)" = "$CONDUCTOR_DEPLOY_REVISION"',
     verify: 'test "$(git rev-parse HEAD)" = "$CONDUCTOR_DEPLOY_REVISION"',
   }) } });
+  // ── Amendment 251: an agent runs its release itself, under four standing grants ─────────────
+  const deployLog = join(SCRATCH, 'deploys.log');
+  const verifyLog = join(SCRATCH, 'verifies.log');
+  const gate = join(SCRATCH, 'deploy.gate');
+  const countLines = (file: string) => existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).length : 0;
+  const deployment = (o: { hold?: boolean; verify?: string } = {}) => send('PATCH', '/api/settings', { settings: { [key]: JSON.stringify({
+    destination: 'local fixture',
+    command: `${o.hold ? `while [ ! -f ${gate} ]; do sleep 0.05; done; ` : ''}echo "$CONDUCTOR_DEPLOY_REVISION" >> ${deployLog} && test "$(git rev-parse HEAD)" = "$CONDUCTOR_DEPLOY_REVISION"`,
+    verify: o.verify ?? `echo "$CONDUCTOR_DEPLOY_REVISION" >> ${verifyLog} && test "$(git rev-parse HEAD)" = "$CONDUCTOR_DEPLOY_REVISION"`,
+  }) } });
+  const resetLogs = () => { for (const f of [deployLog, verifyLog, gate]) rmSync(f, { force: true }); };
+  const PUSH_RULE = 'Bash(git push:*)';
+  /** What a release tool answers: the run, with `succeeded` for done and, while running, how to follow it. */
+  type ToolRun = { id: string; state: string; next?: string; report: string[] };
+  const grant = (id: string, provider: 'claude' | 'codex', on: { merge?: boolean; push?: boolean; deploy?: boolean; cleanup?: boolean }) =>
+    setAgentAutonomy(db, `agt_${id}`, {
+      ...DEFAULT_AUTONOMY,
+      ...(provider === 'codex' ? { ...(on.push ? { allowGithub: true } : {}), allowNetwork: true } : { disallowedTools: on.push ? [] : [PUSH_RULE] }),
+      release: { ...(on.merge ? { finalize: true } : {}), ...(on.deploy ? { deploy: true } : {}), ...(on.cleanup ? { cleanup: true } : {}) },
+    } as Autonomy);
+  const ALL = { merge: true, push: true, deploy: true, cleanup: true };
+  const working = (id: string) => { setAgentStatus(db, `agt_${id}`, 'working'); setJobStatus(db, id, 'working'); };
+  const account = (id: string, action: 'verify' | 'release') => send<CommandRun>('POST', `/api/deployments/${id}/reconcile`, { action });
+  const noApproval = () => alerts().list().every((alert) => !alert.release && alert.kind !== 'release_approval');
+  const toldOf = (text: string) => told.filter((t) => t.includes(text)).length;
+  const runOf = (agentId: string) => {
+    const row = db.prepare('SELECT id FROM release_requests WHERE agent_id = ? ORDER BY rowid DESC LIMIT 1').get(agentId);
+    return row ? readCommand(db, agentId, String(row.id)) : null;
+  };
+  const reportsOf = (agentId: string, runId: string) => eventLog().forAgent(agentId)
+    .filter((e) => e.payload.kind === 'user_text' && e.payload.synthetic === true && e.payload.text.includes(runId)).length;
+  await deployment();
+
   for (const provider of ['claude', 'codex'] as const) {
     const id = `release_${provider}`;
     const agentId = `agt_${id}`;
@@ -847,128 +910,326 @@ async function main(): Promise<void> {
       jsonrpc: '2.0', id: 1, method: 'tools/list',
     });
     check(`${provider} discovers all five scoped tools`, listed.body.result.tools.filter((tool) => tool.name.startsWith('command_')).length === 5);
-    setAgentAutonomy(db, agentId, { ...DEFAULT_AUTONOMY, ...(provider === 'codex' ? { allowGithub: true, allowNetwork: true } : {}) });
-    check(`${provider} needs explicit release permission`, (await requestTool(id, 'command_finalize')).content[0]!.text.includes('Allow Finalize'));
-    allowRelease(id);
+    grant(id, provider, {});
+    const before = commandOrigin();
+    const allOff = await requestTool(id, 'command_finalize', { push: true, deploy: true, cleanup: true });
+    check(`${provider}: with every grant off nothing runs, and each missing switch is named`, allOff.isError === true &&
+      ['Allow Branch Merges by Agents', 'Allow GitHub Push by Agents', 'Allow Production Deployments by Agents', 'Allow Safe Cleanup by Agents'].every((n) => allOff.content[0]!.text.includes(n)) &&
+      commandOrigin() === before && existsSync(commandWorktree(id)), allOff.content[0]?.text);
     check(`${provider} refuses model-supplied consent or script`, !!(await requestTool(id, 'command_finalize', { approved: true, script: 'exit 0' })).isError);
+    grant(id, provider, ALL);
     const group = addActionGroup(db, commandProject, `Release ${provider}`);
     const item = addActionItem(db, group.id, { name: 'Release the fixture' });
     assignActions(db, agentId, { itemId: item.id });
     nextAction(db, agentId);
-    setAgentStatus(db, agentId, 'working');
-    setJobStatus(db, id, 'working');
-    const before = commandOrigin();
-    const previewOnly = await submitRelease(id, 'command_preview_cleanup') as unknown as CommandPlan;
-    check(`${provider} preview creates no release receipt and preserves unmerged work`, previewOnly.skipped.length === 1 &&
-      (await requestTool(id, 'command_status')).isError === true && commandOrigin() === before);
-    const pending = await submitRelease(id, 'command_finalize', { deploy: true, cleanup: true });
-    const duplicate = await submitRelease(id, 'command_finalize', { deploy: true, cleanup: true });
-    check(`${provider} duplicate calls return one plan in Needs You`, pending.state === 'awaiting_approval' && duplicate.id === pending.id &&
-      alerts().list().some((alert) => alert.release?.id === pending.id) && getActionItem(db, item.id)?.release?.id === pending.id);
-    check(`${provider} waits to advance or close its Action`, !!(await requestTool(id, 'action_next')).isError &&
-      !!(await requestTool(id, 'action_close', { number: item.number, summary: 'premature' })).isError);
-    const approved = await decision(pending.id, true);
-    await settle(650);
-    check(`${provider} approval queues without touching live work; cannot be replayed`, approved.body.state === 'queued' &&
-      (await decision(pending.id, true)).status === 409 && commandOrigin() === before && existsSync(commandWorktree(id)));
+    working(id);
+    resetLogs();
+    const ran = await submitRelease(id, 'command_finalize', { push: true, deploy: true, cleanup: true }) as unknown as ToolRun;
+    const run = readCommand(db, agentId, ran.id)!;
+    check(`${provider}: asked mid-turn, it merges, pushes, deploys and verifies at once, and answers with the result`, ran.state === 'succeeded' && run.state === 'done' &&
+      run.report.some((line) => line.startsWith('Pushed and verified')) && run.report.some((line) => line.startsWith('Verify deployment') && line.endsWith('passed.')) &&
+      commandOrigin() === git(commandRoot, 'rev-parse', 'main') && getJob(db, id) !== undefined && getAgent(db, agentId) !== undefined, JSON.stringify(run));
+    check(`${provider}: and its cleanup keeps the worktree it is still working in, saying so`, existsSync(commandWorktree(id)) &&
+      run.report.includes(`Preserved conductor/${id}: its agent is still working in it. Clean it up once it is idle.`), JSON.stringify(run.report));
+    check(`${provider}: with every finish toggle off, no approval anywhere, one deployment and one verification`, noApproval() && countLines(deployLog) === 1 && countLines(verifyLog) === 1 &&
+      !getAgent(db, agentId)?.autonomy.whenDone);
+    check(`${provider}: one report, in its transcript and its Action, naming who ran it`, reportsOf(agentId, run.id) === 1 &&
+      eventLog().forAgent(agentId).some((e) => e.payload.kind === 'user_text' && e.payload.text.includes(`by developer: succeeded`)) &&
+      getActionItem(db, item.id)?.release?.state === 'done' && (await requestTool('cmd_one', 'command_status', { id: run.id })).isError === true);
     setAgentStatus(db, agentId, 'done');
     setJobStatus(db, id, 'done');
-    const ran = await terminal(id, pending);
-    check(`${provider} finalizes, verifies origin, deploys, verifies and cleans the exact worktree`, ran.state === 'done' &&
-      ran.report.some((line) => line.startsWith('Pushed and verified')) && ran.report.some((line) => line.startsWith('Verify deployment') && line.endsWith('passed.')) &&
-      ran.report.some((line) => line.startsWith('Removed refs/heads/')) && commandOrigin() === git(commandRoot, 'rev-parse', 'main') &&
-      !existsSync(commandWorktree(id)) && keptCommand(id), JSON.stringify(ran));
-    check(`${provider} report is in the originating transcript and Action only`,
-      eventLog().forAgent(agentId).some((event) => event.payload.kind === 'user_text' && event.payload.text.includes(ran.id)) &&
-      getActionItem(db, item.id)?.release?.state === 'done' && (await requestTool('cmd_one', 'command_status', { id: ran.id })).isError === true &&
-      (await requestTool(id, 'command_status', { id: ran.id }, 'cmd_one')).isError === true);
   }
 
-  // Amendment 249: an agent you let run releases autonomously asks no one, as a typed /release does.
-  owned('release_auto');
-  const setAuto = (on: boolean) => send<{ autonomy: { releaseAutonomous?: boolean } }>('POST', '/api/agents/agt_release_auto/autonomy', { autonomy: { releaseAutonomous: on } });
-  allowRelease('release_auto');
-  const autoOn = await setAuto(true);
-  check('Run releases autonomously is kept as the agent\'s, beside its release permissions', autoOn.status === 200 && autoOn.body.autonomy.releaseAutonomous === true &&
-    getAgent(db, 'agt_release_auto')?.autonomy.release?.deploy === true, JSON.stringify(autoOn.body));
-  const auto = await submitRelease('release_auto', 'command_finalize');
-  check('with it on, an agent\'s own release request is queued, with nothing in Needs You', auto.state === 'queued' &&
-    !alerts().list().some((alert) => alert.release?.id === auto.id), JSON.stringify(auto));
-  const autoDone = await terminal('release_auto', auto);
-  check('and runs by itself once its turn has ended', autoDone.state === 'done' && autoDone.report.some((line) => line.startsWith('Pushed and verified')), JSON.stringify(autoDone));
-  const autoOff = await setAuto(false);
-  check('turned off, it is not stored at all, and the release permissions stay', autoOff.status === 200 && !('releaseAutonomous' in autoOff.body.autonomy) &&
-    getAgent(db, 'agt_release_auto')?.autonomy.release?.deploy === true);
+  console.log('\nEach grant on its own (Amendment 251)');
+  owned('grant_merge');
+  grant('grant_merge', 'claude', { merge: true });
+  const mergeOnly = readCommand(db, 'agt_grant_merge', (await submitRelease('grant_merge', 'command_finalize')).id)!;
+  check('merge alone: merged into the target, not pushed, nothing deployed or deleted', mergeOnly.state === 'done' && gitOk(commandRoot, 'show', 'main:grant_merge.txt') &&
+    !gitOk(commandBare, 'show', 'refs/heads/main:grant_merge.txt') && mergeOnly.report.some((l) => /Not pushed: no push was asked for\./.test(l)) && existsSync(commandWorktree('grant_merge')), JSON.stringify(mergeOnly.report));
+  owned('grant_nopush');
+  const unpushed = commandOrigin();
+  grant('grant_nopush', 'claude', { merge: true });
+  const noPush = await requestTool('grant_nopush', 'command_finalize', { push: true });
+  check('a push asked for without the push grant is refused, naming it, and nothing is merged', noPush.isError === true && noPush.content[0]!.text.includes('"Allow GitHub Push by Agents"') &&
+    !noPush.content[0]!.text.includes('Branch Merges') && !gitOk(commandRoot, 'show', 'main:grant_nopush.txt') && commandOrigin() === unpushed);
+  check('and the push grant is what lets a Claude agent push at all: its git push guardrail', getAgent(db, 'agt_grant_nopush')!.autonomy.disallowedTools.includes(PUSH_RULE));
+  // grant_merge's merge is local only: push it under its own grant, so the target and origin agree again.
+  grant('grant_merge', 'claude', { merge: true, push: true });
+  git(commandRoot, 'push', '-q', 'origin', 'main');
+  owned('grant_deploy');
+  grant('grant_deploy', 'codex', { deploy: true });
+  resetLogs();
+  const deployOnly = readCommand(db, 'agt_grant_deploy', (await submitRelease('grant_deploy', 'command_deploy')).id)!;
+  check('deploy alone: the published revision, with no merge or push grant', deployOnly.state === 'done' && countLines(deployLog) === 1 && countLines(verifyLog) === 1 &&
+    !deployOnly.report.some((l) => /Merged|Pushed/.test(l)), JSON.stringify(deployOnly.report));
+  const noMerge = await requestTool('grant_deploy', 'command_finalize', { deploy: true });
+  check('deploying with a merge first needs the merge grant: refused, naming it, nothing deployed', noMerge.isError === true && noMerge.content[0]!.text.includes('"Allow Branch Merges by Agents"') && countLines(deployLog) === 1);
+  owned('grant_clean');
+  grant('grant_clean', 'claude', { merge: true, push: true });
+  await submitRelease('grant_clean', 'command_finalize', { push: true });
+  const noClean = await requestTool('grant_clean', 'command_safe_cleanup');
+  check('cleanup without its grant is refused, naming it, and the worktree stays', noClean.isError === true && noClean.content[0]!.text.includes('"Allow Safe Cleanup by Agents"') && existsSync(commandWorktree('grant_clean')));
+  grant('grant_clean', 'claude', { cleanup: true });
+  const cleaned2 = readCommand(db, 'agt_grant_clean', (await submitRelease('grant_clean', 'command_safe_cleanup')).id)!;
+  check('cleanup alone, with only its grant, removes the merged branch and its clean worktree', cleaned2.state === 'done' && !existsSync(commandWorktree('grant_clean')) && keptCommand('grant_clean'), JSON.stringify(cleaned2.report));
+  owned('grant_legacy');
+  setAgentAutonomy(db, 'agt_grant_legacy', { ...DEFAULT_AUTONOMY, disallowedTools: [PUSH_RULE], releaseAutonomous: true } as unknown as Autonomy);
+  const legacy = await requestTool('grant_legacy', 'command_finalize');
+  check('the old "Run releases autonomously" flag alone grants nothing', legacy.isError === true && legacy.content[0]!.text.includes('Allow Branch Merges by Agents'));
+  const parsed = await send<{ autonomy: Autonomy }>('POST', '/api/agents/agt_grant_legacy/autonomy', { autonomy: { releaseAutonomous: true } });
+  check('and it is not even kept', parsed.status === 200 && !('releaseAutonomous' in parsed.body.autonomy), JSON.stringify(parsed.body));
 
-  owned('release_intent');
-  allowRelease('release_intent');
-  const releaseMessage = { text: '/release finalize', releaseRequestId: '01'.repeat(16) };
-  const direct = await send<{ command: CommandRun }>('POST', '/api/agents/agt_release_intent/message', releaseMessage);
-  check('the exact direct chat intent queues a clean scoped plan without asking again', direct.body.command.state === 'queued');
-  const directDone = await terminal('release_intent', direct.body.command);
-  const replay = await send<{ command: CommandRun }>('POST', '/api/agents/agt_release_intent/message', releaseMessage);
-  check('an exact user-message replay returns the original receipt', directDone.state === 'done' &&
-    replay.body.command.id === directDone.id && replay.body.command.state === 'done');
-  setAgentStatus(db, 'agt_release_intent', 'working');
-  setJobStatus(db, 'release_intent', 'working');
-  const liveCleanup = await submitRelease('release_intent', 'command_safe_cleanup');
-  await decision(liveCleanup.id, true);
-  await settle(600);
-  check('standalone cleanup can be requested while working but cannot remove a live worktree',
-    readCommand(db, 'agt_release_intent', liveCleanup.id)?.state === 'queued' && existsSync(commandWorktree('release_intent')));
-  setAgentStatus(db, 'agt_release_intent', 'done');
-  setJobStatus(db, 'release_intent', 'done');
-  check('settling a scoped cleanup deletes only the confirmed disposable checkout',
-    (await terminal('release_intent', liveCleanup)).state === 'done' && !existsSync(commandWorktree('release_intent')) &&
-    keptCommand('release_intent'));
+  owned('grant_staged');
+  grant('grant_staged', 'claude', { merge: true, push: true });
+  writeFileSync(join(commandWorktree('grant_staged'), 'review.txt'), 'my own staged change\n');
+  git(commandWorktree('grant_staged'), 'add', '--', 'review.txt');
+  const staged = readCommand(db, 'agt_grant_staged', (await submitRelease('grant_staged', 'command_finalize', { push: true })).id)!;
+  check('the agent\'s own staged change is committed and merged with no approval', staged.state === 'done' && gitOk(commandRoot, 'show', 'main:review.txt') && noApproval(), JSON.stringify(staged.report));
+
+  owned('grant_build');
+  grant('grant_build', 'codex', ALL);
+  await setCommandTest('exit 9');
+  const failedBuild = readCommand(db, 'agt_grant_build', (await submitRelease('grant_build', 'command_finalize', { push: true })).id)!;
+  await setCommandTest(null);
+  check('a failed build stops it: nothing merged or pushed, the worktree kept', failedBuild.state === 'failed' && !gitOk(commandRoot, 'show', 'main:grant_build.txt') && existsSync(commandWorktree('grant_build')), JSON.stringify(failedBuild.report));
 
   owned('release_readonly', 'reviewer');
-  allowRelease('release_readonly');
+  grant('release_readonly', 'claude', ALL);
   check('a release permission cannot grant write access to a reader',
     (await requestTool('release_readonly', 'command_finalize')).content[0]!.text.includes('read-only'));
   owned('release_helper');
-  allowRelease('release_helper');
-  db.prepare('UPDATE agents SET parent_id = ? WHERE id = ?').run('agt_release_intent', 'agt_release_helper');
+  grant('release_helper', 'claude', ALL);
+  db.prepare('UPDATE agents SET parent_id = ? WHERE id = ?').run('agt_release_claude', 'agt_release_helper');
   check('a helper cannot borrow release authority',
     (await requestTool('release_helper', 'command_finalize')).content[0]!.text.includes('owner of an exclusive job'));
 
+  console.log('\nMessages and agents while a deployment runs (Amendment 251, was #31)');
+  const otherProjectAgent = 'agt_job_msg';
+  for (const provider of ['claude', 'codex'] as const) {
+    const id = `defer_${provider}`;
+    const second = `defer_${provider}_2`;
+    owned(id, 'developer', provider);
+    owned(second, 'developer', provider);
+    // Each has a session, as any agent that has worked does, so a message to it resumes it.
+    for (const a of [id, second]) db.prepare('UPDATE agents SET sdk_session_id = ? WHERE id = ?').run(`sess_${a}`, `agt_${a}`);
+    grant(id, provider, ALL);
+    working(id);
+    resetLogs();
+    await deployment({ hold: true });
+    const holds: Partial<Record<'checkout' | 'verify', { reached: boolean; go: () => void }>> = {};
+    const holdAt = (point: 'checkout' | 'verify') => { let go!: () => void; const gone = new Promise<void>((r) => { go = r; }); holds[point] = { reached: false, go }; return gone; };
+    const gones = { checkout: holdAt('checkout'), verify: holdAt('verify') };
+    commandPause.at = async (point) => { const h = holds[point]; if (!h) return; h.reached = true; await gones[point]; };
+    const pending = submitRelease(id, 'command_finalize', { push: true, deploy: true, cleanup: true });
+    const say = async (agent: string, text: string) => (await send<{ delivery: string; waitingFor?: string }>('POST', `/api/agents/${agent}/message`, { text })).body;
+    await until(() => holds.checkout?.reached === true);
+    const atCheckout = await say(`agt_${id}`, `${id} first: how is it going?`);
+    const launch2 = await say(`agt_${second}`, `${second} please start`);
+    const elsewhere = await say(otherProjectAgent, `${id} for another project`);
+    holds.checkout!.go();
+    await until(() => runOf(`agt_${id}`)?.deployStarted === true);
+    await settle(150);
+    const duringDeploy = await say(`agt_${id}`, `${id} second: still deploying?`);
+    writeFileSync(gate, '');
+    await until(() => holds.verify?.reached === true);
+    const beforeVerify = await say(`agt_${id}`, `${id} third: verifying?`);
+    check(`${provider}: no message during it is delivered yet, and none stopped it`, toldOf(`${id} first`) === 0 && toldOf(`${id} second`) === 0 && toldOf(`${id} third`) === 0 && toldOf(`${second} please start`) === 0);
+    holds.verify!.go();
+    const ended = await pending as unknown as ToolRun;
+    commandPause.at = undefined;
+    check(`${provider}: messages at checkout, during the deploy and before verification say they wait for the deployment`,
+      [atCheckout, duringDeploy, beforeVerify, launch2].every((r) => r.delivery === 'deferred' && r.waitingFor === 'deployment'), JSON.stringify([atCheckout, duringDeploy, beforeVerify, launch2]));
+    check(`${provider}: another project's agent is not held at all`, elsewhere.delivery !== 'deferred', JSON.stringify(elsewhere));
+    check(`${provider}: the release ran through once: one deployment, one verification, no approval, one report`, ended.state === 'succeeded' && countLines(deployLog) === 1 && countLines(verifyLog) === 1 &&
+      noApproval() && reportsOf(`agt_${id}`, ended.id) === 1, JSON.stringify(ended));
+    await until(() => toldOf(`${id} third`) === 1 && toldOf(`${second} please start`) === 1, 10_000);
+    await settle(200);
+    const order = [`${id} first`, `${id} second`, `${id} third`].map((t) => told.findIndex((x) => x.includes(t)));
+    check(`${provider}: after it, each message arrives once, in order, and the second agent starts once`,
+      [`${id} first`, `${id} second`, `${id} third`, `${second} please start`].every((t) => toldOf(t) === 1) && order[0]! < order[1]! && order[1]! < order[2]!, JSON.stringify(order));
+    const kept = readCommand(db, `agt_${id}`, ended.id)!;
+    check(`${provider}: the worktree an agent was waiting to work in is kept, and says why`, existsSync(commandWorktree(id)) &&
+      kept.report.some((l) => l === `Preserved conductor/${id}: an agent is waiting to work in it.`), JSON.stringify(kept.report));
+    await deployment();
+    setAgentStatus(db, `agt_${id}`, 'done');
+    setJobStatus(db, id, 'done');
+  }
+
+  console.log('\nRevocation, failed verification, restart and old approvals (Amendment 251)');
+  owned('revoke');
+  grant('revoke', 'claude', ALL);
+  working('revoke');
+  resetLogs();
+  await deployment({ hold: true });
+  const revoking = submitRelease('revoke', 'command_finalize', { push: true, deploy: true });
+  await until(() => runOf('agt_revoke')?.deployStarted === true);
+  grant('revoke', 'claude', { merge: true, push: true });
+  writeFileSync(gate, '');
+  const revoked = readCommand(db, 'agt_revoke', (await revoking).id)!;
+  check('a grant turned off mid-run stops it at the next step: deployed once, not verified, and it says so', revoked.state === 'failed' && countLines(deployLog) === 1 && countLines(verifyLog) === 0 &&
+    revoked.report.some((l) => l.includes('"Allow Production Deployments by Agents"')) &&
+    revoked.report.some((l) => l === 'Deployed, but verification did not complete. Check the live revision before you retry.'), JSON.stringify(revoked.report));
+  check('and it holds the project until accounted for (Amendment 252)', revoked.reservation?.phase === 'uncertain' && unaccountedDeployment(db, commandProject)?.id === revoked.id);
+  await account(revoked.id, 'release');
+  await deployment();
+
   owned('release_badverify');
-  allowRelease('release_badverify');
-  await send('PATCH', '/api/settings', { settings: { [key]: JSON.stringify({
-    destination: 'local fixture', command: 'test -n "$CONDUCTOR_DEPLOY_REVISION"', verify: 'exit 5',
-  }) } });
-  const badVerify = await submitRelease('release_badverify', 'command_finalize', { deploy: true, cleanup: true });
-  owned('release_competing');
-  const competing = await proposal('release_competing', 'finalize');
-  check('a user-operated command cannot start a second workflow while the project has a release plan',
-    Boolean(competing.body.confirmation) && (await launch('release_competing', competing.body.confirmation)).status === 409);
-  await decision(badVerify.id, true);
-  const badResult = await terminal('release_badverify', badVerify);
-  check('failed deployment verification stops the sequence before cleanup', badResult.state === 'failed' &&
-    badResult.report.some((line) => line.includes('Verify deployment') && line.includes('exit 5')) &&
-    existsSync(commandWorktree('release_badverify')));
+  grant('release_badverify', 'codex', ALL);
+  await deployment({ verify: 'exit 5' });
+  const badResult = readCommand(db, 'agt_release_badverify', (await submitRelease('release_badverify', 'command_finalize', { deploy: true, cleanup: true })).id)!;
+  check('failed deployment verification stops the sequence before cleanup, and says it deployed', badResult.state === 'failed' &&
+    badResult.report.some((line) => line.includes('Verify deployment') && line.includes('exit 5')) && existsSync(commandWorktree('release_badverify')) &&
+    badResult.report.some((l) => l.startsWith('Deployed, but verification did not complete.')), JSON.stringify(badResult.report));
+  await account(badResult.id, 'release');
+  await deployment();
+
+  owned('release_restart');
+  grant('release_restart', 'claude', ALL);
+  const receipt = (rid: string, state: string, run: CommandRun) => {
+    saveCommand(db, 'agt_release_restart', commandProject, run);
+    db.prepare(`INSERT INTO release_requests (id, agent_id, job_id, project_id, scope_hash, source, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(rid, 'agt_release_restart', 'release_restart', commandProject, rid, rid, state, Date.now());
+  };
+  const plan = (command: AgentCommand): CommandPlan => ({ command, target: 'main', targetHead: commandOrigin(), destination: command === 'deploy' ? 'local fixture' : null, eligible: [], skipped: [], reason: null });
+  resetLogs();
+  receipt('legacy-awaiting', 'awaiting_approval', { id: 'legacy-awaiting', plan: plan('finalize-deploy'), state: 'awaiting_approval', current: null, report: [] });
+  recoverAgentCommands(db);
+  recoverReleaseRequests(db);
+  const oldApproval = readCommand(db, 'agt_release_restart', 'legacy-awaiting')!;
+  check('an approval from before is never run: ended at restart, and approving it now is refused', oldApproval.state === 'interrupted' &&
+    oldApproval.report.some((l) => l.startsWith('Not run: release approvals were replaced by agent permissions')) &&
+    (await send('POST', '/api/release-requests/legacy-awaiting/decide', { approve: true })).status === 409 && countLines(deployLog) === 0, JSON.stringify(oldApproval.report));
+  receipt('restart-mid-deploy', 'running', { id: 'restart-mid-deploy', plan: plan('deploy'), state: 'running', current: 'Deploy to local fixture', report: [], deployStarted: true });
+  recoverAgentCommands(db);
+  recoverReleaseRequests(db);
+  const afterRestart = readCommand(db, 'agt_release_restart', 'restart-mid-deploy')!;
+  check('a restart mid-deployment marks it interrupted, says it may have deployed, and runs nothing again', afterRestart.state === 'interrupted' &&
+    afterRestart.report.some((l) => l.includes('may have changed the live service')) && countLines(deployLog) === 0, JSON.stringify(afterRestart.report));
+
+  console.log('\nOne deployment per project across restarts (Amendment 252)');
+  {
+    const currentPrint = () => deployConfigPrint(commandDeployment(readSettings()[key])!);
+    const reserve = (id: string, agentId: string, o: { phase?: 'deploying' | 'verifying' | 'uncertain'; worker?: WorkerIdentity; state?: CommandRun['state']; config?: string } = {}) =>
+      saveCommand(db, agentId, commandProject, {
+        id, plan: { command: 'deploy', target: 'main', targetHead: commandOrigin(), destination: 'local fixture', eligible: [], skipped: [], reason: null },
+        state: o.state ?? 'running', current: 'Deploy to local fixture', report: [], deployStarted: true,
+        reservation: { revision: commandOrigin(), destination: 'local fixture', phase: o.phase ?? 'deploying', since: new Date().toISOString(),
+          config: o.config ?? currentPrint(), ...(o.worker ? { worker: o.worker } : {}) },
+      });
+    const otherProject = String(db.prepare('SELECT id FROM projects WHERE id != ? LIMIT 1').get(commandProject)?.id);
+    owned('reserve_a');
+    grant('reserve_a', 'claude', ALL);
+    owned('reserve_b', 'developer', 'codex');
+    grant('reserve_b', 'codex', ALL);
+    await deployment();
+    resetLogs();
+
+    const orphan = spawn('sleep', ['1.5'], { detached: true, stdio: 'ignore' });
+    let orphanEnd: { code: number | null; signal: NodeJS.Signals | null } | null = null;
+    orphan.on('exit', (code, signal) => { orphanEnd = { code, signal }; });
+    const orphanWorker = workerIdentity(orphan.pid!)!;
+    reserve('orphan-run', 'agt_reserve_a', { worker: orphanWorker });
+    recoverAgentCommands(db);
+    const followed = readCommand(db, 'agt_reserve_a', 'orphan-run')!;
+    check('a hard restart with the deployment\'s process still running follows it: still running, never run again', followed.state === 'running' &&
+      /Following the deployment still running after a restart \(process \d+\)/.test(followed.current ?? '') && countLines(deployLog) === 0, JSON.stringify(followed));
+    const second = await requestTool('reserve_b', 'command_deploy');
+    check('meanwhile a second deployment, by another agent in another checkout on the other provider, is refused, naming the first', second.isError === true &&
+      second.content[0]!.text.includes('receipt orphan-run') && countLines(deployLog) === 0, second.content[0]?.text);
+    check('another project is not held', unaccountedDeployment(db, otherProject) === null);
+    const stopFollowing = followDeployments(db, () => false, 100);
+    await until(() => readCommand(db, 'agt_reserve_a', 'orphan-run')?.reservation?.phase === 'settled', 15_000);
+    stopFollowing();
+    const after = readCommand(db, 'agt_reserve_a', 'orphan-run')!;
+    check('when its process ends it is verified with the approved check, once, and the project is free again', after.reservation?.settled === 'verified' &&
+      after.state === 'interrupted' && countLines(verifyLog) === 1 && countLines(deployLog) === 0 && unaccountedDeployment(db, commandProject) === null, JSON.stringify(after.report));
+    await until(() => orphanEnd !== null, 5_000);
+    check('its process was never signalled: it ended by itself', (orphanEnd as { code: number | null; signal: NodeJS.Signals | null } | null)?.signal === null && (orphanEnd as { code: number | null } | null)?.code === 0, JSON.stringify(orphanEnd));
+    const freed = readCommand(db, 'agt_reserve_b', (await submitRelease('reserve_b', 'command_deploy')).id)!;
+    check('then the other agent\'s deployment goes, once', freed.state === 'done' && countLines(deployLog) === 1 && freed.reservation?.settled === 'completed', JSON.stringify(freed.report));
+
+    const me = workerIdentity(process.pid)!;
+    reserve('reused-run', 'agt_reserve_a', { worker: { ...me, start: 'not-the-same-start' } });
+    recoverAgentCommands(db);
+    const reused = readCommand(db, 'agt_reserve_a', 'reused-run')!;
+    check('a pid now held by another process is not the deployment: not followed, its outcome unknown, nothing signalled', reused.state === 'interrupted' &&
+      reused.reservation?.phase === 'uncertain' && workerIdentity(process.pid) !== null, JSON.stringify(reused.reservation));
+    check('and it holds the project, with a card in Needs You', unaccountedDeployment(db, commandProject)?.id === 'reused-run' && alerts().list().some((a) => a.kind === 'deploy_unaccounted' && a.release?.id === 'reused-run'));
+    const reusedOk = await account('reused-run', 'verify');
+    check('verify now runs the approved check and, passing, frees it', reusedOk.status === 200 && reusedOk.body.reservation?.settled === 'verified' && unaccountedDeployment(db, commandProject) === null);
+
+    reserve('unrecorded-run', 'agt_reserve_a');
+    recoverAgentCommands(db);
+    check('a worker that ended before it was recorded is not taken as finished: its outcome is unknown', readCommand(db, 'agt_reserve_a', 'unrecorded-run')?.reservation?.phase === 'uncertain');
+    const stopAgain = followDeployments(db, () => false, 100);
+    await until(() => readCommand(db, 'agt_reserve_a', 'unrecorded-run')?.reservation?.phase === 'settled', 10_000);
+    stopAgain();
+    check('a start verifies it with the approved check, and frees the project when it passes', readCommand(db, 'agt_reserve_a', 'unrecorded-run')?.reservation?.settled === 'verified');
+
+    const marker = join(SCRATCH, 'remote-done');
+    rmSync(marker, { force: true });
+    await deployment({ verify: `test -f ${marker}` });
+    const leader = spawn('sh', ['-c', `setsid sh -c 'sleep 1.2; touch ${marker}' >/dev/null 2>&1 & sleep 0.3`], { detached: true, stdio: 'ignore' });
+    const leaderWorker = workerIdentity(leader.pid!)!;
+    await until(() => workerIdentity(leader.pid!)?.start !== leaderWorker.start, 5_000);
+    reserve('detached-run', 'agt_reserve_a', { worker: leaderWorker });
+    recoverAgentCommands(db);
+    const stopDetached = followDeployments(db, () => false, 100);
+    await until(() => readCommand(db, 'agt_reserve_a', 'detached-run')?.report.some((l) => /did not pass|Verified/.test(l)) === true, 10_000);
+    stopDetached();
+    const early = readCommand(db, 'agt_reserve_a', 'detached-run')!;
+    check('a detached deployment that outlives its process is not taken as done: verification fails while it still works, and the project stays held', early.reservation?.phase === 'uncertain' &&
+      early.report.some((l) => /did not pass/.test(l)) && unaccountedDeployment(db, commandProject)?.id === 'detached-run', JSON.stringify(early.report));
+    await until(() => existsSync(marker), 5_000);
+    const late = await account('detached-run', 'verify');
+    check('once it has finished, verify now passes and frees the project', late.status === 200 && late.body.reservation?.settled === 'verified');
+
+    reserve('changed-run', 'agt_reserve_a', { state: 'interrupted', phase: 'uncertain', config: 'an-older-configuration' });
+    const changed = await account('changed-run', 'verify');
+    check('a changed deployment configuration is never used to verify: you are asked to check it yourself', changed.status === 409 && /configuration changed/.test(JSON.stringify(changed.body)));
+    check('and releasing it after your review frees the project', (await account('changed-run', 'release')).body.reservation?.settled === 'reviewed' && unaccountedDeployment(db, commandProject) === null);
+
+    saveCommand(db, 'agt_reserve_a', commandProject, { id: 'old-record', plan: { command: 'deploy', target: 'main', targetHead: commandOrigin(), destination: 'local fixture', eligible: [], skipped: [], reason: null }, state: 'running', current: 'Deploying', report: [] });
+    recoverAgentCommands(db);
+    check('an older record, with no reservation, is interrupted as before and holds nothing', readCommand(db, 'agt_reserve_a', 'old-record')?.state === 'interrupted' && unaccountedDeployment(db, commandProject) === null);
+    await deployment();
+  }
+
+  console.log('\nWhen done stays Conductor\'s, and never repeats what an agent did (Amendment 251)');
+  owned('dedupe');
+  grant('dedupe', 'claude', { merge: true, push: true });
+  const pushed = readCommand(db, 'agt_dedupe', (await submitRelease('dedupe', 'command_finalize', { push: true })).id)!;
+  const atOrigin = commandOrigin();
+  setAgentAutonomy(db, 'agt_dedupe', { ...getAgent(db, 'agt_dedupe')!.autonomy, whenDone: { merge: true, push: true } });
+  const finished = await finishJob(db, 'dedupe', async () => {});
+  check('a finish after the agent merged and pushed merges and pushes nothing again', pushed.state === 'done' && commandOrigin() === atOrigin &&
+    !JSON.stringify(finished).includes('"failed"'), JSON.stringify(finished).slice(0, 300));
+  owned('finish_only');
+  setAgentAutonomy(db, 'agt_finish_only', { ...DEFAULT_AUTONOMY, disallowedTools: [PUSH_RULE], whenDone: { merge: true, push: true } });
+  const finishOnly = await requestTool('finish_only', 'command_finalize', { push: true });
+  check('finish toggles grant the agent nothing: with every grant off it may not release, even with merge and push to do when done', finishOnly.isError === true && finishOnly.content[0]!.text.includes('Allow Branch Merges by Agents'));
+
+  console.log('\nLong deployments: the tool answers in time, the run goes on (Amendment 251; the check for #33)');
+  owned('long_deploy');
+  grant('long_deploy', 'codex', { deploy: true });
+  resetLogs();
+  await deployment({ hold: true });
+  const waitWas = releaseToolWait.ms;
+  releaseToolWait.ms = 300;
+  const early = await submitRelease('long_deploy', 'command_deploy') as unknown as ToolRun;
+  check('a deployment longer than the tool may wait for answers "running", saying how to follow it', early.state === 'running' && /command_status with wait: true/.test(early.next ?? ''), JSON.stringify(early).slice(0, 300));
+  writeFileSync(gate, '');
+  releaseToolWait.ms = 10_000;
+  const followed = JSON.parse((await requestTool('long_deploy', 'command_status', { id: early.id, wait: true })).content[0]!.text) as { state: string };
+  releaseToolWait.ms = waitWas;
+  check('and command_status with wait follows it to its end, deployed once', followed.state === 'succeeded' && countLines(deployLog) === 1, JSON.stringify(followed));
+  await deployment();
+  const longRun = await runTestCommand('sleep 5', commandRoot, 200);
+  check('but the deployment step itself still stops at Conductor\'s test limit, 30 minutes: a longer deployment is cut off (#33 applies)', TEST_TIMEOUT_MS === 30 * 60_000 && longRun.timedOut === true &&
+    /await runTestCommand\(script, cwd, TEST_TIMEOUT_MS, revision, runner\);/.test(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'agent-commands.ts'), 'utf8')));
 
   owned('release_stale');
-  allowRelease('release_stale');
-  writeFileSync(join(commandWorktree('release_stale'), 'review.txt'), 'approved scope\n');
-  git(commandWorktree('release_stale'), 'add', '--', 'review.txt');
-  const stale = await send<{ command: CommandRun }>('POST', '/api/agents/agt_release_stale/message',
-    { text: '/release finalize', releaseRequestId: '02'.repeat(16) });
-  check('even a direct request needs confirmation of exact staged paths', stale.body.command.state === 'awaiting_approval' &&
-    stale.body.command.plan.eligible[0]?.stagedPaths?.join() === 'review.txt');
-  writeFileSync(join(commandWorktree('release_stale'), 'review.txt'), 'scope changed\n');
-  git(commandWorktree('release_stale'), 'add', '--', 'review.txt');
-  await decision(stale.body.command.id, true);
-  const staleDone = await terminal('release_stale', stale.body.command);
-  check('the reviewed index cannot be replaced after proposal', staleDone.state === 'failed' &&
-    staleDone.report.join().includes('changed') && !gitOk(commandRoot, 'show', 'main:review.txt'));
-  setAgentStatus(db, 'agt_release_stale', 'working');
-  setJobStatus(db, 'release_stale', 'working');
-  const queuedRestart = await submitRelease('release_stale', 'command_finalize');
-  await decision(queuedRestart.id, true);
-  recoverReleaseRequests(db);
-  check('restart interrupts an approved queue with no side effects and no approval replay',
-    readCommand(db, 'agt_release_stale', queuedRestart.id)?.state === 'interrupted' && (await decision(queuedRestart.id, true)).status === 409);
+  grant('release_stale', 'claude', ALL);
   await send('PATCH', '/api/settings', { settings: { [key]: null } });
   writeFileSync(join(commandWorktree('release_stale'), 'unreviewed.txt'), 'local work\n');
   const blocker = await requestTool('release_stale', 'command_finalize', { deploy: true });

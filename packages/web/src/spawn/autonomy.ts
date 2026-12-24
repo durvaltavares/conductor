@@ -16,7 +16,7 @@
  * permission mode, so anything genuinely forbidden goes there.
  */
 
-import { WHEN_DONE_LABELS, WHEN_DONE_STEPS, type Autonomy, type EffortLevel, type WhenDone, type WhenDoneStep } from '@conductor/shared';
+import { GRANT_HINTS, PUSH_PERMISSION, WHEN_DONE_LABELS, WHEN_DONE_STEPS, type Autonomy, type EffortLevel, type WhenDone, type WhenDoneStep } from '@conductor/shared';
 import { tokenWords } from '../lib/providers.js';
 
 export interface PillDef {
@@ -85,8 +85,9 @@ export const PILLS: PillDef[] = [
   },
   {
     id: 'allowPush',
-    label: 'allow git push',
-    hint: 'Off adds a deny rule on `git push` that survives every permission mode.',
+    // The push grant (Amendment 251): on, the agent pushes when you ask; off, `git push` is denied in every mode.
+    label: PUSH_PERMISSION,
+    hint: `${GRANT_HINTS.push} Off adds a deny rule on \`git push\` that survives every permission mode.`,
   },
   {
     id: 'network',

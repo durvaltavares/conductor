@@ -1198,6 +1198,9 @@ export async function pushCommandRevision(repo: BranchRepo, endpoint: string, sh
     await git(repo.root, ['-c', 'push.followTags=false', 'push', '--', endpoint, `${sha}:${heads(repo.target)}`],
       { env: sshEnv(), timeoutMs: REMOTE_TIMEOUT_MS });
     if (await commandRemoteTip(repo, endpoint, repo.target) !== sha) throw new BranchError(409, 'Origin did not verify the pushed revision.');
+    // The endpoint is origin's own (checked above): its tracking ref moves to the verified revision, so a
+    // when-done push after this one finds nothing left to push (Amendment 251).
+    await git(repo.root, ['update-ref', `refs/remotes/origin/${repo.target}`, sha]);
   });
 }
 

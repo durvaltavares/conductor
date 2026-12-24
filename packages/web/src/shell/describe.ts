@@ -492,6 +492,8 @@ export function alertTitle(alert: Alert, agents: readonly Agent[]): { head: stri
   switch (alert.kind) {
     case 'release_approval':
       return { head: one?.name || who[0] || 'Agent', subject: 'requests a scoped release command' };
+    case 'deploy_unaccounted':
+      return { head: one?.name || who[0] || 'Agent', subject: 'has a deployment whose outcome is unknown' };
     case 'turn_manual':
     case 'turn_unresolved':
     case 'turn_complete':
@@ -586,6 +588,8 @@ export function alertWord(alert: Pick<Alert, 'kind' | 'cause' | 'gaveUp' | 'late
   switch (alert.kind) {
     case 'release_approval':
       return 'review release plan';
+    case 'deploy_unaccounted':
+      return 'deployment not accounted for';
     case 'turn_manual':
       return 'waiting for a user action';
     case 'turn_unresolved':

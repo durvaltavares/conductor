@@ -3,9 +3,9 @@
  * agent/verify.ts checks it; the composer passes its own pills and says which of the rest apply.
  *
  * On a Claude agent that is its tool pills (bash, write, web, MCP tools, git push); on Codex,
- * whose tool rules are refused, Allow GitHub and Allow network instead. Where an agent may release,
- * Allow Finalize, Allow Deploy and Allow Safe Cleanup, and Run releases autonomously. The
- * interaction mode and the when-done steps are not guardrails and stay as they are.
+ * whose tool rules are refused, its GitHub push grant and Allow network instead. Where an agent may
+ * release, its merge, deployment and cleanup grants (Amendment 251). The interaction mode and the
+ * when-done steps are not guardrails and stay as they are.
  */
 
 import type { Autonomy, ReleasePermission } from '@conductor/shared';
@@ -37,7 +37,7 @@ export function enableAllPatch(a: Autonomy, pills: readonly GuardrailPill[], off
     ...patch,
     ...(offered.github ? { allowGithub: true } : {}),
     ...(offered.network ? { allowNetwork: true } : {}),
-    ...(offered.release ? { release: { ...RELEASE_ALL }, releaseAutonomous: true } : {}),
+    ...(offered.release ? { release: { ...RELEASE_ALL } } : {}),
   };
 }
 
@@ -46,5 +46,5 @@ export function everyGuardrailOn(a: Autonomy, pills: readonly GuardrailPill[], o
   return pills.every((p) => p.on(a)) &&
     (!offered.github || a.allowGithub === true) &&
     (!offered.network || a.allowNetwork === true) &&
-    (!offered.release || (a.release?.finalize === true && a.release.deploy === true && a.release.cleanup === true && a.releaseAutonomous === true));
+    (!offered.release || (a.release?.finalize === true && a.release.deploy === true && a.release.cleanup === true));
 }

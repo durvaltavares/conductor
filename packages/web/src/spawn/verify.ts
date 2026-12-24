@@ -1691,8 +1691,8 @@ console.log('\n24 · when done: commit, test, merge, push and clean up, launch o
   const oldest = launchDefaults((k) => (k === LAUNCH_KEYS.pills ? JSON.stringify({ allowBash: true }) : null));
   check('a set from before either reads them as off', WHEN_DONE_PILLS.every((p) => oldest.pills[p.id] === false));
   const route = readFileSync(new URL('./route.tsx', import.meta.url), 'utf8');
-  check('Spawn draws them in a row of their own after "when done:", beside the guardrail rows',
-    /<span className="ui-lab">when done:<\/span>\s*\{WHEN_DONE_PILLS\.map\(\(p\) => \{/.test(route) && route.indexOf('{WHEN_DONE_PILLS.map') > route.indexOf('{PILLS.map((p) => {'));
+  check('Spawn draws them in a row of their own after "WHEN DONE, CONDUCTOR WILL →", beside the guardrail rows',
+    /<span className="ui-lab">WHEN DONE, CONDUCTOR WILL →<\/span>\s*\{WHEN_DONE_PILLS\.map\(\(p\) => \{/.test(route) && route.indexOf('{WHEN_DONE_PILLS.map') > route.indexOf('{PILLS.map((p) => {'));
   check("shut, saying why, when the method doesn't make its own worktree, and what launches has none",
     /const ownsFolder = isolationOf\(method\) === 'worktree';/.test(route) && /ownsFolder \? pills : withoutWhenDone\(pills\)/.test(route) &&
       /const why = !ownsFolder \? WHEN_DONE_NEEDS_WORKTREE : noCommand \? NO_TEST_COMMAND_TITLE : p\.hint;/.test(route) && /disabled=\{shut\}\s*title=\{why\}/.test(route) &&
@@ -2080,22 +2080,23 @@ console.log('\nDevelopment modes');
   check('release permissions start off and are carried separately on an exclusive worktree launch',
     spawn.includes('useState<Partial<Record<ReleasePermission, true>>>({})') &&
     spawn.includes('ownsFolder && preset.roles.length === 1') &&
-    spawn.includes('autonomy: { ...spec.autonomy, release, '));
+    spawn.includes('autonomy: { ...spec.autonomy, release }'));
   check('model validation catches missing leads and workers and allows deliberate catalog picks',
     unavailableDevelopmentModels(['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-sol'], ['gpt-6.3-astra']).join() === 'gpt-6.2-sol' &&
     unavailableDevelopmentModels(['gpt-6.2-sol'], ['gpt-6.2-sol']).length === 0);
 }
 
-console.log('\n· ✓ enable all and Run releases autonomously at launch (Amendment 250)');
+console.log('\n· ✓ enable all at launch, over the four grants (Amendments 250, 251)');
 {
   const off: PillState = { allowBash: false, allowPush: false, network: false, mcp: false, 'done.commit': true, 'done.merge': false };
   const on = withEveryPill(off);
   check('every guardrail pill on; the when-done steps as they were', on.allowBash === true && on.allowPush === true && on.network === true && on.mcp === true && on['done.commit'] === true && on['done.merge'] === false, JSON.stringify(on));
   const src = readFileSync(new URL('./route.tsx', import.meta.url), 'utf8');
   check('✓ enable all leads the guardrail pills, shut once every one is on', /<div className="sp-pills">\s*<button\s+type="button"\s+className="sp-pill sp-allon"\s+disabled=\{everyOn\}/.test(src) && /onClick=\{enableAll\}/.test(src) && /✓ enable all/.test(src));
-  check('it turns on the pills (Allow GitHub on Codex) and, where a release is offered, the three Allow pills and autonomy', /if \(!codex\) setPills\(withEveryPill\);/.test(src) && /if \(codex && caps\.githubTools\) setAllowGithub\(true\);/.test(src) && /setRelease\(\{ finalize: true, deploy: true, cleanup: true \}\);\s*setReleaseAutonomous\(true\);/.test(src));
-  check('Run releases autonomously sits after the Allow pills, offered where they are', /RELEASE_PERMISSIONS\[key\]\}<\/button>\s*\)\)\}\s*\{\(claude \|\| codex\) && \(\s*<button type="button" className="sp-pill" aria-pressed=\{releaseAutonomous\}/.test(src) && /disabled=\{!releaseOn && !releaseAutonomous\}/.test(src));
-  check('and it is launched with the agent, beside its release permissions', /\{ autonomy: \{ \.\.\.spec\.autonomy, release, \.\.\.\(releaseAutonomous \? \{ releaseAutonomous: true \} : \{\}\) \} \}/.test(src) && /fullCheck, release, releaseAutonomous, releaseAvailable\]/.test(src));
+  check('it turns on the pills (the GitHub push grant on Codex) and, where a release is offered, the merge, deployment and cleanup grants', /if \(!codex\) setPills\(withEveryPill\);/.test(src) && /if \(codex && caps\.githubTools\) setAllowGithub\(true\);/.test(src) && /if \(releaseOn\) setRelease\(\{ finalize: true, deploy: true, cleanup: true \}\);/.test(src));
+  check('Run releases autonomously is gone from launch', !/releaseAutonomous|Run releases autonomously/.test(src));
+  check('the grants launch with their names and hints, and the git push pill is the push grant', /title=\{releaseAvailable \? GRANT_HINTS\[key\] : 'Requires one agent in its own worktree\.'\}/.test(src) && /\{PUSH_PERMISSION\}\s*<\/button>/.test(src) &&
+    /id: 'allowPush',[\s\S]{0,200}label: PUSH_PERMISSION,/.test(readFileSync(new URL('./autonomy.ts', import.meta.url), 'utf8')));
 }
 
 console.log(
