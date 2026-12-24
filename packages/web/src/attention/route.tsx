@@ -17,6 +17,7 @@
  *    answers the request, so it stays where the eye and the key both go first.
  */
 
+import { requestAgent, useAgentLabels } from '../agent/label.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Alert, Decision, PendingRequest } from '@conductor/shared';
 import { alertIsStatus } from '@conductor/shared';
@@ -108,6 +109,7 @@ function UpdatesSection({ updates, card, startOpen = false }: { updates: Alert[]
 }
 
 function Attention() {
+  const labels = useAgentLabels();
   const projects = useProjects();
   // The navigator's project only, or every one under All projects (Amendment 236). An alert about no project
   // (a lost connection, the fleet's budget) is everyone's, so it shows under any.
@@ -457,7 +459,7 @@ function Attention() {
           <span className="ui-crumb is-agent">
             {focused.projectName}
             <i>/</i>
-            <b>{focused.agentRole}</b>
+            <b>{requestAgent(focused, labels)}</b>
           </span>
           {allSwitch}
           <i className="atn-dot" />
@@ -519,7 +521,7 @@ function Attention() {
                 >
                   <i className="atn-dot" />
                   <span className="atn-lab" style={{ color: 'var(--need)' }}>
-                    {r.projectName} · {r.agentRole}
+                    {r.projectName} · {requestAgent(r, labels)}
                   </span>
                   <span className="atn-peektext">{requestTitle(r)}</span>
                   <span

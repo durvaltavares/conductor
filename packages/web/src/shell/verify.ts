@@ -245,6 +245,10 @@ console.log('\n5 · the top bar\'s icons, and which project is highlighted');
   check('and none at all before anything was', currentProject(r(''), agents, undefined) === undefined);
 
   const shell = src('./shell.tsx');
+  check('the update indicator opens Diagnostics at Build and has a text label', shell.includes("hrefFor('diagnostics', { section: 'build' })") &&
+    shell.includes('data-tone={update.tone}') && shell.includes('{update.text}'));
+  check('only Check now requests a GitHub check', src('../diagnostics/useBuild.ts').includes("manual ? api<Build>('/api/build/check'") &&
+    src('../diagnostics/route.tsx').includes('refreshBuild(true)'));
   const body = shell.slice(shell.indexOf('<div className="sh-body">'));
   check('the shell draws the navigator before the screen, on every screen', /\{navUp && <Navigator \/>\}\s*<div className="sh-screen">/.test(body));
   check('both icons sit in the top bar', /<NavToggle \/>/.test(shell) && /<RightToggle screen=\{screen\} \/>/.test(shell));

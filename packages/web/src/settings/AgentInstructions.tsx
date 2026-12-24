@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import { COMMAND_GUIDANCE_KEY, COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE, commandDeployment, deploymentKey } from '@conductor/shared';
+import { COMMAND_GUIDANCE_KEY, COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE, DEFAULT_DEPLOY_MINUTES, MAX_DEPLOY_MINUTES, commandDeployment, deploymentKey } from '@conductor/shared';
 import { useSetting, writeSetting } from '../lib/settings.js';
-import { useProjects } from '../lib/store.js';
+import { DeployAccess } from '../agent/DeployAccess.js';
+import { useAgentLabels } from '../agent/label.js';
+import { useAgents, useProjects } from '../lib/store.js';
 
 function Deployment({ projectId }: { projectId: string }) {
   const key = deploymentKey(projectId);
@@ -13,6 +15,12 @@ function Deployment({ projectId }: { projectId: string }) {
       onChange={(e) => setDraft({ ...value, destination: e.target.value })} /></label>
     <label className="st-field">Deployment command <input value={value.command} maxLength={2000}
       onChange={(e) => setDraft({ ...value, command: e.target.value })} /></label>
+    <label className="st-field">Deployment timeout in minutes (1–{MAX_DEPLOY_MINUTES}, blank uses {DEFAULT_DEPLOY_MINUTES})
+      <input type="number" min={1} max={MAX_DEPLOY_MINUTES} step={1} placeholder={String(DEFAULT_DEPLOY_MINUTES)}
+        value={value.deployTimeoutMinutes ?? ''}
+        onChange={(e) => setDraft({ ...value, deployTimeoutMinutes: e.target.validity.badInput ? NaN :
+          e.target.value === '' ? undefined : e.target.valueAsNumber })} />
+    </label>
     <label className="st-field">Verification command <input value={value.verify} maxLength={2000}
       onChange={(e) => setDraft({ ...value, verify: e.target.value })} /></label>
     <div className="st-row">
@@ -22,6 +30,23 @@ function Deployment({ projectId }: { projectId: string }) {
         onClick={() => { writeSetting(key, null); setDraft(null); }}>Remove deployment configuration</button>
     </div>
   </div>;
+}
+
+function EnvironmentAccess({ projectId }: { projectId: string }) {
+  const agents = useAgents().filter((a) => a.projectId === projectId && !a.parentId);
+  const names = useAgentLabels();
+  const [id, select] = useState('');
+  const agent = agents.find((a) => a.id === id);
+  return <>
+    <label className="st-field">Environment-only deployment
+      <select className="ui-select" value={id} onChange={(e) => select(e.target.value)}>
+        <option value="">Choose an agent and job</option>
+        {agents.map((a) => <option key={a.id} value={a.id}>{names.get(a.id) ?? a.role} · {a.id} · {a.jobId}</option>)}
+      </select>
+    </label>
+    <p className="st-dim">Keep general production off. An independent deployment service must verify the exact identity, target, operations and revisions for this Action. Checking access runs neither operation.</p>
+    {agent && <DeployAccess key={`${agent.id}:${agent.jobId}:${!!agent.autonomy.release?.deploy}`} agent={agent} manage />}
+  </>;
 }
 
 export function AgentInstructions() {
@@ -48,8 +73,10 @@ export function AgentInstructions() {
       </select>
     </label>
     {projectId && <>
+      <EnvironmentAccess key={projectId} projectId={projectId} />
+      <h3>General production deployment</h3>
       <p className="st-dim">The deployment and verification commands run in a separate checkout at the verified revision. Both receive the verified commit in <code>CONDUCTOR_DEPLOY_REVISION</code>.</p>
-      <p className="st-dim">For an agent-requested deployment, enable Allow Deploy in that agent’s settings and approve the exact release plan.</p>
+      <p className="st-dim">Enable Allow Production Deployments by Agents to run on request. The timeout applies only to the deployment command. Tests and verification each keep their own 30-minute limit.</p>
       <Deployment key={projectId} projectId={projectId} />
     </>}
   </>;

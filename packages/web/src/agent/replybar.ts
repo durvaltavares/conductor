@@ -10,14 +10,14 @@
 export interface ReplyBarWords {
   /** The project's name, which opens it; null until the project is known. */
   project: string | null;
-  /** The agent's role (Amendment 184), as plain text. */
+  /** The agent's display name, as plain text. */
   agent: string;
   /** The job's name, in the quieter ink; null when it has none. */
   job: string | null;
 }
 
 export function replyBarWords(project: string | undefined, agent: string, job: string | undefined): ReplyBarWords {
-  return { project: project?.trim() || null, agent, job: job?.trim() || null };
+  return { project: project?.trim() || null, agent, job: job && (agent === job || agent.startsWith(job + ' · ')) ? null : job?.trim() || null };
 }
 
 /** The bar as one line, for its title: "conductor / developer · Nightly tests". */

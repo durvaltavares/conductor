@@ -48,3 +48,15 @@ export function everyGuardrailOn(a: Autonomy, pills: readonly GuardrailPill[], o
     (!offered.network || a.allowNetwork === true) &&
     (!offered.release || (a.release?.finalize === true && a.release.deploy === true && a.release.cleanup === true));
 }
+
+/** The daemon checks these again when a release is requested. GitHub reads are independent. */
+export function releaseRestriction(helper: boolean, readOnly: boolean, exclusive: boolean): string | null {
+  if (helper) return 'Helpers cannot release. Ask the lead agent.';
+  if (readOnly) return 'Releases require a writing agent with Write enabled.';
+  if (!exclusive) return 'Releases require one agent in its own worktree.';
+  return null;
+}
+
+export function workspaceNetwork(mode: Autonomy['mode']): boolean {
+  return mode !== 'plan' && mode !== 'bypassPermissions';
+}

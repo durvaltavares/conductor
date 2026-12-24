@@ -24,6 +24,7 @@
  * mounted; the Project screen marks its own project's jobs (fleet/project.tsx).
  */
 
+import { useAgentLabels } from '../agent/label.js';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AlwaysOnDef } from '../lib/screens.js';
 import { currentRoute, navigate, onNavigate } from '../lib/nav.js';
@@ -41,6 +42,7 @@ import { useNow } from './useNow.js';
 const SCREEN = 'attention';
 
 function Notifier() {
+  const labels = useAgentLabels();
   const pending = usePending();
   // No desktop notice or chime for a status alert (Amendment 234): a merge is news, not a call for you.
   const rawAlerts = useNeedsAlerts();
@@ -57,8 +59,8 @@ function Notifier() {
 
   // Worded here, where the names are, so the ladder only has to show them.
   const alerts: LadderAlert[] = useMemo(
-    () => rawAlerts.map((a) => ({ id: a.id, ...alertNotice(a, agents, projects) })),
-    [rawAlerts, agents, projects],
+    () => rawAlerts.map((a) => ({ id: a.id, ...alertNotice(a, agents, projects, labels) })),
+    [rawAlerts, agents, projects, labels],
   );
 
   // First load after Amendment 87: what has already finished counts as seen.

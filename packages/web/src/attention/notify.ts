@@ -27,6 +27,7 @@
  * than component state: two React trees, one source of truth.
  */
 
+import { requestAgent, useAgentLabels } from '../agent/label.js';
 import { onSettings, readSetting, writeSetting } from '../lib/settings.js';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import type { PendingRequest } from '@conductor/shared';
@@ -434,6 +435,7 @@ export function useLadderEffects(
   onActivate: (target: LadderTarget) => void,
   finished: readonly LadderFinished[] = [],
 ): void {
+  const labels = useAgentLabels();
   const { desktopEnabled, desktopPermission, soundEnabled } = useLadderPrefs();
 
   // Latest callback without making the notification effect depend on its identity.
@@ -492,13 +494,13 @@ export function useLadderEffects(
       }
     };
     for (const r of pending) {
-      show(r.requestId, `${r.projectName} · ${r.agentRole} needs you`, requestTitle(r), {
+      show(r.requestId, `${r.projectName} · ${requestAgent(r, labels)} needs you`, requestTitle(r), {
         requestId: r.requestId,
       });
     }
     for (const a of alerts) show(alertKey(a.id), a.title, a.body, { alertId: a.id });
     for (const f of finished) show(f.key, f.title, f.body, { projectId: f.projectId });
-  }, [pending, alerts, finished, desktopEnabled, desktopPermission]);
+  }, [pending, alerts, finished, desktopEnabled, desktopPermission, labels]);
 
   // The sound is on from an earlier page load: make the audio on the first click or key (Amendment 172).
   useEffect(() => {

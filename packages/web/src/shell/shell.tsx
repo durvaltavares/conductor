@@ -38,6 +38,8 @@ import { readSetting, useSetting, writeSetting } from '../lib/settings.js';
 import { Navigator, useRoute } from './Navigator.js';
 import { DETAILS_KEY, NAV_OPEN_KEY, detailsShown, navShown, rightPanelFor } from './navtree.js';
 import { DAILY_KEY, dailyMeter, parseBudget } from './spend.js';
+import { useBuild } from '../diagnostics/useBuild.js';
+import { buildTitle, updateStatus } from '../diagnostics/build.js';
 import { Allowances } from './Allowances.js';
 import { useNow } from './clock.js';
 import { PauseAll } from './pauseall.js';
@@ -199,6 +201,8 @@ function DailySpend({ costToday }: { costToday: number }) {
 function StatusBar() {
   const status = useFeedStatus();
   const { slots, costToday } = useStatusBar();
+  const { build, note } = useBuild();
+  const update = updateStatus(build, !!note);
   // A provider no agent can reach (Amendment 192): its agents wait, and this says so on every screen.
   const down = useAlerts().filter(isOutage);
   return (
@@ -206,6 +210,12 @@ function StatusBar() {
       <Shortcuts />
       <DockButton />
       <div className="sh-right">
+        <a className="sh-update" data-tone={update.tone} href={hrefFor('diagnostics', { section: 'build' })}
+          title={`${build ? buildTitle(build) : 'Conductor'}
+${note ?? build?.updates?.error ?? update.text}
+Open Diagnostics → Build`}>
+          {update.text}
+        </a>
         <PauseAll />
         {down.map((a) => (
           <button key={a.id} type="button" className="sh-down" title={`${a.waiting ?? 0} waiting — open Needs You`} onClick={() => openAttention()}>

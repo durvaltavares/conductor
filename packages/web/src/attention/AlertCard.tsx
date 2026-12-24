@@ -12,6 +12,7 @@
  * on screen instead of vanishing on the strength of a 200.
  */
 
+import { useAgentLabels } from '../agent/label.js';
 import { useEffect, useRef, useState } from 'react';
 import { CommandScope } from '../agent/AgentCommands.js';
 import { api } from '../lib/feed.js';
@@ -89,6 +90,7 @@ export interface AlertCardProps {
 }
 
 export function AlertCard({ alert, agents, projects, focused, onAgentScreen = false }: AlertCardProps) {
+  const labels = useAgentLabels();
   const cmd = useCommand();
   const ref = useRef<HTMLDivElement | null>(null);
   // The countdown on a card waiting to retry (Amendment 123): one tick a second, only then.
@@ -98,11 +100,11 @@ export function AlertCard({ alert, agents, projects, focused, onAgentScreen = fa
   // "merge and clean up" asks first (Amendment 144): its agents can't be messaged after.
   const [confirmClean, setConfirmClean] = useState<Extract<AlertAction, { id: 'merge_clean' }> | null>(null);
   const kind = KIND[alert.kind];
-  const { head, subject } = alertTitle(alert, agents);
+  const { head, subject } = alertTitle(alert, agents, labels);
   const project = alertProject(alert, projects);
   const mine = alert.agentIds.flatMap((id) => agents.filter((a) => a.id === id));
   const first = mine[0];
-  const actions = alertActions(alert, agents).filter(
+  const actions = alertActions(alert, agents, labels).filter(
     (a) => !(onAgentScreen && a.id === 'open' && alert.agentIds.includes(a.agentId)),
   );
 
@@ -218,7 +220,7 @@ export function AlertCard({ alert, agents, projects, focused, onAgentScreen = fa
     );
   };
 
-  const roles = mine.map((m) => m.role).join(' · ');
+  const roles = mine.map((m) => labels.get(m.id) ?? m.name ?? m.role).join(' · ');
   const blocker = alert.blockedBy === undefined ? undefined : agents.find((a) => a.id === alert.blockedBy);
   // "Reconnecting in 30 s (3 of 5)", counted down from when the daemon will try (Amendment 123).
   const reconnect =
@@ -271,9 +273,9 @@ export function AlertCard({ alert, agents, projects, focused, onAgentScreen = fa
         {alert.turnId !== undefined && alert.actionNumber !== undefined && <Kv k="Action" v={`#${alert.actionNumber}`} />}
         {alert.turnId !== undefined && alert.kind !== 'action_blocked' && alert.detail !== undefined && <div className="atn-note">{alert.detail}</div>}
         {alert.kind === 'failed' && <Kv k="reason" v={alert.cause} />}
-        {alert.kind === 'blocked_dep' && blocker && <Kv k="waiting on" v={`${blocker.role} · ${alert.cause}`} />}
-        {alert.kind === 'handoff_held' && first && waitingRoles(first.id, agents).length > 0 && (
-          <Kv k="waiting" v={waitingRoles(first.id, agents).join(' · ')} />
+        {alert.kind === 'blocked_dep' && blocker && <Kv k="waiting on" v={`${labels.get(blocker.id) ?? blocker.name ?? blocker.role} · ${alert.cause}`} />}
+        {alert.kind === 'handoff_held' && first && waitingRoles(first.id, agents, labels).length > 0 && (
+          <Kv k="waiting" v={waitingRoles(first.id, agents, labels).join(' · ')} />
         )}
         {(alert.kind === 'finished' || alert.kind === 'merged') && alert.branch !== undefined && (
           <Kv k="branch" v={alert.ahead !== undefined ? `${alert.branch} · ${alert.ahead} commit${alert.ahead === 1 ? '' : 's'}` : alert.branch} />

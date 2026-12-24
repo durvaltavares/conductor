@@ -81,8 +81,9 @@ export interface RerunControl {
  * The control for `agentId`, or null when it has no agents after it (or is a helper, which
  * has no place in a stack). `hasReply` is whether it has written any prose.
  */
-export function rerunControl(agents: readonly Agent[], agentId: string, hasReply: boolean): RerunControl | null {
-  const plan = rerunPlan(agents, agentId, { hasReply });
+export function rerunControl(agents: readonly Agent[], agentId: string, hasReply: boolean, names?: ReadonlyMap<string, string>): RerunControl | null {
+  // Preview text only. The request still sends the original agent id.
+  const plan = rerunPlan(agents.map((a) => ({ ...a, role: names?.get(a.id) ?? a.name ?? a.role })), agentId, { hasReply });
   if (plan.steps.length === 0) return null;
   const going = plan.steps.filter((s) => s.action !== 'wait').map((s) => s.role);
   const n = going.length;
@@ -99,12 +100,12 @@ export function rerunControl(agents: readonly Agent[], agentId: string, hasReply
 }
 
 /** What the notice says once the daemon has done it. */
-export function rerunDone(done: RerunResponse): string {
+export function rerunDone(done: RerunResponse, names?: ReadonlyMap<string, string>, fromId?: string): string {
   const go = done.agents.filter((a) => a.action !== 'wait');
   const stopped = go.filter((a) => a.stopped);
   return (
-    `Re-running after ${done.from}: ${roleList(go.map((a) => a.role))} ${go.length === 1 ? 'goes' : 'go'} again` +
-    (stopped.length > 0 ? `, ${roleList(stopped.map((a) => a.role))} stopped first` : '') +
+    `Re-running after ${names?.get(fromId ?? '') ?? done.from}: ${roleList(go.map((a) => names?.get(a.agentId) ?? a.role))} ${go.length === 1 ? 'goes' : 'go'} again` +
+    (stopped.length > 0 ? `, ${roleList(stopped.map((a) => names?.get(a.agentId) ?? a.role))} stopped first` : '') +
     '.'
   );
 }

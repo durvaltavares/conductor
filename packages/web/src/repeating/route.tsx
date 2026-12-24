@@ -27,6 +27,7 @@ import { openProject, openSpawn } from '../shell/nav.js';
 import { DEFAULT_RULE, RuleFields, ruleOf, type RuleDraft } from '../shell/RuleFields.js';
 import { useCommand } from '../agent/endpoints.js';
 import { defaultName, ruleLine } from '../spawn/repeat.js';
+import { useAgentLabels } from '../agent/label.js';
 import { agentLabels, jobWords } from '../fleet/notewords.js';
 import { RepeatJobForm, RepeatingRow, repeatableJobs, repeatingGroups, repeatingSummary } from '../fleet/repeating.js';
 import { saveRecurringMessage } from '../fleet/endpoints.js';
@@ -40,14 +41,14 @@ const KINDS: { id: Kind; label: string; title: string }[] = [
 ];
 
 /**
- * The picker's agents, named: each its role and its job when it has one, and two in one job by the
+ * The picker's agents, named: each its display name and its job when it has one, and two in one job by the
  * end of their ids (`agentLabels`, as the Notes screen names them).
  */
-const agentWords = (agents: readonly Agent[], jobs: readonly Job[]): string[] =>
+const agentWords = (agents: readonly Agent[], jobs: readonly Job[], names: ReadonlyMap<string, string>): string[] =>
   agentLabels(
     agents.map((a) => {
       const job = jobs.find((j) => j.id === a.jobId);
-      return { agentId: a.id, role: a.role, ...(job ? { job: jobWords(job) } : {}) };
+      return { agentId: a.id, role: names.get(a.id) ?? a.role, ...(job ? { job: jobWords(job) } : {}) };
     }),
     true,
   );
@@ -78,7 +79,8 @@ function NewMessage() {
   const [rule, setRule] = useState<RuleDraft>(DEFAULT_RULE);
   // A helper is its orchestrator's to direct: the daemon refuses one, so it is not offered.
   const agents = allAgents.filter((a) => a.projectId === projectId && !a.parentId);
-  const labels = agentWords(agents, jobs);
+  const names = useAgentLabels();
+  const labels = agentWords(agents, jobs, names);
   const agent = agents.find((a) => a.id === agentId) ?? null;
   const name = named ?? defaultName('', text);
   const every = ruleOf(rule);
@@ -92,7 +94,7 @@ function NewMessage() {
   const save = (): void => {
     if (why !== null || agent === null) return;
     void cmd
-      .run('Saving the schedule', () => saveRecurringMessage(name.trim(), every, agent.id, text.trim()), `Saved: it is in ${agent.role}'s list below.`)
+      .run('Saving the schedule', () => saveRecurringMessage(name.trim(), every, agent.id, text.trim()), `Saved: it is in ${names.get(agent.id) ?? agent.role}'s list below.`)
       .then((ok) => {
         if (!ok) return;
         setText('');

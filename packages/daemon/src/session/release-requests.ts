@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { COMMAND_LABELS, supportsAgentRelease, type AgentCommand, type Alert, type CommandRun, type ReleaseTool } from '@conductor/shared';
+import { COMMAND_LABELS, DEFAULT_DEPLOY_MINUTES, supportsAgentRelease, type AgentCommand, type Alert, type CommandRun, type ReleaseTool } from '@conductor/shared';
 import type { Db } from '../db/index.js';
 import { eventLog } from '../eventlog.js';
 import { hub } from '../hub.js';
 import { BranchError } from '../workspace/branches.js';
 import { getActionGroup, getActionItem, nextAction } from './actions.js';
-import { prepareAgentCommand, readCommand, releasePermitted, saveCommand, startAgentCommand, type PreparedCommand } from './agent-commands.js';
+import { inspectDeploy, prepareAgentCommand, readCommand, releasePermitted, saveCommand, startAgentCommand, type PreparedCommand } from './agent-commands.js';
 import { alertsChanged } from './alerts.js';
 import { projectCommand } from './command-lock.js';
 import { hasQueuedFinish } from './finish.js';
@@ -121,15 +121,23 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   const original = replayedMessage();
   if (original) return readCommand(db, agentId, String(original.receipt))!;
   const pushes = requested.command.startsWith('finalize') && (requested.push === true || requested.command.endsWith('-deploy'));
-  const denied = releasePermitted(agent, requested.command, requested.cleanupAfter, pushes);
+  const direct = requested.command === 'deploy' ? await inspectDeploy(db, agentId) : null;
+  if (direct?.eligibility.reasons.length) {
+    const e = direct.eligibility;
+    return fail(`${e.agentName} (${e.agentId}) · ${e.projectName} (${e.projectId}) · ${e.jobId} · ${e.target ?? 'no target'} · ${e.revision ?? 'no revision'} · permission ${e.source}. ${e.reasons.join(' ')}`);
+  }
+  const denied = direct?.prepared?.environment ? null : releasePermitted(agent, requested.command, requested.cleanupAfter, pushes);
   if (denied) return fail(denied);
   const current = nextAction(db, agentId, undefined, false);
   const action = current.kind === 'item' && current.again ? getActionItem(db, current.item.id) : undefined;
+  if (direct?.prepared?.environment && (!action || action.id !== direct.prepared.environment.actionId || requested.cleanupAfter || requested.push)) {
+    return fail('Only a direct deployment during the approved active Action is permitted.');
+  }
   const revision = action && actionRevision(action);
   const seq = db.prepare(`SELECT MAX(seq) AS seq FROM events WHERE agent_id = ? AND kind = 'user_text'
     AND COALESCE(json_extract(payload, '$.synthetic'), 0) = 0`).get(agentId)?.seq ?? 0;
   const source = trustedMessage ? `message:${trustedMessage}` : `proposal:${revision ?? 'chat'}:${seq}`;
-  const prepared = await prepareAgentCommand(db, agentId, requested.command, { ...requested, release: true, proposing: true });
+  const prepared = direct?.prepared ?? await prepareAgentCommand(db, agentId, requested.command, { ...requested, release: true, proposing: true });
   const replay = replayedMessage();
   if (replay) return readCommand(db, agentId, String(replay.receipt))!;
   ready(prepared);
@@ -244,7 +252,11 @@ export function recoverReleaseRequests(db: Db): void {
 }
 
 export function releaseReport(agentId: string, run: CommandRun): object {
-  return { ...run, state: run.state === 'done' ? 'succeeded' : run.state, reportLink: reportLink(agentId, run.id),
+  return { ...run,
+    ...(run.plan.destination ? { deployTimeoutMinutes: run.plan.deployTimeoutMinutes ?? DEFAULT_DEPLOY_MINUTES } : {}),
+    ...(run.check && run.state === 'running' && run.check.elapsedMs === undefined
+      ? { check: { ...run.check, elapsedMs: Math.max(0, Date.now() - Date.parse(run.check.startedAt)) } } : {}),
+    state: run.state === 'done' ? 'succeeded' : run.state, reportLink: reportLink(agentId, run.id),
     ...(run.state === 'running' ? { next: 'Still running. Call command_status with wait: true to follow it; it goes on either way.' } : {}) };
 }
 

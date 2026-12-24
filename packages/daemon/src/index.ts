@@ -32,6 +32,7 @@ import { initHub, hub } from './hub.js';
 import { initWindows } from './session/windows.js';
 import { refuseNonLocal } from './guard.js';
 import { decideAtBoot, storageNow } from './storage.js';
+import { updates } from './build.js';
 import { askFirst } from './setup.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -173,8 +174,10 @@ async function main(): Promise<void> {
   // Before build() migrates, so the start's backup is of the database as it was (Amendment 176).
   const stopBackups = startBackups(dbPath());
   const app = await build();
+  app.addHook('onClose', async () => updates.stop());
   try {
     await app.listen({ host: HOST, port: PORT });
+    updates.start();
     app.log.info(`conductord on http://${HOST}:${PORT}  (ws ${WS_PATH})`);
     if (!TOKEN) {
       app.log.warn('CONDUCTOR_TOKEN unset — auth disabled. Localhost bind is the only guard.');

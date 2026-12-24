@@ -12,6 +12,7 @@
  * don't get an aging bar: a stopped agent is no worse at twelve minutes than at one.
  */
 
+import { requestAgent, useAgentLabels } from '../agent/label.js';
 import type { Agent, Alert, PendingRequest, Project } from '@conductor/shared';
 import type { Decisions } from './decisions.js';
 import type { LadderPrefs } from './notify.js';
@@ -55,6 +56,7 @@ export function QueuePanel({
   onFocus,
   onFocusAlert,
 }: QueuePanelProps) {
+  const labels = useAgentLabels();
   const oldestMs = pending.reduce((worst, r) => Math.max(worst, waitingMs(r.createdAt, now)), 0);
   const count = pending.length + alerts.length;
   // Drag its left edge (Amendment 34). Leftwards grows it, hence `grow={-1}`.
@@ -96,7 +98,7 @@ export function QueuePanel({
                         className="atn-lab"
                         style={{ color: r.requestId === focusedId ? 'var(--need)' : undefined }}
                       >
-                        {r.projectName} · {r.agentRole}
+                        {r.projectName} · {requestAgent(r, labels)}
                       </span>
                       <span className="atn-optnum" style={{ marginLeft: 'auto' }}>
                         {r.blockMode === 'held' ? 'held' : 'parked'}
@@ -122,7 +124,7 @@ export function QueuePanel({
               })}
 
               {alerts.map((a) => {
-                const { head, subject } = alertTitle(a, agents);
+                const { head, subject } = alertTitle(a, agents, labels);
                 const project = alertProject(a, projects);
                 return (
                   <button

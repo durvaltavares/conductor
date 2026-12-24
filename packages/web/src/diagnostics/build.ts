@@ -4,8 +4,7 @@
  *
  * Conductor runs from source, so "the build" is the checkout the daemon started from
  * (daemon/src/build.ts). The web side needs no record of its own: Vite serves what is
- * on disk and reloads itself, while the daemon keeps the code it booted with. So the
- * one thing worth warning about is the daemon being behind HEAD.
+ * on disk and reloads itself, while the daemon keeps the code it booted with. The local restart warning stays independent of GitHub.
  *
  * The words are pure and import no CSS, so lib/verify.ts checks them under Node.
  */
@@ -25,6 +24,9 @@ export interface Build {
   /** HEAD has moved since the daemon started. */
   behind: boolean;
   port?: number;
+  revision?: string | null;
+  checkout?: { detached: boolean; dirty: boolean } | null;
+  updates?: Updates;
 }
 
 export function getBuild(): Promise<Build> {
@@ -61,4 +63,53 @@ export function buildTitle(b: Build): string {
 /** Said only when the daemon is running older code than the checkout. */
 export function behindLine(b: Build): string {
   return `The checkout is at ${b.head ?? '?'}, but the daemon is still running ${b.commit ?? '?'}. make restart to run it.`;
+}
+
+type Relation = 'same' | 'ahead' | 'behind' | 'diverged' | 'unknown';
+export interface Updates {
+  main: string | null;
+  github?: string;
+  repo?: string;
+  local: Relation;
+  running: Relation;
+  checkedAt: string | null;
+  error: string | null;
+  checking: boolean;
+  stale: boolean;
+}
+
+export function updateStatus(b: Build | null, unavailable = false) {
+  const u = b?.updates;
+  const restart = !!b?.behind;
+  const unknown = unavailable || !u?.github || u.stale || !!u.error || u.local === 'unknown' || u.running === 'unknown';
+  const labels: string[] = [];
+  let current = false;
+  if (restart) labels.push('Restart needed');
+  if (unknown) labels.push(u?.checking ? 'Checking GitHub' : 'GitHub unknown');
+  else {
+    if (u.local === 'behind') labels.push('Update available');
+    if (u.local === 'ahead') labels.push('Local main ahead');
+    if (u.local === 'diverged') labels.push('Main diverged');
+    if (u.running !== u.local) {
+      if (u.running === 'diverged') labels.push('Running diverged');
+      if (u.running === 'ahead') labels.push('Running ahead');
+      if (u.running === 'behind' && !restart) labels.push('Running behind');
+    }
+    if (b?.checkout === null) labels.push('Checkout unknown');
+    if (b?.dirty || b?.checkout?.dirty) labels.push('Local edits');
+    if (!b?.branch || b?.checkout?.detached) labels.push('Detached');
+    current = !labels.length;
+    if (current) labels.push('Up to date');
+  }
+  const tone = restart ? 'restart' : unknown ? 'unknown' : u.local === 'behind' ? 'update'
+    : current ? 'current' : 'unknown';
+  return { tone, text: labels.join(' · ') };
+}
+
+export function comparisonLink(b: Build): string | null {
+  const { repo, main, github } = b.updates ?? {};
+  const base = main && main !== github ? main : b.revision;
+  if (!repo || !/^[\w-]+\/[\w.-]+$/.test(repo) || /\/\.{1,2}$/.test(repo) || !base || !github ||
+      base === github || ![base, github].every((s) => /^[0-9a-f]{40}$/.test(s))) return null;
+  return 'https://github.com/' + repo + '/compare/' + base + '...' + github;
 }

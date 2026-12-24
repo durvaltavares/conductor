@@ -278,10 +278,11 @@ export function navTree(
         label: `${label(r.agentId, r.agentRole)} · ${requestTitle(r)}`,
         params: { requestId: r.requestId },
       }));
+    const labels = new Map(tabs.map((t) => [t.id, t.label]));
     const stopped: NavNeed[] = alerts
       .filter((a) => a.projectId === p.id)
       .map((a) => {
-        const t = alertTitle(a, agents);
+        const t = alertTitle(a, agents, labels);
         return { key: `a:${a.id}`, label: t.subject ? `${t.head} ${t.subject}` : t.head, params: { alertId: a.id } };
       });
 

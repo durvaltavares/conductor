@@ -17,6 +17,7 @@
  * too (notes/route.tsx), so every note reads and acts the same wherever it is.
  */
 
+import { useAgentLabel } from '../agent/label.js';
 import { useEffect, useRef, useState } from 'react';
 import type { Project, ProjectNote } from '@conductor/shared';
 import { NOTE_MAX } from '@conductor/shared';
@@ -153,6 +154,7 @@ export function NotesButton({ project, open, onToggle }: { project: Project; ope
 /** The agent a note was typed beside (Amendment 214): its role, which opens it, or "removed". */
 function AgentTag({ note }: { note: ProjectNote }) {
   const agent = useAgent(note.agentId ?? null);
+  const label = useAgentLabel(agent);
   const tag = agentTag(note, agent !== undefined);
   if (!tag) return null;
   if (tag.removed || !agent) {
@@ -164,7 +166,7 @@ function AgentTag({ note }: { note: ProjectNote }) {
   }
   return (
     <button type="button" className="fl-note-agent" title="Typed on this agent's screen. Open it." onClick={() => openAgent(agent)}>
-      {tag.label}
+      {label}
     </button>
   );
 }

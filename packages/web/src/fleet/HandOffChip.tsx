@@ -13,6 +13,7 @@
  * Nested in a control that navigates on click and on Enter and Space, so it stops both.
  */
 
+import { useAgentLabels } from '../agent/label.js';
 import type { Agent } from '@conductor/shared';
 import { handOffChip } from '../attention/alerts.js';
 import { useAlerts } from '../lib/store.js';
@@ -20,7 +21,8 @@ import { openAgent, openAlert } from '../shell/nav.js';
 import './handoffchip.css';
 
 export function HandOffChip({ agent, siblings }: { agent: Agent; siblings: readonly Agent[] }) {
-  const chip = handOffChip(agent, siblings, useAlerts());
+  const labels = useAgentLabels();
+  const chip = handOffChip(agent, siblings, useAlerts(), labels);
   if (chip === null) return null;
   return (
     <button
@@ -28,7 +30,7 @@ export function HandOffChip({ agent, siblings }: { agent: Agent; siblings: reado
       className="fl-handoff"
       data-agent={agent.id}
       title={chip.title}
-      aria-label={`${agent.role}: ${chip.label}. ${chip.title}`}
+      aria-label={`${labels.get(agent.id) ?? agent.role}: ${chip.label}. ${chip.title}`}
       onClick={(e) => {
         e.stopPropagation();
         if (chip.alertId !== null) openAlert(chip.alertId);

@@ -9052,6 +9052,18 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const npid = (await send<{ project: { id: string } }>('POST', '/api/projects', { path: ROOT, name: 'name184' })).body.project.id;
     insertJob(db, { id: 'job_n184', projectId: npid, prompt: 'the name prompt', isolation: 'in_place', worktreePath: ROOT, branch: 'main', status: 'done', budgetUsd: null });
     fixture('agt_n184', 'job_n184', { projectId: npid });
+    const namedLaunch = (name: string, agents: { role: string; name?: string; dependsOnRoles?: string[] }[]) =>
+      send<{ agents: Agent[] }>('POST', '/api/jobs', { projectId: npid, isolation: 'in_place', waitForInstructions: true, name,
+        agents: agents.map((a) => ({ ...a, model: OPUS, autonomy: DEFAULT_AUTONOMY })) });
+    const solo = await namedLaunch('Developer (Sol)', [{ role: 'developer' }]);
+    check('a single agent keeps the stack name across reload', solo.status === 201 &&
+      getAgent(db, solo.body.agents[0]!.id)?.name === 'Developer (Sol)', JSON.stringify(solo.body).slice(0, 200));
+    const multi = await namedLaunch('Website launch', [{ role: 'developer' }, { role: 'reviewer', dependsOnRoles: ['developer'] },
+      { role: 'scribe', name: 'Copy editor' }]);
+    const [lead, reviewer, editor] = multi.body.agents;
+    check('stack names never change roles, explicit names or dependency ids', lead?.name === 'Website launch' &&
+      reviewer?.name === 'Website launch · Reviewer' && reviewer.role === 'reviewer' && reviewer.dependsOn[0] === lead.id &&
+      editor?.name === 'Copy editor' && getAgent(db, reviewer.id)?.name === reviewer.name);
     const eyes = await connect();
     check('an agent from before has no name on the wire', getAgent(db, 'agt_n184')?.name === undefined);
     const set = await send<Named>('PATCH', '/api/agents/agt_n184', { name: '  parser fix  ' });

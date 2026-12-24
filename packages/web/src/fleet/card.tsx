@@ -64,7 +64,7 @@ import {
   startedMs,
 } from '../shell/describe.js';
 import { useCommand } from '../agent/endpoints.js';
-import { useAgentLabel } from '../agent/label.js';
+import { useAgentLabel, useAgentLabels } from '../agent/label.js';
 import { budgetOf } from '../shell/autonomy.js';
 import {
   addProjectDir,
@@ -102,7 +102,7 @@ function AgentRow({
   pending: readonly PendingRequest[];
 }) {
   const events = useAgentEvents(agent.id);
-  const deps = dependencyNames(agent, siblings);
+  const deps = dependencyNames(agent, siblings, useAgentLabels());
   const action = currentAction(agent, events, pending, deps);
   const shown = shownStatus(agent, pending);
   const elapsedMs = useElapsedMs(startedMs(agent, events), agent.endedAt, events);

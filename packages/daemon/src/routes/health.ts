@@ -9,7 +9,7 @@ import { buildSnapshot, hub } from '../hub.js';
 import { eventLog } from '../eventlog.js';
 import { dbPath, openDb } from '../db/index.js';
 import { saveMemoryHome, storageNow } from '../storage.js';
-import { buildNow } from '../build.js';
+import { buildNow, updates } from '../build.js';
 
 export default async function healthRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/health', async () => ({
@@ -21,9 +21,14 @@ export default async function healthRoutes(app: FastifyInstance): Promise<void> 
   }));
 
   /** What is running and since when (Amendment 38). `behind`: HEAD moved since boot. */
-  app.get('/api/build', async () => {
+  const status = async () => {
     const address = app.server.address();
     return { ...(await buildNow()), ...(address && typeof address !== 'string' ? { port: address.port } : {}) };
+  };
+  app.get('/api/build', status);
+  app.post('/api/build/check', async () => {
+    await updates.check();
+    return status();
   });
 
   /** Fresh page load fetches this, then subscribes with `since` = snapshot.seq. */

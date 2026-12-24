@@ -191,6 +191,12 @@ function personaFields(p: AgentPersona): { persona?: string; systemPrompt?: stri
   };
 }
 
+function memberName(stack: string | undefined, role: string): string | undefined {
+  if (!stack) return undefined;
+  const suffix = ' · ' + role.charAt(0).toUpperCase() + role.slice(1);
+  return stack.slice(0, Math.max(1, 60 - suffix.length)).trimEnd() + suffix.slice(0, 59);
+}
+
 /**
  * One agent's row from its spec — what `createJob` inserts for each spec and `addAgent` for
  * one more (ADR 0002), so the two can't copy a spec differently.
@@ -198,9 +204,11 @@ function personaFields(p: AgentPersona): { persona?: string; systemPrompt?: stri
 function agentRow(
   spec: AgentSpec,
   at: { id: string; jobId: string; projectId: string; dependsOn: string[] },
+  defaultName?: string,
 ): Parameters<typeof insertAgent>[1] {
   return {
     ...at,
+    name: spec.name?.trim() || defaultName,
     role: spec.role,
     model: spec.model,
     sdkSessionId: null,
@@ -939,13 +947,15 @@ export class Supervisor implements AgentControl {
     for (const spec of req.agents) idByRole.set(spec.role, newId('agt'));
 
     const agents: Agent[] = [];
+    const lead = req.agents.find((a) => a.role === 'orchestrator' || a.role === 'lead') ?? req.agents[0];
     for (const spec of req.agents) {
       const id = idByRole.get(spec.role)!;
       const dependsOn = (spec.dependsOnRoles ?? [])
         .map((role) => idByRole.get(role))
         .filter((x): x is string => Boolean(x) && x !== id);
 
-      agents.push(insertAgent(this.#db, agentRow(spec, { id, jobId, projectId: project.id, dependsOn })));
+      agents.push(insertAgent(this.#db, agentRow(spec, { id, jobId, projectId: project.id, dependsOn },
+        spec === lead ? job.name : memberName(job.name, spec.role))));
     }
 
     eventLog().emit(
@@ -1016,7 +1026,7 @@ export class Supervisor implements AgentControl {
     const readOnly = provider === 'codex' && spec.autonomy.mode === 'plan' ? null : readOnlyRefusal(spec.role, spec.autonomy);
     if (readOnly) throw new Error(readOnly);
 
-    const agent = insertAgent(this.#db, agentRow(spec, { id: newId('agt'), jobId, projectId: job.projectId, dependsOn }));
+    const agent = insertAgent(this.#db, agentRow(spec, { id: newId('agt'), jobId, projectId: job.projectId, dependsOn }, memberName(job.name, spec.role)));
     for (const f of fed) setAgentDependsOn(this.#db, f.id, [...f.dependsOn, agent.id]);
     eventLog().emit(
       { projectId: agent.projectId, jobId, agentId: agent.id },
@@ -1835,7 +1845,7 @@ export class Supervisor implements AgentControl {
     // Waiting for the model to come back (Amendment 192): its provider is checked now.
     const provider = outages().of(agentId);
     if (provider !== undefined && this.#waitsForModel(agent)) return this.checkProvider(provider);
-    if (!retryBook().waiting(agentId)) throw new RetryRefusedError(`${agent.role} is not waiting to retry.`);
+    if (!retryBook().waiting(agentId)) throw new RetryRefusedError(`${agent.name ?? agent.role} is not waiting to retry.`);
     if (this.#hold) throw new RetryRefusedError('Everything is paused until the scheduled time, so nothing starts yet.');
     // Fires the same handler as its timer: pump().
     retryBook().now(agentId);
@@ -1856,7 +1866,7 @@ export class Supervisor implements AgentControl {
       return getAgent(this.#db, agentId)!;
     }
     const wait = retryBook().waiting(agentId);
-    if (!wait) throw new RetryRefusedError(`${agent.role} is not waiting to retry.`);
+    if (!wait) throw new RetryRefusedError(`${agent.name ?? agent.role} is not waiting to retry.`);
     this.#forgetRetries(agentId);
     setAgentStatus(this.#db, agentId, 'failed');
     eventLog().emit(
@@ -2360,7 +2370,7 @@ export class Supervisor implements AgentControl {
     if (!agent) throw new Error('no such agent');
     if (agent.status !== 'done' || !getHandoff(this.#db, agentId).held) {
       throw new HandOffRefusedError(
-        `${agent.role} is not waiting to be handed off: it ${agent.status === 'done' ? 'handed off already' : `is ${agent.status}, not stopped`}.`,
+        `${agent.name ?? agent.role} is not waiting to be handed off: it ${agent.status === 'done' ? 'handed off already' : `is ${agent.status}, not stopped`}.`,
       );
     }
     const text = summary.trim();
@@ -2452,6 +2462,7 @@ export class Supervisor implements AgentControl {
       id: newId('agt'),
       jobId: orch.jobId,
       projectId: orch.projectId,
+      name: memberName(getJob(this.#db, orch.jobId)?.name, role),
       role,
       model,
       sdkSessionId: null,
@@ -2559,7 +2570,7 @@ export class Supervisor implements AgentControl {
     // Its own clean-up took the folder (Amendment 219): put back first, as the other paths do; the row stays, and goes
     // when the agent is next done (`#sendWhenDone`), in the folder put back.
     if (job && this.#restoreFirst(job, () => this.pump())) return '';
-    const refusal = job && !existsSync(job.worktreePath) ? `${agent.role}: ${folderGoneDetail(job.worktreePath, job.isolation === 'worktree')}` : null;
+    const refusal = job && !existsSync(job.worktreePath) ? `${agent.name ?? agent.role}: ${folderGoneDetail(job.worktreePath, job.isolation === 'worktree')}` : null;
     if (refusal) failScheduled(this.#db, m.id, refusal);
     else deleteScheduled(this.#db, m.id);
     broadcastScheduled(this.#db);
@@ -2851,7 +2862,7 @@ export class Supervisor implements AgentControl {
         { projectId: agent.projectId, jobId: job.id, agentId },
         { kind: 'folder_refused', path: job.worktreePath, restorable },
       );
-      throw new FolderGoneError(`${agent.role}: ${folderGoneDetail(job.worktreePath, restorable)}`, {
+      throw new FolderGoneError(`${agent.name ?? agent.role}: ${folderGoneDetail(job.worktreePath, restorable)}`, {
         code: 'folder_gone',
         jobId: job.id,
         restorable,
@@ -2930,7 +2941,7 @@ export class Supervisor implements AgentControl {
       failScheduled(
         this.#db,
         m.id,
-        job ? `${agent.role}: ${folderGoneDetail(job.worktreePath, job.isolation === 'worktree')}` : `agent ${agent.id} cannot receive messages yet`,
+        job ? `${agent.name ?? agent.role}: ${folderGoneDetail(job.worktreePath, job.isolation === 'worktree')}` : `agent ${agent.id} cannot receive messages yet`,
       );
       broadcastScheduled(this.#db);
       if (job) this.#refuseGone(agent.id, job);

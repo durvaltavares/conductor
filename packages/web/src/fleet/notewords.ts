@@ -135,13 +135,14 @@ export function noteAgents(
   projects: readonly { id: string; name: string; notes?: readonly NoteLike[] }[],
   projectId: string | null,
   jobOf: (agentId: string) => string | undefined = () => undefined,
+  labels?: ReadonlyMap<string, string>,
 ): { agentId: string; label: string }[] {
   const out: { agentId: string; label: string }[] = [];
   const many = projectId === null && projects.filter((p) => (p.notes ?? []).some((n) => n.agentId)).length > 1;
   for (const p of projects) {
     if (projectId !== null && p.id !== projectId) continue;
     const roles = new Map<string, string>();
-    for (const n of p.notes ?? []) if (n.agentId && !roles.has(n.agentId)) roles.set(n.agentId, n.agentLabel ?? 'agent');
+    for (const n of p.notes ?? []) if (n.agentId && !roles.has(n.agentId)) roles.set(n.agentId, labels?.get(n.agentId) ?? n.agentLabel ?? 'agent');
     const items = [...roles].map(([agentId, role]) => ({ agentId, role, job: jobOf(agentId) ?? 'removed' }));
     agentLabels(items).forEach((label, i) => out.push({ agentId: items[i]!.agentId, label: many ? `${p.name} / ${label}` : label }));
   }
