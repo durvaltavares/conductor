@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { AGENT_COMMANDS, type AgentCommand } from '@conductor/shared';
 import { openDb } from '../db/index.js';
-import { latestCommand, prepareAgentCommand, readCommand, recoverAgentCommands, startAgentCommand, type PreparedCommand } from '../session/agent-commands.js';
-import { decideRelease, projectReleasePending, pumpReleaseRequests, recoverReleaseRequests } from '../session/release-requests.js';
-import { supervisor } from '../session/supervisor.js';
+import { isExecuting, latestCommand, prepareAgentCommand, readCommand, recoverAgentCommands, startAgentCommand, type PreparedCommand } from '../session/agent-commands.js';
+import { followDeployments, releaseReservation, verifyReservation } from '../session/deploy-reservation.js';
+import { decideRelease, projectReleasePending, recoverReleaseRequests } from '../session/release-requests.js';
 import { RELEASE_SCOPE_HEADER } from '../session/release-scope.js';
 import { BranchError } from '../workspace/branches.js';
 
@@ -14,16 +14,11 @@ const MAX_PLANS = 200;
 export default async function agentCommandRoutes(app: FastifyInstance): Promise<void> {
   const db = openDb();
   recoverAgentCommands(db);
+  // An agent's release runs when it asks (Amendment 251): nothing is queued to pump.
   recoverReleaseRequests(db);
-  let polling = false;
-  const timer = setInterval(() => {
-    if (polling) return;
-    polling = true;
-    void pumpReleaseRequests(db, (id) => supervisor().isBusy(id)).catch((error) => {
-      app.log.error(error, 'Could not process command requests');
-    }).finally(() => { polling = false; });
-  }, 500).unref();
-  app.addHook('onClose', async () => { clearInterval(timer); });
+  // A deployment cut off by the restart is followed or verified before anything else deploys (Amendment 252).
+  const stopFollowing = followDeployments(db, isExecuting);
+  app.addHook('onClose', async () => { stopFollowing(); });
   const proposals = new Map<string, { at: number; prepared: PreparedCommand }>();
   const base = '/api/agents/:agentId/commands';
   app.post<{ Params: { agentId: string }; Body: { command?: unknown } }>(`${base}/plan`, async (req, reply) => {
@@ -67,6 +62,18 @@ export default async function agentCommandRoutes(app: FastifyInstance): Promise<
     const { agentId, id } = req.params;
     const run = readCommand(db, agentId, id);
     return run ?? reply.code(404).send({ error: 'Command report unavailable.' });
+  });
+  // Accounting for a deployment whose outcome is unknown (Amendment 252): yours, from Needs You, never an agent's.
+  app.post<{ Params: { id: string }; Body: { action?: unknown } }>('/api/deployments/:id/reconcile', async (req, reply) => {
+    if (req.headers[RELEASE_SCOPE_HEADER] !== undefined) return reply.code(403).send({ error: 'Only you can account for a deployment, in Needs You.' });
+    const action = req.body?.action;
+    if (action !== 'verify' && action !== 'release') return reply.code(400).send({ error: 'Choose verify, or release after checking it yourself.' });
+    try {
+      return action === 'verify' ? await verifyReservation(db, req.params.id) : releaseReservation(db, req.params.id);
+    } catch (error) {
+      return reply.code(error instanceof BranchError ? error.status : 409)
+        .send({ error: error instanceof BranchError ? error.message : 'This deployment could not be accounted for.' });
+    }
   });
   app.post<{ Params: { id: string }; Body: { approve?: unknown } }>('/api/release-requests/:id/decide', async (req, reply) => {
     if (req.headers[RELEASE_SCOPE_HEADER] !== undefined) return reply.code(403).send({ error: 'Use Needs You to decide this release request.' });

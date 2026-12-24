@@ -56,11 +56,11 @@ const TURN_OUTCOME = 'turn_outcome';
 const releaseTools = new Set<string>(RELEASE_TOOLS);
 
 const releaseDescriptions: Record<ReleaseTool, string> = {
-  command_finalize: 'Request finalization of your exclusive worktree after the job settles. Set deploy or cleanup only when explicitly requested. A scoped approval may be needed. Yield after receiving a receipt.',
-  command_deploy: 'Request deployment and verification of the current verified origin revision from project configuration.',
+  command_finalize: 'Merge your exclusive worktree into the integration target now, under "Allow Branch Merges by Agents". Set push (needs "Allow GitHub Push by Agents"), deploy or cleanup only when explicitly asked. Runs at once with no approval; a missing permission is a hard denial.',
+  command_deploy: 'Deploy and verify the current verified origin revision now, from project configuration, under "Allow Production Deployments by Agents". Runs at once with no approval.',
   command_preview_cleanup: 'Preview which of your work can be safely cleaned up. This is read-only and gives no consent to clean up.',
-  command_safe_cleanup: 'Request safe cleanup of your exclusively owned, integrated worktree after the job settles.',
-  command_status: 'Read your latest scoped command report or look up your command receipt by id.',
+  command_safe_cleanup: 'Safely clean up your exclusively owned, integrated worktree now, under "Allow Safe Cleanup by Agents". Runs at once with no approval.',
+  command_status: 'Read your latest scoped command report, or one by receipt id. Set wait to follow a running one until it ends or the call must answer.',
 };
 
 export const MCP_TOOLS = [
@@ -323,8 +323,8 @@ export function toolsFor(access: ToolAccess): McpTool[] {
   return access.release ? [...tools, ...RELEASE_TOOLS.map((name) => ({
     name, description: releaseDescriptions[name],
     inputSchema: { type: 'object', additionalProperties: false, properties:
-      name === 'command_finalize' ? { deploy: { type: 'boolean' }, cleanup: { type: 'boolean' } }
-        : name === 'command_status' ? { id: { type: 'string' } } : {} },
+      name === 'command_finalize' ? { push: { type: 'boolean' }, deploy: { type: 'boolean' }, cleanup: { type: 'boolean' } }
+        : name === 'command_status' ? { id: { type: 'string' }, wait: { type: 'boolean' } } : {} },
   }))] : tools;
 }
 

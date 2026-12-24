@@ -200,6 +200,92 @@ path; and precedence is `deny` > `defer` > `ask` > `allow`.
 because Amendment 148 was published first from another session. Their commit messages keep the
 old numbers.*
 
+### Amendment 252 — **One deployment per project across restarts, until the first is accounted for**
+
+Action #32: *"one deployment per project across restarts, across agents and checkouts, including direct agent execution
+under #34. When a release is interrupted, show whether it is still running, deployed, or safe to retry."* A restart had
+marked a release interrupted while its detached process went on testing, and a second ran beside it.
+
+**The reservation** (`CommandRun.reservation`, `DeployReservation`, kept in the run's own `agent_commands` result, so no
+migration): written just before the external deployment starts, with its revision, destination, phase (`deploying`,
+`verifying`, `uncertain`, `settled`), a fingerprint of the approved configuration (`deployConfigPrint`, never the commands
+themselves) and the worker's identity (`WorkerIdentity`: pid, start ticks and boot id from /proc, through `runTestCommand`'s
+`onSpawn`). While one holds (`reservationHolds`, `unaccountedDeployment`), every deployment of the project is refused at
+prepare and again at the deploy step (`deploymentHeld`), whoever asks and from whichever checkout: the reservation is the
+only path's guard, and it grants nothing. A deployment and verification that pass settle it (`completed`); any failure after
+it started leaves it `uncertain`.
+
+**Restart** (`recoverAgentCommands`, `followDeployments`, `session/deploy-reservation.ts`). A deploying run whose worker is
+still that process (`workerAlive`: same pid, start and boot, or once it is gone a process left in its group) stays running and
+is followed, never run again; its receipt ends without touching the run. When it ends, or for one cut off, the approved
+verification runs in a detached checkout at its revision (`verifyReservation`, under the project lock, with the configuration
+only if its fingerprint still matches). Passing settles it (`verified`); else it stays held. A pid now held by another
+process is not the worker, a missing process proves nothing, and no process is ever signalled. A deployment's process group is
+left running at shutdown (`runTestCommand`'s `keep`, `stopRunningTests`).
+
+**Needs You.** An `uncertain` reservation is a `deploy_unaccounted` card (`deploymentAlerts`) with what is known and the safe next
+step: **verify now** (`POST /api/deployments/:id/reconcile {action:'verify'}`) or **I checked it: release**
+(`{action:'release'}`, `releaseReservation`, `reviewed`). An agent can't call it. Each outcome is said in the agent's
+transcript (`reservationWords`).
+
+**Verified:** `session/verify-finish.ts` (205 checks): a failed deployment holds the project, its card says the next step, an agent
+can't release it and your release frees it; a hard restart with a live orphan follows it, refuses another agent's deployment
+from another checkout on the other provider, leaves another project alone, verifies once when the orphan ends and never
+signals it, then the other deployment goes once; a reused pid; a worker gone before it was recorded; a detached deployment
+whose verification only passes once it finishes; a changed configuration; an older record holding nothing. `agent/verify.ts`:
+the card and its two actions.
+
+### Amendment 251 — **Agents run their releases under four standing grants; no approvals, no Commands row**
+
+Action #34 (absorbing #31): *"grant a Claude or Codex agent specific permissions once, then say 'Commit my changes, merge
+my branches…, push to GitHub, deploy to production, and clean up your unused branches.' The agent executes the
+requested, enabled operations itself in the current task."* It replaces Action #30's approval workflow and Amendments
+249–250's Run releases autonomously and Commands row.
+
+**Grants.** `RELEASE_PERMISSIONS` are now **Allow Branch Merges by Agents** (`release.finalize`), **Allow Production
+Deployments by Agents** (`release.deploy`) and **Allow Safe Cleanup by Agents** (`release.cleanup`); **Allow GitHub Push by
+Agents** (`PUSH_PERMISSION`) is a Codex agent's `allowGithub` and a Claude agent's git push guardrail (`agentMayPush`). Each
+control says it runs on request with no further approval (`GRANT_HINTS`). `releasePermitted` checks each on its own and
+names every missing one ("Turn on … Nothing was run."): finalize needs merge, plus push when asked (`push`) or when it deploys;
+deploy needs deploy only; cleanup needs cleanup. `releaseAutonomous` is gone from the wire, the parser, Spawn, the composer and
+✓ enable all, and an old stored one grants nothing.
+
+**Direct execution.** `requestRelease` (`session/release-requests.ts`) prepares, saves the receipt and starts the command at
+once (`startAgentCommand`), with no `awaiting_approval`, `queued`, TTL or pump (`pumpReleaseRequests` and its timer are gone).
+The same request again (same agent, source and scope) returns its receipt, never a second run. `PreparedCommand.direct`: the
+requester may be mid-turn (`permitted` stops only on an explicit stop or pause; `settled` and `projectRepo(…, asking)` don't
+count it live against its own release). The tool waits for the end up to `releaseToolWait` (45 s), else answers "running" with
+`next`; `command_status` takes `wait`. An agent's finalize pushes only when asked or when it deploys (`CommandPlan.push`), else
+says "Not pushed". Cleanup keeps a worktree its agent is still working in. A pushed revision moves `refs/remotes/origin/<target>`
+too, so a when-done push after it finds nothing to push. Reports name who ran it. Approvals from before are ended at start
+(`LEGACY_NOT_RUN`) and can no longer be approved (`decideRelease`).
+
+**Messages during a deployment (was #31).** The project lock keeps who waits, by agent and why (`commandAgentWaiting`,
+`CommandWait`), never what a message says, and whether it deploys. Waiting no longer stops the command (the guard's
+"An agent is waiting" refusal is gone); stops, revoked grants, changed refs and live writers still do. Cleanup keeps a worktree
+an agent waits to work in. A deferred message is `delivery: 'deferred'` with `waitingFor` (it was reported `resumed`), and the
+message box says **Message queued until deployment finishes**. `CommandRun.deployStarted`/`deployed` and `deployOutcome` say
+"Nothing was deployed", "Deployed, but verification did not complete" or "may have changed the live service", in the report,
+on failure and on restart.
+
+**Web.** The Commands row is gone (`AgentCommands.tsx` keeps only `CommandScope`, for an old request's Needs You card; its
+endpoints are gone). The finish section reads **WHEN DONE, CONDUCTOR WILL →** in Spawn and the composer.
+
+**Not enforced in the shell.** Conductor's operations enforce all four grants. An agent's own shell is governed by its
+guardrails and mode: a Claude agent's push grant is its git push deny rule, but merging, deploying or deleting by shell, and
+anything a Codex agent on Full access runs, are outside these checks. Merges go into the configured integration target only.
+
+**Timeout (#33).** The deployment step still runs under `runTestCommand(…, TEST_TIMEOUT_MS)`, 30 minutes, so a longer direct
+deployment is cut off: #33 applies to that executor. The tool call itself is never the limit (`releaseToolWait`).
+
+**Verified:** `session/verify-finish.ts` (184 checks), both providers, with a fake Codex App Server so none starts: all four
+grants off, then each alone; compound merge, push, deploy, verify with every finish toggle off and no approval; staged changes;
+a failed build; a failed verification; a grant revoked mid-deployment; messages and a second agent's launch held at checkout,
+during the deploy and before verification, each delivered once in order afterwards, another project not held, one deployment
+and one verification; restart mid-deployment; old approvals; a finish after the agent's push; finish toggles granting nothing; a
+long deployment followed by `command_status`; the 30-minute limit. `agent/verify.ts`, `spawn/verify.ts`, `lib/verify.ts`: names,
+hints, enable all, no autonomous flag, no Commands row, the finish label, deferred notices, the three outcomes.
+
 ### Amendment 250 — **The same two at launch; Commands in one row, its report shut unless asked for**
 
 Asked 23 Dec: *"add 'Enable all' and 'Run releases automonomously' when i spawn agents"*, *"the Commands below do

@@ -1,5 +1,5 @@
 import { COMMAND_GUIDANCE_KEY, COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE, supportsAgentRelease } from '@conductor/shared';
-import { commandAgentWaiting, projectCommand } from './command-lock.js';
+import { commandAgentWaiting, projectCommand, projectCommandDeploys, type CommandWait } from './command-lock.js';
 /**
  * Supervisor — who runs, when, and with what rope.
  *
@@ -1260,7 +1260,7 @@ export class Supervisor implements AgentControl {
     // Its folder is gone: put back first when its own clean-up took it (Amendment 219), else
     // failed with the reason, rather than a launch error (Amendment 114).
     // Its job's when-done steps are running (Amendment 219): it starts once they end, as pump() would start it then.
-    if (this.#afterFinish(job, agentId, `launch:${agentId}`, () => this.pump())) return;
+    if (this.#afterFinish(job, agentId, `launch:${agentId}`, () => this.pump(), 'launch')) return;
     if (this.#restoreFirst(job, () => void this.#launch(agentId, resumeFrom))) return;
     if (this.#refuseGone(agentId, job)) return;
 
@@ -2066,7 +2066,7 @@ export class Supervisor implements AgentControl {
         this.#active.has(agent.id) || this.#manualDeliveries.has(agent.id) ||
         this.#slotsUsed() >= slotLimit() || arbiter().openFor(agent.id).length > 0) return false;
     const job = getJob(this.#db, agent.jobId);
-    return !job || !this.#afterFinish(job, agent.id, `manual:${outcome.id}`, () => this.pump());
+    return !job || !this.#afterFinish(job, agent.id, `manual:${outcome.id}`, () => this.pump(), 'manual');
   }
 
   #pumpManualConfirmations(): void {
@@ -2125,7 +2125,7 @@ export class Supervisor implements AgentControl {
 
   /** `action_next` (routes/helpers.ts): the agent's next Action, made active, and every tab told. */
   actionNext(agentId: string): NextAction {
-    if (openRelease(this.#db, agentId, true)) throw new ActionError('This Action is waiting for its release receipt. Yield and check command_status after it settles.', 409);
+    if (openRelease(this.#db, agentId, true)) throw new ActionError('This Action’s release is still running. Follow it with command_status and wait, then go on.', 409);
     const next = nextAction(this.#db, agentId);
     if (next.kind === 'item') {
       if (this.#active.has(agentId)) this.#turnActions.set(agentId, next.item.number);
@@ -2136,7 +2136,7 @@ export class Supervisor implements AgentControl {
 
   /** `action_close` (routes/helpers.ts): one of its Actions closed, with what it did. */
   actionClose(agentId: string, ref: unknown, summary: unknown): ReturnType<typeof closeAction> {
-    if (openRelease(this.#db, agentId, true)) throw new ActionError('Wait for the release result before closing this Action. Check command_status.', 409);
+    if (openRelease(this.#db, agentId, true)) throw new ActionError('This Action’s release is still running. Follow it with command_status and wait, then close it with the result.', 409);
     const release = actionReleaseReport(this.#db, agentId, ref);
     const closed = closeAction(this.#db, agentId, ref, release && typeof summary === 'string' ? summary + release : summary);
     const turn = this.#turns.get(agentId);
@@ -2669,12 +2669,14 @@ export class Supervisor implements AgentControl {
    * whose finish runs no steps waits for nothing. Held in memory: a daemon stopped meanwhile
    * loses it, as it loses the steps' own run.
    */
-  #afterFinish(job: Job, agentId: string, key: string | null, go: () => void): boolean {
+  #afterFinish(job: Job, agentId: string, key: string | null, go: () => void, why: CommandWait = 'message'): boolean {
     const command = projectCommand(job.projectId);
     if (command) {
-      commandAgentWaiting(job.projectId);
+      // Kept by agent and why, never by what a message says (Amendment 251); the command goes on.
+      commandAgentWaiting(job.projectId, agentId, why);
       if (key !== null && this.#afterFinishing.has(key)) return true;
       if (key !== null) this.#afterFinishing.add(key);
+      console.log(`[supervisor] ${agentId}: ${why} waits for project ${job.projectId}'s running command`);
       void command.then(() => {
         if (key !== null) this.#afterFinishing.delete(key);
         go();
@@ -2784,10 +2786,23 @@ export class Supervisor implements AgentControl {
   // ── user controls ─────────────────────────────────────────────────────────
 
   /**
-   * Mid-task message. Resumes a finished or parked agent if it is not live — in a free slot.
-   * With every slot taken it waits for one (Amendment 168): `'queued'`.
+   * Why a message to `agentId` would wait now (Amendment 251): its project's running command, which
+   * deploys or not, or its job's when-done steps. Undefined when it would go at once.
    */
-  sendMessage(agentId: string, text: string, synthetic = false): 'sent' | 'resumed' | 'queued' {
+  waitingFor(agentId: string): 'deployment' | 'command' | 'finish' | undefined {
+    const agent = getAgent(this.#db, agentId);
+    const job = agent ? getJob(this.#db, agent.jobId) : undefined;
+    if (!job) return undefined;
+    if (projectCommand(job.projectId)) return projectCommandDeploys(job.projectId) ? 'deployment' : 'command';
+    return this.#finishing.has(job.id) ? 'finish' : undefined;
+  }
+
+  /**
+   * Mid-task message. Resumes a finished or parked agent if it is not live — in a free slot.
+   * With every slot taken it waits for one (Amendment 168): `'queued'`. Waiting for its project's
+   * command or its job's when-done steps it is `'deferred'` (Amendment 251), and goes once, in order.
+   */
+  sendMessage(agentId: string, text: string, synthetic = false): 'sent' | 'resumed' | 'queued' | 'deferred' {
     const agent = getAgent(this.#db, agentId);
     const job = agent ? getJob(this.#db, agent.jobId) : undefined;
     // Its job's when-done steps are running (Amendment 219): it waits for them, then goes as it would have.
@@ -2801,7 +2816,7 @@ export class Supervisor implements AgentControl {
         }
       })
     ) {
-      return 'resumed';
+      return 'deferred';
     }
 
     const runner = this.#runners.get(agentId);
@@ -2907,7 +2922,7 @@ export class Supervisor implements AgentControl {
     }
     const job = getJob(this.#db, agent.jobId);
     // Its job's when-done steps first, then its folder back when its own clean-up took it (Amendment 219); pump() gives it a slot again then.
-    if (job && this.#afterFinish(job, agent.id, `slot:${agent.id}`, () => this.pump())) return;
+    if (job && this.#afterFinish(job, agent.id, `slot:${agent.id}`, () => this.pump(), 'slot')) return;
     if (job && this.#restoreFirst(job, () => this.pump())) return;
     const recoveryId = this.#recoveryForMessage(m.id);
     if (!job || !existsSync(job.worktreePath)) {
@@ -3123,7 +3138,7 @@ export class Supervisor implements AgentControl {
     const agent = getAgent(this.#db, agentId);
     const job = agent ? getJob(this.#db, agent.jobId) : undefined;
     if (!agent || !job) return;
-    if (!onPromptAccepted && this.#afterFinish(job, agentId, null, () => void this.#launchWithPrompt(agentId, resume, prompt, synthetic, options))) return;
+    if (!onPromptAccepted && this.#afterFinish(job, agentId, null, () => void this.#launchWithPrompt(agentId, resume, prompt, synthetic, options), 'resume')) return;
     if (!onPromptAccepted && this.#restoreFirst(job, () => void this.#launchWithPrompt(agentId, resume, prompt, synthetic, options))) return;
     if (this.#refuseGone(agentId, job)) return;
 

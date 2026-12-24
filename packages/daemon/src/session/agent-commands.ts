@@ -2,7 +2,7 @@ import { mkdtemp, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Agent, AgentCommand, BranchInfo, CommandBranch, CommandPlan, CommandRun, Job } from '@conductor/shared';
-import { commandDeployment, deploymentKey, isReadOnlyRole, PERSONAS_KEY, personaFor, personasFrom, RELEASE_PERMISSIONS, renamedPersona, supportsAgentRelease, WRITE_TOOLS, type ReleasePermission } from '@conductor/shared';
+import { commandDeployment, deploymentKey, deployOutcome, isReadOnlyRole, PERSONAS_KEY, personaFor, personasFrom, PUSH_PERMISSION, RELEASE_PERMISSIONS, renamedPersona, reservationHolds, supportsAgentRelease, WRITE_TOOLS } from '@conductor/shared';
 import type { Db } from '../db/index.js';
 import { hub } from '../hub.js';
 import { readSettings } from '../settings.js';
@@ -10,7 +10,8 @@ import { BranchError, branchAction, checkDisposableWorktree, cleanUpMerged, comm
 import { git, gitOk, listWorktrees } from '../workspace/git.js';
 import { projectRepo } from '../workspace/project-repo.js';
 import { WorkspaceStore } from '../workspace/store.js';
-import { commandHasWaitingAgent, projectCommand, reserveProjectCommand } from './command-lock.js';
+import { commandWaiters, projectCommand, reserveProjectCommand } from './command-lock.js';
+import { deployConfigPrint, deploymentHeld, workerAlive, workerIdentity } from './deploy-reservation.js';
 import { hasQueuedFinish, outputTail, runTestCommand, TEST_TIMEOUT_MS } from './finish.js';
 import { listScheduled } from './schedule.js';
 import { agentsForJob, getAgent, getAgentPersona, getJob, getRerunPending, jobsForProject, listJobs, listProjects, pendingRequests } from './store.js';
@@ -20,6 +21,12 @@ const isProjectWide = (command: AgentCommand) => command === 'finalize-all' || c
 const deploys = (command: AgentCommand) => command === 'deploy' || command.endsWith('-deploy');
 const heads = (name: string) => `refs/heads/${name}`;
 const refuse = (message: string): never => { throw new BranchError(409, message); };
+
+/**
+ * For verify-finish.ts only: awaited where a deployment can be held, as its checkout is made and before
+ * its verification, so a message or a launch can be sent at that point. Unset, it costs nothing.
+ */
+export const commandPause: { at?: (point: 'checkout' | 'verify') => Promise<void> } = {};
 
 /** How much of a failed step's output its report keeps: enough to say why it failed, not the whole run. */
 export const FAILED_OUTPUT_LINES = 40;
@@ -31,26 +38,38 @@ export function failedStep(title: string, result: { code: number | null; timedOu
   return output.trim() ? `${why} Its last output:\n${output}` : why;
 }
 
-interface CommandOptions { release?: boolean; proposing?: boolean; cleanupAfter?: boolean }
+/**
+ * `release`: run for the agent that asked, at once and under its grants (Amendment 251), while it waits
+ * on the tool. `push`: the plan pushes, so it needs the push grant too.
+ */
+interface CommandOptions { release?: boolean; proposing?: boolean; cleanupAfter?: boolean; push?: boolean }
 
-export function releasePermitted(a: Agent, command: AgentCommand, cleanupAfter = false): string | null {
+const PUSH_RULE = 'Bash(git push:*)';
+
+/** The push grant (Amendment 251): a Codex agent's GitHub switch, a Claude agent's git push guardrail. */
+export function agentMayPush(a: Agent): boolean {
+  return a.provider === 'codex' ? a.autonomy.allowGithub === true : !a.autonomy.disallowedTools.includes(PUSH_RULE);
+}
+
+/** Each grant an agent's release needs, on its own (Amendment 251); a missing one is a hard denial, named. */
+export function releasePermitted(a: Agent, command: AgentCommand, cleanupAfter = false, push = false): string | null {
   if (!supportsAgentRelease(a.provider)) return 'Agent release commands require Claude or Codex.';
   if (command === 'preview-cleanup') return null;
-  if (a.parentId) return 'Only the owner of an exclusive job may request release commands. Ask the lead agent or use Commands.';
+  if (a.parentId) return 'Only the owner of an exclusive job may run release commands. Ask the lead agent.';
   if (isReadOnlyRole(a.role) || a.autonomy.mode === 'plan' || WRITE_TOOLS.every((tool) => a.autonomy.disallowedTools.includes(tool))) {
     return 'This agent is read-only. Use a writing agent that owns its worktree.';
   }
-  const needed: ReleasePermission[] = [];
-  if (command.startsWith('finalize')) needed.push('finalize');
-  if (deploys(command)) needed.push('deploy');
-  if (command === 'cleanup' || cleanupAfter) needed.push('cleanup');
-  const missing = needed.filter((permission) => a.autonomy.release?.[permission] !== true);
-  return missing.length ? `Enable ${missing.map((permission) => RELEASE_PERMISSIONS[permission]).join(' and ')} in this agent’s settings.` : null;
+  const missing: string[] = [];
+  if (command.startsWith('finalize') && a.autonomy.release?.finalize !== true) missing.push(RELEASE_PERMISSIONS.finalize);
+  if (push && !agentMayPush(a)) missing.push(PUSH_PERMISSION);
+  if (deploys(command) && a.autonomy.release?.deploy !== true) missing.push(RELEASE_PERMISSIONS.deploy);
+  if ((command === 'cleanup' || cleanupAfter) && a.autonomy.release?.cleanup !== true) missing.push(RELEASE_PERMISSIONS.cleanup);
+  return missing.length ? `Turn on ${missing.map((m) => `"${m}"`).join(' and ')} in this agent’s settings. Nothing was run.` : null;
 }
 
 function permitted(db: Db, a: Agent, command: AgentCommand, shell: boolean, options: CommandOptions = {}): string | null {
   if (options.release) {
-    const denied = releasePermitted(a, command, options.cleanupAfter);
+    const denied = releasePermitted(a, command, options.cleanupAfter, options.push);
     if (denied) return denied;
   }
   if (command === 'preview-cleanup') return null;
@@ -61,7 +80,10 @@ function permitted(db: Db, a: Agent, command: AgentCommand, shell: boolean, opti
       WRITE_TOOLS.every((tool) => autonomy.disallowedTools.includes(tool))) return 'This agent is read-only.';
   const parent = a.parentId ? getAgent(db, a.parentId) : null;
   if (parent && parent.status !== 'done') return 'This helper is still managed by its orchestrator.';
-  if ((!options.proposing && (a.status !== 'done' || a.blockMode || getRerunPending(db, a.id))) || pendingRequests(db).some((r) => r.agentId === a.id) ||
+  // The agent that asked may be mid-turn, waiting on this; an explicit stop or pause still ends it (Amendment 251).
+  if (options.release) {
+    if (a.status === 'stopped' || a.blockMode) return 'This agent was stopped or paused. Nothing more was run.';
+  } else if ((!options.proposing && (a.status !== 'done' || a.blockMode || getRerunPending(db, a.id))) || pendingRequests(db).some((r) => r.agentId === a.id) ||
       listScheduled(db).some((m) => m.agentId === a.id && m.error === null)) return 'Wait for this agent to finish its current or scheduled work.';
   if (!isCleanup(command) && (config && config.tools.push === false || !options.release && a.provider === 'codex' && autonomy.allowGithub !== true)) return 'This agent needs permission to push the integration ref.';
   if (shell && (config && config.tools.bash === false || autonomy.disallowedTools.some((rule) => /^Bash(?:\(|$)/i.test(rule)))) {
@@ -70,17 +92,20 @@ function permitted(db: Db, a: Agent, command: AgentCommand, shell: boolean, opti
   return null;
 }
 
-function settled(db: Db, job: Job, agents = agentsForJob(db, job.id)): boolean {
-  const ids = new Set(agents.map((a) => a.id));
-  return job.status === 'done' && agents.length > 0 &&
-    agents.every((a) => a.projectId === job.projectId && a.status === 'done' && !a.blockMode && !getRerunPending(db, a.id)) &&
+function settled(db: Db, job: Job, agents = agentsForJob(db, job.id), requester?: string): boolean {
+  // The agent that asked runs this itself (Amendment 251): its own job may be working only because it is.
+  const others = agents.filter((a) => a.id !== requester);
+  const ids = new Set(others.map((a) => a.id));
+  const asking = requester !== undefined && agents.some((a) => a.id === requester) && job.status === 'working';
+  return (job.status === 'done' || asking) && agents.length > 0 && agents.every((a) => a.projectId === job.projectId) &&
+    others.every((a) => a.status === 'done' && !a.blockMode && !getRerunPending(db, a.id)) &&
     !pendingRequests(db).some((r) => ids.has(r.agentId)) &&
     !listScheduled(db).some((m) => m.error === null && ids.has(m.agentId));
 }
 
-async function eligible(db: Db, repo: BranchRepo, job: Job, branch: Pick<BranchInfo, 'name' | 'head' | 'worktree' | 'ahead' | 'upstream'>, cleanup: boolean, base: string, staged: boolean, proposing = false, deployOnly = false): Promise<string | null> {
+async function eligible(db: Db, repo: BranchRepo, job: Job, branch: Pick<BranchInfo, 'name' | 'head' | 'worktree' | 'ahead' | 'upstream'>, cleanup: boolean, base: string, staged: boolean, proposing = false, deployOnly = false, requester?: string): Promise<string | null> {
   const agents = agentsForJob(db, job.id);
-  if (agents.length !== 1 || !proposing && !settled(db, job, agents) || hasQueuedFinish(job.id)) return 'Shared, active, or pending work.';
+  if (agents.length !== 1 || !proposing && !settled(db, job, agents, requester) || hasQueuedFinish(job.id)) return 'Shared, active, or pending work.';
   const ws = new WorkspaceStore(db).get(job.id);
   if (job.isolation !== 'worktree' || !ws || ws.removedAt || ws.isolation !== 'worktree' || ws.projectId !== job.projectId ||
       ws.repoPath !== repo.root || ws.branch !== branch.name || ws.path !== job.worktreePath ||
@@ -91,7 +116,7 @@ async function eligible(db: Db, repo: BranchRepo, job: Job, branch: Pick<BranchI
       !await gitOk(repo.root, ['merge-base', '--is-ancestor', ws.baseRef, branch.head])) return 'Branch includes work outside the recorded base.';
   if (cleanup) {
     if (branch.upstream) return 'This branch has an upstream.';
-    try { await previewSafeCleanup(repo, branch.name, proposing ? job.id : undefined); } catch (error) {
+    try { await previewSafeCleanup(repo, branch.name, proposing || requester !== undefined ? job.id : undefined); } catch (error) {
       return error instanceof BranchError ? error.message : 'Could not verify safe cleanup.';
     }
     return null;
@@ -113,6 +138,8 @@ export interface PreparedCommand {
   deploy: ReturnType<typeof commandDeployment>;
   endpoint: string | null;
   indexes: Record<string, string>;
+  /** Run for the agent that asked, at once, under its grants (Amendment 251). Absent for a user's command. */
+  direct?: true;
 }
 
 async function sameRepository(repo: BranchRepo, path: string): Promise<boolean> {
@@ -125,21 +152,25 @@ export async function prepareAgentCommand(db: Db, agentId: string, command: Agen
   const agent = getAgent(db, agentId);
   if (!agent) throw new BranchError(404, 'No such agent.');
   const project = listProjects(db).find((p) => p.id === agent.projectId);
-  const repo = await projectRepo(db, agent.projectId, async () => refuse('Commands keep job records.'));
+  const repo = await projectRepo(db, agent.projectId, async () => refuse('Commands keep job records.'), options.release ? agentId : undefined);
   if (!project || !repo) throw new BranchError(404, 'No such project.');
   const state = await listBranches(repo);
   const target = state.branches.find((b) => b.isTarget);
   const test = project.testCommand?.trim() || null;
   const deploy = deploys(command) ? commandDeployment(readSettings()[deploymentKey(project.id)]) : null;
   const jobs = jobsForProject(db, project.id);
+  // An agent's merge pushes only when asked, or when it goes on to deploy the merged revision (Amendment 251).
+  const pushes = options.release === true && command.startsWith('finalize') ? options.push === true || deploys(command) : undefined;
   const plan: CommandPlan = { command, target: repo.target, targetHead: target?.head ?? '', destination: deploy?.destination ?? null, eligible: [], skipped: [], reason: null,
-    ...(options.cleanupAfter ? { cleanupAfter: true } : {}) };
-  const prepared = { agentId, projectId: project.id, plan, root: repo.root, checkout: state.targetCheckout?.path ?? null, test, deploy, endpoint: null as string | null, indexes: Object.create(null) as Record<string, string> };
-  plan.reason = permitted(db, agent, command, !isCleanup(command) && (test !== null || deploys(command)), options);
+    ...(options.cleanupAfter ? { cleanupAfter: true } : {}), ...(pushes !== undefined ? { push: pushes } : {}) };
+  const prepared: PreparedCommand = { agentId, projectId: project.id, plan, root: repo.root, checkout: state.targetCheckout?.path ?? null, test, deploy, endpoint: null, indexes: Object.create(null) as Record<string, string>,
+    ...(options.release ? { direct: true as const } : {}) };
+  plan.reason = permitted(db, agent, command, !isCleanup(command) && (test !== null || deploys(command)), { ...options, push: pushes === true });
   if (repo.path !== repo.root) plan.reason ??= 'Register the repository root to run agent commands safely.';
   if (projectCommand(project.id)) plan.reason ??= 'A command is running for this project.';
   if (!target) plan.reason ??= 'The integration target does not exist.';
   if (deploys(command) && !deploy) plan.reason ??= 'Configure deployment and verification for this project in Settings.';
+  if (deploys(command)) plan.reason ??= deploymentHeld(db, project.id);
   if (!isCleanup(command) && (state.targetCheckout?.path !== repo.path || !state.targetCheckout?.clean || target?.live || state.rootLive)) plan.reason ??= 'The integration checkout must be clean and idle.';
   if (!isCleanup(command) && jobs.some((j) => j.branch === repo.target && !settled(db, j))) plan.reason ??= 'The integration target has active or pending work.';
   if (!isCleanup(command) && !state.remote) plan.reason ??= 'Configure the project origin first.';
@@ -164,7 +195,7 @@ export async function prepareAgentCommand(db: Db, agentId: string, command: Agen
       ? await commandIndex(job.worktreePath) : null;
     const why = branch.isTarget || branch.name === project.defaultBranch ? 'Protected integration or default branch.'
       : !job || !isProjectWide(command) && job.id !== agent.jobId ? 'No proven ownership in this scope.'
-      : await eligible(db, repo, job, branch, isCleanup(command), target.head, index !== null, options.proposing, command === 'deploy');
+      : await eligible(db, repo, job, branch, isCleanup(command), target.head, index !== null, options.proposing, command === 'deploy', options.release ? agentId : undefined);
     if (why) plan.skipped.push({ branch: branch.name, why });
     else if (job) {
       if (index) prepared.indexes[job.id] = index.raw;
@@ -195,22 +226,38 @@ export function latestCommand(db: Db, agentId: string): CommandRun | null {
 export function recoverAgentCommands(db: Db): void {
   for (const row of db.prepare('SELECT agent_id, project_id, result FROM agent_commands WHERE running = 1').all()) {
     const run = JSON.parse(String(row.result)) as CommandRun;
+    // Its deployment's process outlived the restart (Amendment 252): followed, never run again.
+    if (run.reservation && reservationHolds(run.reservation) && workerAlive(run.reservation.worker)) {
+      run.current = `Following the deployment still running after a restart (process ${run.reservation.worker!.pid})`;
+      run.report.push(`Conductor restarted while this deployed. Its process ${run.reservation.worker!.pid} still runs: Conductor follows it, never runs it again, and verifies it when it ends.`);
+      saveCommand(db, String(row.agent_id), String(row.project_id), run);
+      continue;
+    }
+    if (run.reservation && reservationHolds(run.reservation)) run.reservation.phase = 'uncertain';
     run.report.push(`Interrupted during ${run.current ?? 'startup'}. Review the refs and deployment before running another command.`);
     run.state = 'interrupted';
     run.current = null;
+    const outcome = deployOutcome(run);
+    if (outcome) run.report.push(outcome);
     saveCommand(db, String(row.agent_id), String(row.project_id), run);
   }
 }
 
+/** The runs this daemon is executing now (Amendment 252): followDeployments leaves them to their executor. */
+const executing = new Set<string>();
+export const isExecuting = (id: string) => executing.has(id);
+
 export function startAgentCommand(db: Db, prepared: PreparedCommand, id: string, options?: { validate: () => void; complete: (run: CommandRun) => void }): CommandRun {
   if (prepared.plan.reason) refuse(prepared.plan.reason);
   if (jobsForProject(db, prepared.projectId).some((job) => hasQueuedFinish(job.id))) refuse('An automatic When done workflow is running.');
-  const release = reserveProjectCommand(prepared.projectId);
+  const release = reserveProjectCommand(prepared.projectId, deploys(prepared.plan.command));
   if (!release) throw new BranchError(409, 'A command is already running for this project.');
   const run: CommandRun = { id, plan: prepared.plan, state: 'running', current: 'Checking the confirmed scope', report: [] };
   try { saveCommand(db, prepared.agentId, prepared.projectId, run); }
   catch (error) { release(); throw error; }
+  executing.add(id);
   void execute(db, prepared, run, options?.validate).finally(() => {
+    executing.delete(id);
     release();
     options?.complete(run);
   }).catch((error) => console.error('[command]', error));
@@ -226,17 +273,20 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
   const stage = (current: string) => { run.current = current; save(); };
   const say = (line: string) => { run.report.push(line); save(); };
   try {
-    const repo = await projectRepo(db, projectId, async () => refuse('Commands keep job records.'));
+    const asking = p.direct ? agentId : undefined;
+    const repo = await projectRepo(db, projectId, async () => refuse('Commands keep job records.'), asking);
     if (!repo || repo.root !== p.root || repo.target !== plan.target) throw new BranchError(409, 'The integration target changed.');
     const guard = async (item = command === 'deploy' ? plan.source : undefined, cleaning = isCleanup(command)): Promise<void> => {
       validate?.();
-      if (commandHasWaitingAgent(projectId)) refuse('An agent is waiting to start work in this project.');
+      // An agent waiting for this to settle is interest, not a conflict (Amendment 251): its message,
+      // launch or resume starts when this ends, so it never stops the run. Stops, revoked grants,
+      // changed refs and live writers below still do.
       const agent = getAgent(db, agentId);
       if (!agent || agent.projectId !== projectId) throw new BranchError(409, 'The requesting agent changed.');
       const why = permitted(db, agent, command, !isCleanup(command) && (p.test !== null || deploys(command)),
-        { release: validate !== undefined, cleanupAfter: plan.cleanupAfter });
+        { release: validate !== undefined || p.direct === true, cleanupAfter: plan.cleanupAfter, push: plan.push === true });
       if (why) refuse(why);
-      const fresh = await projectRepo(db, projectId, async () => refuse('Commands keep job records.'));
+      const fresh = await projectRepo(db, projectId, async () => refuse('Commands keep job records.'), asking);
       if (!fresh || fresh.root !== p.root || fresh.target !== plan.target) refuse('The integration target changed.');
       const worktrees = await listWorktrees(repo.root);
       const target = worktrees.find((wt) => wt.branch === plan.target);
@@ -263,17 +313,26 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
         const branch = { name: item.name, head: item.head, ahead: Number(ahead.trim()),
           worktree: { path: item.path, uncommitted: dirty ? 1 : 0 },
           upstream: upstream.trim() ? { ref: upstream.trim(), ahead: 0, behind: 0 } : null };
-        const why = await eligible(db, repo, job, branch, cleaning, plan.targetHead, item.stagedPaths !== undefined, false, command === 'deploy');
+        const why = await eligible(db, repo, job, branch, cleaning, plan.targetHead, item.stagedPaths !== undefined, false, command === 'deploy', p.direct ? agentId : undefined);
         if (why && why !== 'Already integrated.') refuse(`${item.name}: ${why}`);
       }
 
     };
-    const check = async (title: string, script: string, cwd: string, revision?: string) => {
+    const check = async (title: string, script: string, cwd: string, revision?: string, runner: Parameters<typeof runTestCommand>[4] = {}) => {
       stage(title);
-      const result = await runTestCommand(script, cwd, TEST_TIMEOUT_MS, revision);
+      const result = await runTestCommand(script, cwd, TEST_TIMEOUT_MS, revision, runner);
       if (result.code !== 0 || result.timedOut) refuse(failedStep(title, result));
       say(`${title} passed.`);
     };
+    // Kept, whatever the plan said (Amendment 251): a worktree an agent waits to work in, and the one the
+    // agent that asked is still working in.
+    const awaited = (item: CommandBranch) => commandWaiters(projectId).some((id) => getAgent(db, id)?.jobId === item.jobId);
+    const inUse = (item: CommandBranch) => {
+      const owner = getAgent(db, agentId);
+      return p.direct === true && owner?.jobId === item.jobId && owner.status !== 'done' && owner.status !== 'stopped' && owner.status !== 'failed';
+    };
+    const keep = (item: CommandBranch): string | null => awaited(item) ? `Preserved ${item.name}: an agent is waiting to work in it.`
+      : inUse(item) ? `Preserved ${item.name}: its agent is still working in it. Clean it up once it is idle.` : null;
     if (!isCleanup(command) && command !== 'deploy' && plan.eligible.length === 0) refuse('There are no eligible branches to finalize.');
     await guard();
     if (!isCleanup(command)) {
@@ -286,6 +345,8 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
     for (const planned of plan.eligible) {
       let item = planned;
       if (isCleanup(command)) {
+        const kept = keep(item);
+        if (kept) { say(kept); continue; }
         stage(`Cleaning ${item.name}`);
         await cleanUpMerged(repo, item.name, () => guard(item));
         db.prepare('INSERT OR IGNORE INTO command_cleanups (job_id) VALUES (?)').run(item.jobId);
@@ -319,7 +380,9 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
       await guard();
       if (p.test) await check(`Test ${plan.target}`, p.test, p.checkout!);
       await guard();
-      if (tip !== plan.targetHead) {
+      if (tip !== plan.targetHead && plan.push === false) {
+        say(`Merged into ${heads(plan.target)} at ${tip}. Not pushed: no push was asked for.`);
+      } else if (tip !== plan.targetHead) {
         stage('Pushing and verifying origin');
         await pushCommandRevision(repo, endpoint!, tip, plan.targetHead, () => guard());
         say(`Pushed and verified origin/${plan.target} at ${tip}.`);
@@ -329,6 +392,7 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
         if (await commandRemote(repo) !== endpoint || await commandRemoteTip(repo, endpoint!, plan.target) !== tip) refuse('Origin no longer matches the revision to deploy.');
         await guard();
         stage('Preparing a detached deployment checkout');
+        await commandPause.at?.('checkout');
         const checkout = await mkdtemp(join(tmpdir(), 'conductor-deploy-'));
         say(`Deployment checkout ${checkout} at ${tip}.`);
         await git(repo.root, ['worktree', 'add', '--detach', '--', checkout, tip]);
@@ -337,9 +401,26 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
           if ((await git(checkout, ['rev-parse', 'HEAD'])).trim() !== tip) refuse('The deployment checkout moved.');
         };
         await guardDeployment();
-        await check(`Deploy ${tip} to ${p.deploy.destination}`, p.deploy.command, checkout, tip);
+        // The project's deployment reservation (Amendment 252), held until this is accounted for: no other
+        // deployment of the project starts meanwhile, by any path, across restarts.
+        const held = deploymentHeld(db, projectId, run.id);
+        if (held) refuse(held);
+        run.reservation = { revision: tip, destination: p.deploy.destination, phase: 'deploying', since: new Date().toISOString(), config: deployConfigPrint(p.deploy) };
+        // From here a failure may have changed the live service: the report says which (Amendment 251).
+        run.deployStarted = true;
+        save();
+        await check(`Deploy ${tip} to ${p.deploy.destination}`, p.deploy.command, checkout, tip, {
+          keep: true,
+          onSpawn: (pid) => { const worker = workerIdentity(pid); if (worker && run.reservation) { run.reservation.worker = worker; save(); } },
+        });
+        run.deployed = true;
+        run.reservation.phase = 'verifying';
+        save();
         await guardDeployment();
+        await commandPause.at?.('verify');
         await check(`Verify deployment to ${p.deploy.destination} at ${tip}`, p.deploy.verify, checkout, tip);
+        run.reservation = { ...run.reservation, phase: 'settled', settled: 'completed' };
+        save();
         await guardDeployment();
         if (await commandRemote(repo) !== endpoint || await commandRemoteTip(repo, endpoint!, plan.target) !== tip) {
           refuse('Origin changed during deployment. Review the deployed revision before requesting another command.');
@@ -354,6 +435,8 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
     }
     if (plan.cleanupAfter) {
       for (const item of finalized) {
+        const kept = keep(item);
+        if (kept) { say(kept); continue; }
         stage(`Previewing cleanup of ${item.name}`);
         await guard(item);
         try {
@@ -374,6 +457,12 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
     const detail = error instanceof BranchError ? error.message : 'A Git or filesystem operation failed. Review the reported steps and the worktrees.';
     run.report.push(`${run.current ?? 'Command'}: ${detail}`);
     run.state = 'failed';
+    const outcome = deployOutcome(run);
+    if (outcome) run.report.push(outcome);
+    if (run.reservation && reservationHolds(run.reservation)) {
+      run.reservation.phase = 'uncertain';
+      run.report.push('This project’s next deployment waits until this one is accounted for: verify it, or check it and release it, in Needs You.');
+    }
   } finally {
     run.current = null;
     save();

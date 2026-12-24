@@ -65,6 +65,7 @@ import { DAILY_KEY, MONTHLY_KEY, dailyBudget, monthlyBudget, onCostChanged, prov
 import { onSettingsChanged } from '../settings.js';
 import { clearTurnOutcome, turnOutcomeAlerts } from './turn-outcome.js';
 import { openRelease, releaseAlerts } from './release-requests.js';
+import { deploymentAlerts } from './deploy-reservation.js';
 import { finishAlerts, onFinishesChanged } from './finish.js';
 
 /** Causes a person has to fix: the network or the login is broken, not busy. */
@@ -188,6 +189,7 @@ export class Alerts {
       ...finishAlerts(this.#db),
       ...turnOutcomeAlerts(this.#db),
       ...releaseAlerts(this.#db),
+      ...deploymentAlerts(this.#db),
     ].sort((a, b) => a.since.localeCompare(b.since));
     return [...this.#daily(), ...this.#monthly(), ...this.#notesDue(), ...this.#outages(), ...this.#connection(now), ...this.#reconnecting(), ...derived].filter(
       (a) => !this.#dismissed(a.id),

@@ -1,4 +1,3 @@
-import { AgentCommands } from './AgentCommands.js';
 /**
  * The composer.  TRACK B.
  *
@@ -27,7 +26,7 @@ import { openProject } from '../shell/nav.js';
 import { replyBarLine, replyBarWords } from './replybar.js';
 import { useEffect, useMemo, useState } from 'react';
 import { HELPER_NOT_SCHEDULED, WHEN_DONE_LABELS, WHEN_DONE_STEPS, everyWords, normaliseAutonomy, spentOn, stepsOn, whenDoneOf, type Agent, type Autonomy, type EffortLevel, type Every, type RecurringJob, type SendMessageResponse, type WhenDone, type WhenDoneStep } from '@conductor/shared';
-import { RELEASE_PERMISSIONS, isReadOnlyRole, type ReleasePermission } from '@conductor/shared';
+import { GRANT_HINTS, PUSH_PERMISSION, RELEASE_PERMISSIONS, isReadOnlyRole, type ReleasePermission } from '@conductor/shared';
 import { BUDGET_RAISES, budgetOf, parseBudget, type Budget } from '../shell/autonomy.js';
 import { Chevron, ModelSelect, ProviderModelSelect, fmtMoney } from '../shell/ui.js';
 import { modelProblem, shortModel, useModels } from '../lib/models.js';
@@ -160,9 +159,10 @@ const PILLS: PillDef[] = [
   },
   {
     id: 'push',
-    label: 'allow git push',
+    // The push grant (Amendment 251): on, the agent pushes when you ask; off, `git push` is denied in every mode.
+    label: PUSH_PERMISSION,
     guard: true,
-    hint: 'Off adds a deny rule on `git push` that survives every permission mode, without forbidding git.',
+    hint: `${GRANT_HINTS.push} Off adds a deny rule on \`git push\` that survives every permission mode, without forbidding git.`,
     on: (a) => !a.disallowedTools.includes(PUSH_RULE),
     flip: (a, on) => ({
       disallowedTools: on
@@ -574,7 +574,7 @@ export function Composer({ agent }: { agent: Agent }) {
   // Its name, as the navigator and its tab show it (Amendment 232).
   const label = useAgentLabel(agent);
   const codexReadOnly = codex && autonomy.mode === 'plan';
-  // Amendment 249: what "enable all" turns on here, and the release switch beside the Allow pills.
+  // Amendment 249: what "enable all" turns on here.
   const offered: GuardrailsOffered = {
     github: codex && caps.githubTools === true,
     network: codex && !codexReadOnly,
@@ -587,14 +587,6 @@ export function Composer({ agent }: { agent: Agent }) {
     setDraft({ ...autonomy, ...patch });
     const ok = await policy.run('Enabling every guardrail', () => setAutonomy(agent.id, { autonomy: patch }),
       (r) => appliesSays('tools', agent.status === 'working', r.appliesTo));
-    if (!ok) setDraft(null);
-  };
-  const toggleReleaseAutonomous = async (): Promise<void> => {
-    const releaseAutonomous = autonomy.releaseAutonomous !== true;
-    setDraft({ ...autonomy, releaseAutonomous });
-    const ok = await policy.run(releaseAutonomous ? 'Letting its releases run unasked' : 'Asking before its releases again',
-      () => setAutonomy(agent.id, { autonomy: { releaseAutonomous } }),
-      releaseAutonomous ? 'Its release requests now run without your approval.' : 'Its release requests wait for your approval again.');
     if (!ok) setDraft(null);
   };
   const modes: ModeDef[] = codex
@@ -714,7 +706,7 @@ export function Composer({ agent }: { agent: Agent }) {
             type="button"
             className="ag-pill ag-allon"
             disabled={policy.busy || allGuardrails}
-            title={allGuardrails ? 'Every guardrail is on.' : `Turn every guardrail on at once: ${codex ? 'Allow GitHub and Allow network' : 'bash, write, web, MCP tools and git push'}${offered.release ? ', Allow Finalize, Allow Deploy and Allow Safe Cleanup, and Run releases autonomously' : ''}. The interaction mode and when done stay as they are.`}
+            title={allGuardrails ? 'Every guardrail is on.' : `Turn every guardrail on at once: ${codex ? `${PUSH_PERMISSION} and Allow network` : `bash, write, web, MCP tools and ${PUSH_PERMISSION}`}${offered.release ? `, ${Object.values(RELEASE_PERMISSIONS).join(', ')}` : ''}. Each runs on request with no further approval. The interaction mode and when done stay as they are.`}
             onClick={() => void enableAll()}
           >
             ✓ enable all
@@ -724,29 +716,20 @@ export function Composer({ agent }: { agent: Agent }) {
               type="button"
               className={`ag-pill${autonomy.allowGithub ? ' is-on' : ''}`}
               aria-pressed={autonomy.allowGithub === true}
-              title={caps.githubTools ? 'Read from the project’s GitHub origin. Authorize commits, pushes and pull requests from a job worktree.' : 'GitHub tools require the updated Conductor daemon.'}
+              title={caps.githubTools ? `${GRANT_HINTS.push} It also reads the project’s GitHub origin and opens pull requests from a job worktree.` : 'GitHub tools require the updated Conductor daemon.'}
               onClick={() => void toggleGithub()}
               disabled={policy.busy || !caps.githubTools}
             >
-              Allow GitHub
+              {PUSH_PERMISSION}
             </button>
           )}
           {(claude || codex) && (Object.keys(RELEASE_PERMISSIONS) as ReleasePermission[]).map((key) => (
             <button key={key} type="button" className={`ag-pill${autonomy.release?.[key] ? ' is-on' : ''}`}
               aria-pressed={autonomy.release?.[key] === true}
               disabled={policy.busy || Boolean(agent.parentId) || autonomy.mode === 'plan' || isReadOnlyRole(agent.role)}
-              title="Requires one-shot consent for the exact release plan."
+              title={GRANT_HINTS[key]}
               onClick={() => void toggleRelease(key)}>{RELEASE_PERMISSIONS[key]}</button>
           ))}
-          {(claude || codex) && (
-            <button type="button" className={`ag-pill${autonomy.releaseAutonomous ? ' is-on' : ''}`}
-              aria-pressed={autonomy.releaseAutonomous === true}
-              disabled={policy.busy || (!offered.release && autonomy.releaseAutonomous !== true)}
-              title={autonomy.releaseAutonomous
-                ? 'On: a finalize, deploy or cleanup this agent asks for, within its Allow pills, runs with no approval in Needs You, as a /release you type does. Staged changes still ask.'
-                : 'Let this agent run the releases its Allow pills permit without asking you first, as a /release you type does. Staged changes still ask.'}
-              onClick={() => void toggleReleaseAutonomous()}>Run releases autonomously</button>
-          )}
           {codex && !codexReadOnly && (
             <button
               type="button"
@@ -787,7 +770,7 @@ export function Composer({ agent }: { agent: Agent }) {
               </button>
             );
           })}
-          <span className="ui-lab">when done:</span>
+          <span className="ui-lab">WHEN DONE, CONDUCTOR WILL →</span>
           {WHEN_DONE_PILLS.map((p) => {
             const on = p.on(autonomy);
             // Shut only while off, so a step set before the folder or the command went can still be turned off.
@@ -868,8 +851,6 @@ export function Composer({ agent }: { agent: Agent }) {
             </button>
           </div>
         </div>
-
-        <AgentCommands key={agent.id} agent={agent} />
 
         {later && (
           <LaterRow

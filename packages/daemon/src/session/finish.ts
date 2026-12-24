@@ -543,6 +543,8 @@ export function outputTail(raw: string, lines = TEST_TAIL_LINES): string {
 
 /** The process groups of the test commands running now: a daemon that stops kills them (`stopRunningTests`). */
 const testGroups = new Set<number>();
+/** The deployments among them (Amendment 252): left to finish at shutdown, and followed after the restart. */
+const keptGroups = new Set<number>();
 
 /** Signal a test's whole process group; false when there is none left. */
 function signalGroup(pid: number, sig: NodeJS.Signals | 0): boolean {
@@ -566,7 +568,7 @@ function stopGroup(pid: number): void {
  * the daemon; the finish it ran for is recorded as interrupted on the next boot.
  */
 export async function stopRunningTests(): Promise<void> {
-  const pids = [...testGroups];
+  const pids = [...testGroups].filter((pid) => !keptGroups.has(pid));
   if (pids.length === 0) return;
   for (const pid of pids) signalGroup(pid, 'SIGTERM');
   const until = Date.now() + TEST_GRACE_MS;
@@ -588,7 +590,8 @@ export function testEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * open: that output has `TEST_GRACE_MS` more to arrive before the tail is read. A timeout stops
  * the group the same way.
  */
-export function runTestCommand(command: string, cwd: string, timeoutMs = TEST_TIMEOUT_MS, revision?: string): Promise<TestRun> {
+export function runTestCommand(command: string, cwd: string, timeoutMs = TEST_TIMEOUT_MS, revision?: string,
+  options: { onSpawn?: (pid: number) => void; keep?: boolean } = {}): Promise<TestRun> {
   const shell = chosenShell();
   const started = Date.now();
   // Enough bytes for the tail and not the whole run: cut from the front when it grows.
@@ -608,7 +611,11 @@ export function runTestCommand(command: string, cwd: string, timeoutMs = TEST_TI
       detached: true,
     });
     const pid = child.pid;
-    if (pid) testGroups.add(pid);
+    if (pid) {
+      testGroups.add(pid);
+      if (options.keep) keptGroups.add(pid);
+      options.onSpawn?.(pid);
+    }
     // One decoder per stream, so a character split across two chunks stays one character.
     let open = 0;
     let streamsClosed: () => void = () => {};
@@ -637,7 +644,10 @@ export function runTestCommand(command: string, cwd: string, timeoutMs = TEST_TI
       if (pid) stopGroup(pid);
       const grace = new Promise<void>((r) => setTimeout(r, TEST_GRACE_MS).unref());
       void Promise.race([closed, grace]).then(() => {
-        if (pid) testGroups.delete(pid);
+        if (pid) {
+          testGroups.delete(pid);
+          keptGroups.delete(pid);
+        }
         resolve({ ...r, timedOut, tail: outputTail(out), ms });
       });
     };

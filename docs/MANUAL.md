@@ -746,13 +746,14 @@ from then on, for the project; a different command still asks.
 | **allow git push** | Off adds a deny rule on `git push` that survives every mode. |
 | **allow network** | Off blocks WebFetch and WebSearch. |
 | **allow MCP tools** | Off (the default) means every MCP tool call waits for you. |
-| **when done:** commit · test · merge · push · clean up | Five steps a job on a branch of its own does by itself once it is done, each off by default; see "When a job finishes" (§3). **commit** commits what's left uncommitted; **test** runs the project's test command (set on its Fleet card's **Edit**: greyed, **set a test command on the project's Edit first**, until it has one); **merge** merges into the target only when the merge is clean; **push** pushes, never force-pushing; **clean up** removes the folder and the branch once merged, never an unmerged branch and never the agent. In Spawn they are greyed for **in place** (**main**), which makes no folder of its own, and on the Agent screen for any job without a worktree of its own. |
+| **WHEN DONE, CONDUCTOR WILL →** commit · test · merge · push · clean up | Five steps a job on a branch of its own does by itself once it is done, each off by default; see "When a job finishes" (§3). **commit** commits what's left uncommitted; **test** runs the project's test command (set on its Fleet card's **Edit**: greyed, **set a test command on the project's Edit first**, until it has one); **merge** merges into the target only when the merge is clean; **push** pushes, never force-pushing; **clean up** removes the folder and the branch once merged, never an unmerged branch and never the agent. In Spawn they are greyed for **in place** (**main**), which makes no folder of its own, and on the Agent screen for any job without a worktree of its own. |
 | **⏱ budget per agent per day $** | What each agent may spend **per day**, $25 by default: it counts what the agent spends today and starts again at zero at midnight, your machine's. Leave it empty for no limit. Past it the agent keeps working and Needs You warns; nothing stops it, however far past it goes. See §6. |
 
 In Spawn, and on a running agent, **✓ enable all** at the start of the guardrails turns every one on in a single
-change: its tool pills (on Codex, **Allow GitHub** and **Allow network**) and, where it may release,
-**Allow Finalize**, **Allow Deploy**, **Allow Safe Cleanup** and **Run releases autonomously**. Its
-interaction mode and **when done:** steps stay as they are. It is shut once every one is on.
+change: its tool pills (on Codex, **Allow GitHub Push by Agents** and **Allow network**) and, where it
+may release, **Allow Branch Merges by Agents**, **Allow Production Deployments by Agents** and **Allow
+Safe Cleanup by Agents**. Each runs on request with no further approval (see "Agent commands"). Its
+interaction mode and **WHEN DONE, CONDUCTOR WILL →** steps stay as they are. It is shut once every one is on.
 
 Whether file edits go ahead unattended is now set by the interaction mode above
 (**auto-accept edits**), not by a pill.
@@ -2183,41 +2184,72 @@ need you — go and do something else. That's the entire point.
 
 ### Agent commands
 
-The bottom message bar's **Commands** row runs a one-shot operation. **Finalize my branches**
-checks the finished agent's exclusive, recorded worktree branch, runs the configured project tests,
-merges into the integration target and verifies the push to its configured origin. Project-wide
-finalization shows the exact eligible refs and target for confirmation. Shared and pending work,
-uncommitted edits whose ownership cannot be proven, and branches without workspace provenance
-stay where they are. For a verified worktree with only staged changes, the preview lists the staged paths and requires explicit confirmation. Conductor commits that reviewed index only.
+Give an agent standing permissions, then ask it in chat, or in an Action, to merge, push, deploy or
+clean up. It runs what you asked for itself, at once, in its current turn: no approval in Needs You,
+no slash command, no queue, and no waiting for its job to finish. Each permission is off by default
+and set in Spawn or in the agent's guardrails. Turning one on means the agent may do that operation
+whenever you ask, with no further approval.
 
-**Deploy** requires a deployment destination, command and verification command for the project
-under **Settings → Agent Instructions**. Deployment uses a separate checkout at the verified integration revision.
-That checkout is detached, on no branch, with the revision in `CONDUCTOR_DEPLOY_REVISION`, so a deploy script
-that insists on being on `main` refuses it. A failed test, deployment or verification step's report shows the
-last 40 lines it printed.
-**Preview cleanup** lists what is eligible without changing it. **Safe cleanup** removes only
-the agent's verified merged local branch and disposable worktree. It keeps jobs and conversations
-and preserves untracked, ignored or uncertain content. A later message can restore the cleaned
-worktree. Reports identify the revisions involved and where the command stopped. A report opens under the
-message box only for a command you started there, or one whose report link you followed. An agent's own
-command leaves it shut, with a quiet **last report** to open it. **Finalize** opens its four choices in the
-same row as **Deploy** and the rest.
+| | |
+|---|---|
+| **Allow Branch Merges by Agents** | Merges its exclusive worktree branch into the project's integration target, after the project's tests, committing its own staged changes first. It does not push, deploy or delete. |
+| **Allow GitHub Push by Agents** | Pushes the integration target to the project's origin and verifies it. On a Codex agent this is its GitHub switch, which also reads the origin and opens pull requests. On a Claude agent it is the git push guardrail, so off denies `git push` in its shell too. |
+| **Allow Production Deployments by Agents** | Runs the project's configured deployment and verification (Settings → Agent Instructions) for the verified origin revision. Deploying the published revision needs no merge or push permission; deploying after a merge needs those too. |
+| **Allow Safe Cleanup by Agents** | Removes only its verified merged branch and clean, idle worktree. A worktree its agent is still working in, or one another agent is waiting to work in, is kept, and the report says why. |
 
-Claude and Codex agents can request these operations after you enable **Allow Finalize**,
-**Allow Deploy**, or **Allow Safe Cleanup** in Spawn or the agent's settings. Each permission is
-off by default. Ask in chat or assign a release Action. **Needs You** shows a one-time approval
-with the exact source, integration target, destination, and staged paths when applicable.
-**Run releases autonomously**, beside the Allow pills in Spawn and in the agent's guardrails, skips that approval:
-a release the agent asks for, within what its Allow pills permit, runs as soon as its job settles,
-as a `/release` you type does. Staged changes still ask. Off by default.
-The request waits until the job finishes. A changed scope or an interrupted run requires a fresh
-plan. Read the outcome in the agent's **Commands** report or the originating Action.
+A missing permission is a hard denial: the agent is told which one, and nothing runs. Read-only roles
+and helpers can't release. **✓ enable all** turns all four on with the other guardrails. Turning one
+off while an operation runs stops it at its next step. The old **Run releases autonomously** switch is
+gone and grants nothing. Approvals made before this change never run: at the next start they end,
+saying so.
 
-For a direct chat request, send an exact command such as `/release finalize`, `/release deploy`,
-or `/release finalize-deploy-cleanup`. This approves the scoped plan for one run. Staged changes
-still require review. Combined commands stop at the first failed prerequisite, and cleanup
-uses a fresh safety preview before removing anything.
+The tool answers with the result once the operation ends. A long deployment answers "running" after 45
+seconds and goes on, and the agent follows it with **command_status** and **wait**. The deployment step
+itself still stops at Conductor's 30-minute limit for a test or deployment command.
 
-Global command guidance in Settings applies to future agent turns within the same permissions.
-These checks cover the daemon's Commands and automatic cleanup. Unrestricted terminal or shell
-access can perform operations outside those checks.
+Each outcome goes into the agent's transcript and its Action, naming who ran it, the target, the
+revisions and anything kept. There is no Commands row under the message box any more. A failure says
+what it did to the live service: **Nothing was deployed** when it stopped before the deployment,
+**Deployed, but verification did not complete** when verification failed or was cut off, and that it
+**may have changed the live service** when the deployment itself did not finish. In the last two, check
+the live revision before you retry. A restart marks a running operation interrupted and never runs it
+again.
+
+One deployment runs per project at a time, by any agent or path, across restarts. From just before the
+deployment command starts until it is accounted for, the project's next deployment is refused, naming the
+one holding it. It is accounted for when it deploys and verifies. If it fails after starting, or
+Conductor restarts mid-way, its outcome is unknown and it keeps holding the project:
+
+- A deployment whose process still runs after a restart is followed, never run again, and verified with
+  the approved check when it ends.
+- One that was cut off is verified at the next start, with the approved check only. A changed
+  deployment configuration is never used for this.
+- One that still can't be verified waits in **Needs You** as **Deployment not accounted for**, saying what
+  is known. Press **verify now** to run the approved check again, or check the live service yourself and
+  press **I checked it: release**.
+
+A missing process never counts as proof that nothing is still running, so nothing is released on its own.
+Conductor never signals a deployment's process. A restart leaves a running deployment to finish, and an
+agent can't account for one itself. Other projects are never held.
+
+While a deployment runs, a message to any of the project's agents, a launch or a resume waits for it.
+The message box says **Message queued until deployment finishes**, and each message goes once, in
+order, when it ends, success or failure. Waiting never stops or restarts the deployment, skips its
+verification or asks for an approval. Other projects are not held.
+
+Deployment uses a separate checkout at the verified integration revision. That checkout is detached,
+on no branch, with the revision in `CONDUCTOR_DEPLOY_REVISION`, so a deploy script that insists on
+being on `main` refuses it. A failed test, deployment or verification step's report shows the last 40
+lines it printed.
+
+Commit, test, merge, push and clean up under **WHEN DONE, CONDUCTOR WILL →** are Conductor's own: they
+run when the job finishes and are independent of the agent's permissions. A permission alone runs
+nothing at finish, and a finish step grants the agent nothing. A finish after the agent merged and
+pushed finds nothing left to merge or push.
+
+Typing `/release finalize`, `/release deploy` or `/release finalize-deploy-cleanup` in an agent's
+message box still asks for that operation, under the same permissions.
+
+Global command guidance in Settings applies to future agent turns within the same permissions. These
+checks cover Conductor's operations. An agent's own shell is governed by its guardrails and interaction
+mode: a Codex agent on **Full access, no prompts** can run git or deployment commands outside them.

@@ -169,7 +169,6 @@ function parseAutonomy(raw: unknown): Autonomy {
     ...(['finalize', 'deploy', 'cleanup'].some((key) => release[key] === true) ? {
       release: Object.fromEntries(['finalize', 'deploy', 'cleanup'].filter((key) => release[key] === true).map((key) => [key, true])),
     } : {}),
-    ...(a['releaseAutonomous'] === true ? { releaseAutonomous: true } : {}),
     allowedTools: list(a['allowedTools']),
     disallowedTools: list(a['disallowedTools']),
     budgetUsd: typeof budget === 'number' && Number.isFinite(budget) && budget > 0 ? budget : null,
@@ -1236,10 +1235,12 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
         const command = await requestRelease(db, agent.id, release, key);
         eventLog().emit({ agentId: agent.id, projectId: agent.projectId, jobId: agent.jobId },
           { kind: 'user_text', text: `${message}\nRelease receipt ${command.id} (${command.state}).` });
-        return reply.send({ ok: true, delivery: 'queued', command });
+        return reply.send({ ok: true, delivery: 'sent', command });
       }
       const result = sup.sendMessage(agent.id, message, body.synthetic === true);
-      return reply.send({ ok: true, delivery: result });
+      // Said as it is (Amendment 251): a deferred message names what it waits for.
+      const waitingFor = result === 'deferred' ? sup.waitingFor(agent.id) : undefined;
+      return reply.send({ ok: true, delivery: result, ...(waitingFor ? { waitingFor } : {}) });
     } catch (err) {
       // A folder that's gone says so in a sentence to show, with what recreates it (Amendment 199).
       if (err instanceof FolderGoneError) return folderRefused(reply, 'could not deliver message', err);
