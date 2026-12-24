@@ -24,7 +24,7 @@ import { matchesJob, ScopeDetails } from './DeployAccess.js';
 import type { DeployEligibility, EnvironmentGrant } from '@conductor/shared';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createElement } from 'react';
-import { BUILT_IN_PERSONAS, readingAgent, readingAutonomy, WRITE_TOOLS, localDayOf, type Agent, type Event, type FileNode } from '@conductor/shared';
+import { localDayOf, type Agent, type Event, type FileNode } from '@conductor/shared';
 import { CommandScope } from './AgentCommands.js';
 import { commandDeployment, DEPLOY_SOURCES, deployOutcome, GRANT_HINTS, PUSH_PERMISSION, RELEASE_PERMISSIONS, reservationHolds } from '@conductor/shared';
 import { DEPLOY_WAIT_TEXT, sentText } from './endpoints.js';
@@ -33,6 +33,7 @@ import { GrantControls } from './GrantControls.js';
 import { releaseRestriction, workspaceNetwork, enableAllPatch, everyGuardrailOn, type GuardrailPill } from './guardrails.js';
 import { hrefFor } from '../lib/nav.js';
 import { BUDGET_RAISES, budgetOf, parseBudget } from '../shell/autonomy.js';
+import { BUILT_IN_PERSONAS, readingAgent, readingAutonomy, WRITE_TOOLS } from '@conductor/shared';
 import { fileLinks, filesIn, linkablePath } from './links.js';
 import {
   MAX_FOLD_AGENTS,

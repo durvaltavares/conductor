@@ -2685,6 +2685,56 @@ a.ag-files-p:focus-visible {
 }
 
 
+.ag-edit {
+  margin: auto;
+  padding: 0;
+  width: min(740px, 96vw);
+  max-height: 92dvh;
+  color: var(--ink);
+  background: var(--surf);
+  border: 1px solid var(--line2);
+  border-radius: 12px;
+  font: var(--fs-base)/1.5 var(--mono);
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.ag-edit[open] { display: flex; flex-direction: column; }
+.ag-edit::backdrop { background: color-mix(in srgb, var(--well) 70%, transparent); }
+.ag-edit header, .ag-edit footer { padding: 14px 20px; background: var(--surf2); }
+.ag-edit header, .ag-edit footer > div, .ag-edit .ag-crow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ag-edit h2 { font-size: 18px; color: var(--ink); margin: 0; }
+.ag-edit header span, .ag-edit footer span { color: var(--ink2); flex: 1 1 200px; }
+.ag-edit header span { text-align: right; }
+.ag-edit form { padding: 4px 20px 18px; overflow: auto; min-height: 0; }
+.ag-edit fieldset, .ag-edit-review { border: none; padding: 4px 0; margin: 16px 0 0; min-width: 0; }
+.ag-edit legend, .ag-edit h3 { font-weight: bold; font-size: var(--fs-base); color: var(--live); }
+.ag-edit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); gap: 2px 18px; }
+.ag-edit label { display: grid; gap: 4px; margin: 7px 0; color: var(--ink2); min-width: 0; }
+.ag-edit input, .ag-edit select, .ag-edit textarea {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  border-radius: 5px;
+  border: 1px solid var(--line2);
+  font: inherit;
+  background: var(--well);
+  color: var(--ink);
+  padding: 7px 9px;
+}
+.ag-edit textarea { resize: vertical; }
+.ag-edit a { color: var(--live); }
+.ag-edit p { color: var(--ink3); margin: 6px 0; }
+.ag-edit footer p { color: var(--need); }
+.ag-edit-review > div { margin-top: 10px; }
+.ag-edit-review > div > div { white-space: pre-wrap; color: var(--ink3); }
+.ag-edit-review > div > div:last-child { color: var(--ink); }
+
 .ag-setup {
   height: 100%;
   overflow: auto;
@@ -2766,55 +2816,3 @@ a.ag-files-p:focus-visible {
   font-size: var(--fs-sm);
   color: var(--ink3);
 }
-
-fieldset.ag-finish { border: 0; margin: 0; min-width: 0; padding: 0; }
-
-.ag-edit {
-  margin: auto;
-  padding: 0;
-  width: min(740px, 96vw);
-  max-height: 92dvh;
-  color: var(--ink);
-  background: var(--surf);
-  border: 1px solid var(--line2);
-  border-radius: 12px;
-  font: var(--fs-base)/1.5 var(--mono);
-  white-space: normal;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-.ag-edit[open] { display: flex; flex-direction: column; }
-.ag-edit::backdrop { background: color-mix(in srgb, var(--well) 70%, transparent); }
-.ag-edit header, .ag-edit footer { padding: 14px 20px; background: var(--surf2); }
-.ag-edit header, .ag-edit footer > div, .ag-edit .ag-crow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.ag-edit h2 { font-size: 18px; color: var(--ink); margin: 0; }
-.ag-edit header span, .ag-edit footer span { color: var(--ink2); flex: 1 1 200px; }
-.ag-edit header span { text-align: right; }
-.ag-edit form { padding: 4px 20px 18px; overflow: auto; min-height: 0; }
-.ag-edit fieldset, .ag-edit-review { border: none; padding: 4px 0; margin: 16px 0 0; min-width: 0; }
-.ag-edit legend, .ag-edit h3 { font-weight: bold; font-size: var(--fs-base); color: var(--live); }
-.ag-edit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); gap: 2px 18px; }
-.ag-edit label { display: grid; gap: 4px; margin: 7px 0; color: var(--ink2); min-width: 0; }
-.ag-edit input, .ag-edit select, .ag-edit textarea {
-  box-sizing: border-box;
-  min-width: 0;
-  width: 100%;
-  border-radius: 5px;
-  border: 1px solid var(--line2);
-  font: inherit;
-  background: var(--well);
-  color: var(--ink);
-  padding: 7px 9px;
-}
-.ag-edit textarea { resize: vertical; }
-.ag-edit a { color: var(--live); }
-.ag-edit p { color: var(--ink3); margin: 6px 0; }
-.ag-edit footer p { color: var(--need); }
-.ag-edit-review > div { margin-top: 10px; }
-.ag-edit-review > div > div { white-space: pre-wrap; color: var(--ink3); }
-.ag-edit-review > div > div:last-child { color: var(--ink); }

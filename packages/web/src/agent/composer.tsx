@@ -267,7 +267,9 @@ export function Composer({ agent }: { agent: Agent }) {
   // Outlives the composer: switching to the terminal, another tab or a reload keeps it (Amendment 64).
   const [text, setText] = useDraft(`reply:${agent.id}`);
   const send = useCommand();
-  const policy = useCommand();
+  const settings = useCommand();
+  // Read-only agents can still change effort, model and budget.
+  const policy = agent.editReadOnly ? { ...settings, busy: true } : settings;
 
   /**
    * Optimistic local copy of the autonomy, so a pill responds to the click
@@ -586,18 +588,18 @@ export function Composer({ agent }: { agent: Agent }) {
   const modeRow = useRef<HTMLDivElement>(null);
   const ownsFolder = job?.isolation === 'worktree';
   const noTestCommand = !project?.testCommand?.trim();
-  const reader = agent.editReadOnly || isReadOnlyRole(agent.role);
+  const reader = isReadOnlyRole(agent.role);
   const siblings = useAgents(agent.jobId);
   const restriction = releaseRestriction(Boolean(agent.parentId),
     reader || autonomy.mode === 'plan' || WRITE_TOOLS.every((t) => autonomy.disallowedTools.includes(t)),
     ownsFolder && siblings.length === 1);
   // Amendment 249: what "enable all" turns on here.
   const offered: GuardrailsOffered = {
-    github: codex && !agent.editReadOnly && caps.githubTools === true,
+    github: codex && caps.githubTools === true,
     network: codex && workspaceNetwork(autonomy.mode),
     release: (claude || codex) && !restriction,
   };
-  const available = (p: PillDef) => !agent.editReadOnly && !(reader && p.id !== 'web') &&
+  const available = (p: PillDef) => !(reader && p.id !== 'web') &&
     !(p.id === 'bash' && autonomy.disallowedTools.includes(BASH));
   const guardPills = codex ? [] : PILLS.filter(available);
   const allGuardrails = everyGuardrailOn(autonomy, guardPills, offered);
@@ -721,6 +723,7 @@ export function Composer({ agent }: { agent: Agent }) {
               </span>
             )}
           </button>
+          {open && agent.editReadOnly && <span className="ui-grant-note">This agent is read-only. Guardrails and When Done are locked.</span>}
           {open && (
           <>
           <span className="ui-lab">GUARDRAILS</span>
@@ -769,7 +772,7 @@ export function Composer({ agent }: { agent: Agent }) {
             ownsFolder={ownsFolder && job.branch !== project?.defaultBranch}
             release={autonomy.release} restriction={restriction} toggleRelease={toggleRelease} />}
           {(claude || codex) && <DeployAccess key={`${agent.id}:${agent.jobId}:${!!reported.release?.deploy}`} agent={agent} />}
-          <fieldset className="ag-crow ag-finish" disabled={agent.editReadOnly}>
+          <div className="ag-crow ag-finish">
           <span className="ui-lab">WHEN DONE, CONDUCTOR WILL →</span>
           {WHEN_DONE_PILLS.map((p) => {
             const on = p.on(autonomy);
@@ -789,10 +792,10 @@ export function Composer({ agent }: { agent: Agent }) {
               </button>
             );
           })}
-          {agent.editReadOnly ? <span className="ui-grant-note">This agent is read-only.</span> : (!ownsFolder || noTestCommand) && <span className="ui-grant-note">
+          {(!ownsFolder || noTestCommand) && <span className="ui-grant-note">
             {!ownsFolder ? WHEN_DONE_NEEDS_WORKTREE : 'Test requires a test command in the project’s Edit settings.'}
           </span>}
-          </fieldset>
+          </div>
           </>
           )}
 
@@ -912,7 +915,7 @@ export function Composer({ agent }: { agent: Agent }) {
               className={`ag-mode${e.id === (autonomy.effort ?? DEFAULT_EFFORT) ? ' is-on' : ''}`}
               aria-pressed={e.id === (autonomy.effort ?? DEFAULT_EFFORT)}
               onClick={() => void pickEffort(e.id)}
-              disabled={policy.busy}
+              disabled={settings.busy}
               title={e.hint}
             >
               {e.label}
@@ -933,7 +936,7 @@ export function Composer({ agent }: { agent: Agent }) {
               onChange={(id) => void pickModel(id)}
               onRefresh={models.refresh}
               loading={models.loading}
-              disabled={policy.busy}
+              disabled={settings.busy}
               title={model}
             />
           ) : (
@@ -944,7 +947,7 @@ export function Composer({ agent }: { agent: Agent }) {
                 onChange={(id) => void pickModel(id)}
                 onRefresh={theirs.refresh}
                 loading={theirs.loading}
-                disabled={policy.busy}
+                disabled={settings.busy}
                 title={model}
                 ariaLabel={`Model on ${providerLabel(agent.provider)}`}
                 className="ag-model-in"
@@ -955,7 +958,7 @@ export function Composer({ agent }: { agent: Agent }) {
                   className="ag-model-in"
                   value={modelText ?? model}
                   spellCheck={false}
-                  disabled={policy.busy}
+                  disabled={settings.busy}
                   aria-label={`Model id on ${providerLabel(agent.provider)}`}
                   title={model}
                   onChange={(e) => setModelText(e.target.value)}
@@ -995,7 +998,7 @@ export function Composer({ agent }: { agent: Agent }) {
                 value={budgetText ?? (autonomy.budgetTokens ? tokenWords(autonomy.budgetTokens) : '')}
                 placeholder="none"
                 aria-label="Budget in tokens per day, input plus output, for this agent. It starts again at midnight. Empty for no cap."
-                disabled={policy.busy}
+                disabled={settings.busy}
                 onChange={(e) => {
                   setBudgetText(e.target.value);
                   setBudgetWhy(null);
@@ -1034,7 +1037,7 @@ export function Composer({ agent }: { agent: Agent }) {
                 value={budgetText ?? capText(autonomy.budgetUsd)}
                 placeholder="none"
                 aria-label="Budget in dollars per day, for this agent. It starts again at midnight. Empty for no cap."
-                disabled={policy.busy}
+                disabled={settings.busy}
                 onChange={(e) => {
                   setBudgetText(e.target.value);
                   setBudgetWhy(null);
@@ -1070,7 +1073,7 @@ export function Composer({ agent }: { agent: Agent }) {
                   key={n}
                   type="button"
                   className="ag-mode"
-                  disabled={policy.busy}
+                  disabled={settings.busy}
                   onClick={() => void commitBudget(String((autonomy.budgetUsd ?? 0) + n))}
                   title={`Raise the daily budget to ${fmtMoney((autonomy.budgetUsd ?? 0) + n)}`}
                 >
