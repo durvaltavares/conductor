@@ -515,7 +515,12 @@
   font-weight: 600;
 }
 
-/* Filtering All projects by project (Action #27): lit as the switch is while it hides any, ✕ all beside it. */
+/* The project and group pickers show the selection and a separate reset. */
+.ac-pickbar .ac-pfilter-btn {
+  max-width: min(24ch, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .ac-pfilter-btn.is-on,
 .ac-pfilter-btn.is-on:hover:not(:disabled) {
   color: var(--ink);
@@ -527,7 +532,7 @@
 .ac-pfilter-pop {
   position: fixed;
   z-index: 60;
-  width: 288px;
+  width: min(288px, calc(100vw - 16px));
   display: flex;
   flex-direction: column;
   gap: 6px;

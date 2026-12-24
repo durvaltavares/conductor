@@ -14,10 +14,13 @@ import { actionDeleteRefusal, actionGroupDeleteRefusal, actionGroupStatus, alert
 import { addTarget, agentLabelMap, agentName, itemSort, sortItems, blockedWhy, groupBlocked, stalledItem, assignable, canEdit, dropOrder, groupsOf, holdMove, filterItems, pickLabel, pickWith, pickedProjects, progress, togglePick, toldWords, projectPick, pickSetting, matchProjects, pickEmptyWords, toggleStatus, statusWords, keepPicked } from './actions.js';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { FilterList, ProjectFilter } from './projectfilter.js';
+import { groupFilterKey, groupOverview, pickedGroups, toggleGroup } from './actions.js';
+import { FilterList, GroupFilter, ProjectFilter } from './projectfilter.js';
 import { StatusFilter } from './statusfilter.js';
 import { navActionId, navId, navTree } from '../shell/navtree.js';
-import { inScope, liveScope } from '../shell/scope.js';
+import { getScope, inScope, liveScope, setScope } from '../shell/scope.js';
+import { currentRoute } from '../lib/nav.js';
+import { openActionGroups, openActions, selectProject } from '../shell/nav.js';
 import { alertTitle } from '../shell/describe.js';
 import { alertActions } from '../attention/alerts.js';
 import { needsByProject } from '../attention/alerts.js';
@@ -353,6 +356,69 @@ console.log('\n24 · several statuses at once (Action #28)');
   check('bulk: hidden rows leave the selection, and commands take only the visible ones', /useEffect\(\(\) => setPicked\(\(was\) => keepPicked\(was, visible\)\), \[visibleIds\]\);/.test(r28) && /const chosen = visible\.filter\(\(i\) => picked\.has\(i\.id\)\);/.test(r28));
   check('drag: only in manual order with every status, and a change of filter drops a drag', /const canDrag = sort === 'order' && statuses\.length === 0;/.test(r28) && /useEffect\(\(\) => setDragging\(null\), \[statuses\]\);/.test(r28));
   check('the old single-status picker is gone', !/<select[^>]*aria-label="Filter Actions by status"/.test(r28) && !/FILTER_STATUS_LABELS/.test(r28 + src('./actions.ts')));
+}
+
+console.log('\n25 · all action groups in one project (Action #41)');
+{
+  const build = group('Build', [item(7, 'active', 'a1'), item(4, 'new'), item(2, 'closed')]);
+  const docs = group('Docs', [item(8, 'new'), item(10, 'hold')]);
+  const empty = group('Empty', []);
+  const other = { ...group('Other', [item(55, 'new')]), projectId: 'q' };
+  const p = { id: 'p', actions: [empty, other, docs, build] };
+  const q = { id: 'q', actions: [other] };
+  const groups = pickedGroups(p, 'all');
+  const ids = groups.map((g) => g.id);
+  check('only this project, including empty groups and Actions without an agent, in name order',
+    ids.join() === 'Build,Docs,Empty' && groups[1]?.items[0]?.agentId === undefined && !pickedGroups(p, ['Other']).length);
+  const first = toggleGroup('all', 'Docs', ids);
+  const both = toggleGroup(first, 'Build', ids);
+  check('one then several, and clearing the last shows all groups again',
+    pickSetting(first) === '["Docs"]' && pickLabel(groups, both, 'groups') === '2 groups' &&
+    toggleGroup(first, 'Docs', ids) === 'all' && pickSetting('all') === null);
+  const before = JSON.stringify(p);
+  const selected = pickedGroups(p, both);
+  const rows = selected.flatMap((g) => sortItems(filterItems(g.items, ['active', 'new']), 'number'));
+  check('Active or New across the chosen groups, sorted within each, keeping whole counts and saved assignments and order',
+    rows.map((i) => i.number).join() === '4,7,8' && progress(selected[0]!) === '1/3 closed' && JSON.stringify(p) === before);
+  check('resetting the filters includes all items again', groups.flatMap((g) => filterItems(g.items, [])).length === 5);
+  const saved = new Map([[groupFilterKey('p'), pickSetting(both)], [groupFilterKey('q'), pickSetting(['Other'])]]);
+  const read = (id: string) => projectPick(saved.get(groupFilterKey(id)) ?? null);
+  check('switching projects restores each independent choice, and a new scope starts with all groups',
+    pickedGroups(q, read('q'))[0] === other && pickedGroups(p, read('p')).map((g) => g.id).join() === 'Build,Docs' && read('r') === 'all');
+  check('removed groups drop out, including the last, and the next tick discards stale ids',
+    pickedGroups({ ...p, actions: [build] }, both).length === 1 && !pickedGroups({ ...p, actions: [build] }, first).length &&
+    pickSetting(toggleGroup(both, 'Empty', ['Build', 'Empty'])) === '["Build","Empty"]');
+  const picker = renderToStaticMarkup(createElement(GroupFilter, { groups, pick: both, onPick: () => {} }));
+  const matches = renderToStaticMarkup(createElement(FilterList, { groups: true, projects: groups, pick: first, query: ' dOC ', onPick: () => {} }));
+  check('the menu names the selection, offers a reset and searches without dropping the matching check or only button',
+    picker.includes('Filter groups, selected Build, Docs') && picker.includes('Show all action groups') &&
+    matches.includes('only Docs') && matches.includes('checked=""') && !matches.includes('Build'));
+  const originalScope = getScope();
+  const location = new URL('http://localhost/');
+  Object.defineProperty(globalThis, 'location', { value: location, configurable: true });
+  try {
+    openActionGroups('p', 'Docs');
+    const overview = location.hash;
+    selectProject('q', currentRoute(), agents);
+    check('switching projects keeps the overview but leaves the old group behind',
+      groupOverview(currentRoute().params) && currentRoute().params.projectId === 'q' && !currentRoute().params.fromGroup);
+    openActions('p', 'Build', 'i7');
+    const link = currentRoute();
+    check('a single Action link targets its project, group and item without the overview',
+      link.id === 'actions' && link.params.projectId === 'p' && link.params.groupId === 'Build' &&
+      link.params.itemId === 'i7' && !groupOverview(link.params) && !groupOverview({ ...link.params, allGroups: 'true' }));
+    location.hash = overview;
+    const back = currentRoute().params;
+    check('Back restores the overview with its saved choices and the previous single group',
+      groupOverview(back) && back.fromGroup === 'Docs' && pickedGroups(p, read(back.projectId!)).map((g) => g.id).join() === 'Build,Docs');
+  } finally {
+    Reflect.deleteProperty(globalThis, 'location');
+    setScope(originalScope);
+  }
+  check('the overview uses one project and normal item links, and its empty state can reset both filters',
+    rt.includes('projects={[one]}') && rt.includes('back(p.id, g.id, i.id)') &&
+    rt.includes("groupFilter.onPick('all'); onStatuses([])") && navTs.includes('navigate(SCREEN.actions, { projectId, allGroups:') &&
+    navTsx.includes('openActionGroups(project.id)'));
 }
 
 console.log(
