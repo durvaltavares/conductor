@@ -412,7 +412,10 @@ and skills as Settings has them now (a reset built-in runs as it ships). Its mod
 stay the agent's own. An agent launched as the builder or documenter is told what the
 developer or scribe is now. A persona you delete, or one the agent's id no longer names,
 leaves the agent with what it launched with, as does one whose system prompt is over 20,000
-characters or that has more than 50 skills (Amendment 178).
+characters or that has more than 50 skills (Amendment 178). **Edit Agent** can override
+instructions and skills independently for one agent. Each override stays in effect until
+you choose **Use inherited instructions** or **Use inherited skills**. Clearing a field
+saves an empty override. Only Claude can preload skills.
 
 **What the built-in roles are told** (since 10 Oct, each has a system prompt; the text is in
 Settings → **Personas**). Every one is a line of purpose, a few rules about *how* to work, and
@@ -469,8 +472,25 @@ from nothing, so a new task can use its whole allowance and the lane names (`dev
 free again. The project's spend keeps what they spent; the job's budget, as after any Remove,
 counts only the agents it still has.
 
-**Edit a launched agent.** Open its Agent tab and choose **setup** beside **reply** and
-**terminal**. You can change the agent's model and the model of each existing helper.
+**Edit a launched agent.** Choose **Edit Agent** in the Agent header. Change the name,
+role, persona, model, thinking effort, daily budget, instructions, skills, Guardrails
+or When Done steps together. The agent keeps its conversation, job, worktree and
+assignments. **Edit shared personas** opens Settings in another tab. Edits there
+affect every agent that inherits that persona.
+
+Review the changes to instructions, skills and permissions before saving. Selecting a
+persona never adds its default grants. A reading role removes incompatible grants and
+automatic steps. Once read-only, the agent needs a replacement to write. Guardrails
+control what the agent can do on request. When Done controls automatic steps for
+the job, including any steps enabled by another agent.
+
+You can draft during a turn. Save once the turn and pending requests finish. The
+form shows the saved settings for this agent and job. The next run uses them.
+**Cancel** discards the draft. If settings changed elsewhere, reload and review the
+latest values before trying again.
+
+**Setup and helpers.** Choose **setup** beside **reply** and **terminal** to
+change the agent's model and the model of each existing helper.
 **Future helpers** lets you edit the helper limit, add or remove permitted roles,
 reorder them, and change their models and briefs. Save after the orchestrator's
 current turn finishes or after pausing it. The saved list applies to future helpers.

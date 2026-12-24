@@ -10,6 +10,7 @@
  */
 
 import { AgentInstructions } from './AgentInstructions.js';
+import { useNavParams } from '../lib/nav.js';
 import { useCallback, useEffect, useState } from 'react';
 import {
   BUDGET_ENGINES,
@@ -1037,7 +1038,15 @@ function PersonaEditor({
 function PersonasSection() {
   const raw = useSetting(PERSONAS_KEY);
   const list = personasFrom(raw);
+  const params = useNavParams('settings');
   const [draft, setDraft] = useState<{ persona: Persona; isNew: boolean } | null>(null);
+  useEffect(() => {
+    if (params.section !== 'personas') return;
+    const selected = personasFrom(raw).find((p) => p.id === params.persona);
+    if (selected) setDraft({ persona: { ...selected, tools: { ...selected.tools }, skills: [...selected.skills] }, isNew: false });
+    const frame = requestAnimationFrame(() => (document.querySelector('.st-persona-edit') ?? document.getElementById('st-personas'))?.scrollIntoView());
+    return () => cancelAnimationFrame(frame);
+  }, [params.section, params.persona, !!raw]);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
 
@@ -1069,7 +1078,7 @@ function PersonasSection() {
 
   return (
     <>
-      <p className="st-dim">
+      <p id="st-personas" className="st-dim">
         What each role is. A preset takes the persona of the same role for its system prompt, skills and tool
         rules, and keeps its own brief and model. A running agent keeps what it launched with.
       </p>

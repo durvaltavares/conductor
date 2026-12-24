@@ -9,6 +9,11 @@
  * is exactly the window the Arbiter and Supervisor need.
  */
 
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { PERSONAS_KEY, personasFrom, readingAgent, readingAutonomy, RELEASE_PERMISSIONS, supportsAgentRelease, WHEN_DONE_STEPS, WRITE_TOOLS, type AgentEdit, type AgentEditSnapshot } from '@conductor/shared';
+import { readSettings } from '../settings.js';
+import { projectCommand } from '../session/command-lock.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type {
   ActionGroup,
@@ -57,10 +62,14 @@ import { hub } from '../hub.js';
 import { alerts, initAlerts } from '../session/alerts.js';
 import { budgetUnitRefusal } from '../session/budget.js';
 import { PERSONA_ID, skillsProblem, systemPromptProblem } from '../session/persona.js';
-import { catalog, providerModelRefusal, providerModels, refusal } from '../session/models.js';
+import { catalog, known, providerModelRefusal, providerModels, refusal } from '../session/models.js';
 import {
+  agentsForJob,
   getAgent,
+  getAgentPersona,
   getAgentProvider,
+  localInstructions,
+  type AgentPersona,
   getHelperModel,
   getHelperRoles,
   getJob,
@@ -96,6 +105,7 @@ import { directRelease, requestRelease } from '../session/release-requests.js';
 import { RELEASE_SCOPE_HEADER } from '../session/release-scope.js';
 import { BranchError } from '../workspace/branches.js';
 import {
+  currentPersona,
   FolderGoneError,
   HandOffRefusedError,
   initSupervisor,
@@ -1200,6 +1210,145 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
     });
   });
 
+  // This form owns a single snapshot. Never replay several independent quick-control writes.
+  function editSnapshot(agent: Agent): AgentEditSnapshot {
+    const job = getJob(db, agent.jobId)!;
+    const launch = getAgentPersona(db, agent.id);
+    const base = currentPersona(launch);
+    const { instructions, skills } = localInstructions(db, agent.id);
+    const members = agentsForJob(db, job.id).map((a) => [a.id, a.role]);
+    const grant = db.prepare('SELECT action_id, scope FROM environment_grants WHERE agent_id = ?').get(agent.id);
+    const values: AgentEdit = {
+      name: agent.name ?? '', role: agent.role, persona: launch.persona, instructions, skills,
+      model: agent.model, autonomy: agent.autonomy,
+    };
+    const personas = readSettings()[PERSONAS_KEY] ?? null;
+    const data = {
+      agentId: agent.id, jobId: job.id, values,
+      inherited: { instructions: base.systemPrompt ?? '', skills: base.skills ?? [] },
+      readOnly: !!agent.editReadOnly || readingAgent(agent.role, launch.persona, personasFrom(personas)) ||
+        (agent.provider === 'codex' && agent.autonomy.mode === 'plan'),
+      exclusive: job.isolation === 'worktree' && !agent.parentId && members.length === 1,
+      worktree: job.isolation === 'worktree',
+      test: !!getProject(db, agent.projectId)?.testCommand?.trim(),
+      environmentGrant: !!grant,
+    };
+    const revision = createHash('sha256').update(JSON.stringify([data, agent.provider, agent.projectId, personas, members, grant])).digest('hex');
+    const busy = sup.isBusy(agent.id) || agent.status === 'working' || agent.status === 'blocked' ||
+      arbiter().pending().some((request) => request.agentId === agent.id) || !!sup.finishing(job.id) || !!projectCommand(agent.projectId);
+    return { ...data, revision, busy };
+  }
+
+  app.get<{ Params: { agentId: string } }>('/api/agents/:agentId/edit', async (req, reply) => {
+    const agent = getAgent(db, req.params.agentId);
+    if (!agent) return fail(reply, 404, 'no such agent');
+    return reply.header('Cache-Control', 'no-store').send(editSnapshot(agent));
+  });
+
+  app.post<{ Params: { agentId: string }; Body: Pick<AgentEditSnapshot, 'agentId' | 'jobId' | 'revision' | 'values'> }>('/api/agents/:agentId/edit', async (req, reply) => {
+    const id = req.params.agentId;
+    const agent = getAgent(db, id);
+    if (!agent) return fail(reply, 404, 'no such agent');
+    const before = editSnapshot(agent);
+    const body = req.body;
+    const stale = () => fail(reply, 409, 'Settings changed. Reload this agent before saving.');
+    const busy = () => fail(reply, 409, 'Wait for the current turn, request or command to finish, then save again.');
+    if (body?.agentId !== id || body.jobId !== agent.jobId || body.revision !== before.revision) return stale();
+    if (before.busy) return busy();
+    const v = body.values;
+    const provider = getAgentProvider(db, id);
+    const caps = backendFor(provider)?.capabilities;
+    let autonomy: Autonomy;
+    let readOnly: boolean;
+    let persona: AgentPersona;
+    try {
+      if (!v || typeof v.name !== 'string' || v.name.trim().length > DISPLAY_NAME_MAX) throw new Error('Use a name of up to 60 characters.');
+      if (typeof v.role !== 'string' || !v.role.trim() || v.role.trim().length > 60 || /[\r\n]/.test(v.role)) throw new Error('Provide a role of 1–60 characters.');
+      if (typeof v.model !== 'string' || !v.model.trim()) throw new Error('Choose a model.');
+      const role = v.role.trim();
+      if (role !== agent.role && agentsForJob(db, agent.jobId).some((a) => a.id !== id && a.role === role)) {
+        throw new Error('Another agent in this job already has that role.');
+      }
+      const personas = personasFrom(readSettings()[PERSONAS_KEY] ?? null);
+      persona = getAgentPersona(db, id);
+      if (v.persona !== persona.persona) {
+        const selected = personas.find((p) => p.id === v.persona);
+        if (!selected && v.persona !== null) throw new Error('Choose an existing persona or None.');
+        persona = { persona: v.persona, systemPrompt: selected?.systemPrompt.trim() || null, skills: selected?.skills ?? null };
+      }
+      for (const prompt of [v.instructions, persona.systemPrompt]) {
+        if (prompt !== null && systemPromptProblem(prompt)) throw new Error(systemPromptProblem(prompt)!);
+      }
+      for (const skills of [v.skills, persona.skills]) {
+        if (skills !== null && skillsProblem(skills)) throw new Error(skillsProblem(skills)!);
+      }
+      if (provider !== 'claude' && !isDeepStrictEqual(v.skills, before.values.skills)) throw new Error('Only Claude supports skill preloading.');
+      const a = v.autonomy;
+      if (!a || !MODES.includes(a.mode) || ![a.allowedTools, a.disallowedTools].every((list) =>
+        Array.isArray(list) && list.every((t) => typeof t === 'string' && !!t.trim()))) throw new Error('Invalid interaction mode or tool rules.');
+      for (const [flags, names] of [[a.release, Object.keys(RELEASE_PERMISSIONS)], [a.whenDone, WHEN_DONE_STEPS]] as const) {
+        if (flags !== undefined && (!flags || typeof flags !== 'object' || Array.isArray(flags) ||
+          Object.entries(flags).some(([key, on]) => !(names as readonly string[]).includes(key) || on !== true))) {
+          throw new Error('Invalid release permissions or When Done steps.');
+        }
+      }
+      if ('mergeWhenDone' in a || [a.allowGithub, a.allowNetwork].some((flag) => flag !== undefined && typeof flag !== 'boolean')) {
+        throw new Error('Invalid permission flags.');
+      }
+      if (a.budgetUsd !== null && (!Number.isFinite(a.budgetUsd) || a.budgetUsd <= 0)) throw new Error('Use a positive dollar budget or leave it blank.');
+      if (a.effort !== undefined && (!EFFORTS.includes(a.effort) || (!caps?.effort && a.effort !== agent.autonomy.effort))) {
+        throw new Error('Unsupported thinking effort.');
+      }
+      if (provider === 'codex' && a.mode !== agent.autonomy.mode && !['plan', 'default', 'dontAsk', 'bypassPermissions'].includes(a.mode)) {
+        throw new Error('Choose a Codex interaction mode.');
+      }
+      if (a.mode === 'plan' && !caps?.planMode && provider !== 'codex' && agent.autonomy.mode !== 'plan') throw new Error('Plan mode is unavailable.');
+      if (a.allowGithub && !caps?.githubTools) throw new Error('GitHub tools are unavailable.');
+      if (a.allowNetwork && ['plan', 'bypassPermissions'].includes(a.mode)) throw new Error('Shell network is a workspace setting.');
+      if (a.release && Object.keys(a.release).length && (!before.exclusive || !supportsAgentRelease(provider) ||
+          a.mode === 'plan' || WRITE_TOOLS.every((t) => a.disallowedTools.includes(t)))) throw new Error('Release grants require a writing agent in its own worktree.');
+      if (a.whenDone && Object.keys(a.whenDone).length && (!before.worktree || (a.whenDone.test && !before.test))) {
+        throw new Error('When Done needs a worktree. Test also needs a project test command.');
+      }
+      autonomy = autonomyFor(provider, a);
+      readOnly = readingAgent(role, v.persona, personas) || (provider === 'codex' && autonomy.mode === 'plan');
+      if (before.readOnly && !readOnly) throw new Error('This agent must remain read-only. Launch a new agent to enable writing.');
+      if (readOnly && !isDeepStrictEqual(autonomy, readingAutonomy(autonomy, provider))) {
+        throw new Error('Reading agents cannot retain write access, grants or automatic finish steps.');
+      }
+      if (v.model.trim() !== agent.model || a.effort !== agent.autonomy.effort) {
+        const model = v.model.trim();
+        const other = provider === 'claude' ? null : await providerModels(provider, backendFor(provider));
+        const problem = other ? providerModelRefusal(other, model) : refusal(model);
+        if (problem) throw new Error(problem);
+        const levels = other ? other.models.find((m) => m.id === model)?.efforts : known()?.models.find((m) => m.id === model)?.effortLevels;
+        if (a.effort && levels?.length && !(levels as string[]).includes(a.effort)) throw new Error('Choose an effort supported by this model.');
+      }
+    } catch (err) {
+      return fail(reply, 400, 'invalid agent settings', (err as Error).message);
+    }
+
+    // The catalog lookup can yield. Recheck identity, permissions and the turn boundary after it.
+    const saved = tx(db, () => {
+      const fresh = getAgent(db, id);
+      if (!fresh || fresh.jobId !== body.jobId) return null;
+      const now = editSnapshot(fresh);
+      if (now.revision !== body.revision) return null;
+      if (now.busy) return 'busy';
+      db.prepare(`UPDATE agents SET name = ?, role = ?, model = ?, autonomy = ?, persona = ?, system_prompt = ?,
+        skills = ?, local_prompt = ?, local_skills = ?, role_edited = role_edited OR role <> ?, edit_read_only = ? WHERE id = ? AND job_id = ?`).run(
+        v.name.trim() || null, v.role.trim(), v.model.trim(), JSON.stringify(autonomy), persona.persona, persona.systemPrompt,
+        persona.skills ? JSON.stringify(persona.skills) : null, v.instructions, v.skills ? JSON.stringify(v.skills) : null,
+        v.role.trim(), readOnly ? 1 : 0, id, body.jobId);
+      if (readOnly) db.prepare('DELETE FROM environment_grants WHERE agent_id = ?').run(id);
+      return getAgent(db, id)!;
+    });
+    if (!saved) return stale();
+    if (saved === 'busy') return busy();
+    sup.agentEdited(saved);
+    return reply.send(editSnapshot(saved));
+  });
+
   /**
    * Rename an agent (Amendment 184): `{ name }`, trimmed, or null or empty to take the name
    * away, so it reads as its role again. Only the label the navigator and its tab show. The
@@ -1446,6 +1595,9 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
     try {
       const provider = getAgentProvider(db, agent.id);
       next = autonomyFor(provider, { ...agent.autonomy, ...withOldMerge(agent.autonomy, asRecord(body.autonomy)) });
+      if (agent.editReadOnly && !isDeepStrictEqual(next, readingAutonomy(next, provider))) {
+        throw new Error('This agent must remain read-only. Launch a new agent to enable writing.');
+      }
       if (provider === 'codex' && (isReadOnlyRole(agent.role) || agent.autonomy.mode === 'plan') && next.mode !== 'plan') {
         throw new Error('A read-only Codex agent must stay in read-only mode. Launch a new agent to enable edits.');
       }

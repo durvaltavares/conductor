@@ -511,6 +511,8 @@ interface AgentRow {
   parent_id?: string | null;
   persona?: string | null;
   system_prompt?: string | null;
+  local_prompt?: string | null;
+  edit_read_only?: number;
   skills?: string | null;
   handoff_held?: number | null;
   helper_roles?: string | null;
@@ -570,7 +572,8 @@ const toAgent = (r: AgentRow, day: string): Agent => ({
   // Only on the orchestrator of an orchestrated stack (Amendment 128): the ids, nothing of the roles' prompts.
   ...pipelineRolesField(r.helper_roles),
   // Only when its system prompt names some: the prompt stays on the row.
-  ...closingHeadingsField(r.system_prompt),
+  ...(r.edit_read_only ? { editReadOnly: true as const } : {}),
+  ...closingHeadingsField(r.local_prompt ?? r.system_prompt),
   // What it spent today, stamped with the day, which is what its budget is read against (Amendment 129).
   spentToday: { day, usd: r.spent_usd ?? 0, tokens: r.spent_tokens ?? 0 },
   // Only when you gave it one (Amendment 184).
@@ -797,6 +800,15 @@ export function getAgentPersona(db: Db, id: string): AgentPersona {
     persona: r?.persona ?? null,
     systemPrompt: r?.system_prompt ?? null,
     skills: Array.isArray(skills) ? skills.filter((x): x is string => typeof x === 'string') : null,
+  };
+}
+
+export function localInstructions(db: Db, id: string) {
+  const r = db.prepare('SELECT local_prompt, local_skills, role_edited FROM agents WHERE id = ?').get(id);
+  return {
+    roleEdited: !!r?.role_edited,
+    instructions: typeof r?.local_prompt === 'string' ? r.local_prompt : null,
+    skills: parse<string[] | null>(r?.local_skills, null),
   };
 }
 

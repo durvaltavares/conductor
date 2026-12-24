@@ -130,6 +130,7 @@ import {
   projectDirs,
   insertAgent,
   getAgentPersona,
+  localInstructions,
   getAgentProvider,
   insertJob,
   insertProject,
@@ -240,7 +241,7 @@ function agentRow(
  * setting can get past. Only the prompt and skills: the agent's model and autonomy are its own.
  * Read at each run and not written back, so the row keeps the copy to fall back to.
  */
-function currentPersona(p: AgentPersona): AgentPersona {
+export function currentPersona(p: AgentPersona): AgentPersona {
   if (!p.persona) return p;
   const now = personaFor(personasFrom(readSettings()[PERSONAS_KEY] ?? null), renamedPersona(p.persona));
   if (!now || systemPromptProblem(now.systemPrompt) || skillsProblem(now.skills)) return p;
@@ -1176,7 +1177,9 @@ export class Supervisor implements AgentControl {
   }
 
   #personaScope(agent: Agent, job: Job, resuming: boolean): { systemPrompt?: string; skills?: string[] } {
-    const persona = currentPersona(getAgentPersona(this.#db, agent.id));
+    const inherited = currentPersona(getAgentPersona(this.#db, agent.id));
+    const local = localInstructions(this.#db, agent.id);
+    const persona = { ...inherited, systemPrompt: local.instructions ?? inherited.systemPrompt, skills: local.skills ?? inherited.skills };
     const roles = this.#rolesScope(agent).roles;
     const helperCap = agent.helperCap ?? 0;
     const pipeline = roles?.length && helperCap > 0 ? pipelineSection(agent.role, helperCap, roles, SEND_BACKS_MAX) : null;
@@ -1187,6 +1190,7 @@ export class Supervisor implements AgentControl {
       pipeline,
       COMMAND_SAFETY,
       `Command guidance within those rules: ${readSettings()[COMMAND_GUIDANCE_KEY]?.trim().slice(0, 2000) || DEFAULT_COMMAND_GUIDANCE}`,
+      local.roleEdited && `Your role is ${agent.role}.`,
       personaPrompt && (pipeline ? `Apply the following persona guidance where it supports the orchestration instructions above.\n\n${personaPrompt}` : personaPrompt),
       !pipeline && resuming && helperCap > 0 && orchestratorSection(agent.role, helperCap, getHelperModel(this.#db, agent.id)),
       push && 'When done → push is enabled for this job. Conductor will push to origin after the whole job finishes ' +
@@ -3252,6 +3256,11 @@ export class Supervisor implements AgentControl {
       console.error(`[supervisor] ${agentId} could not take its autonomy live`, err);
       return 'next run';
     }
+  }
+
+  agentEdited(agent: Agent): void {
+    this.#pushEntities({ agents: [agent] });
+    budgetChanged();
   }
 
   updateHelperSetup(agentId: string, setup: HelperSetup): void {

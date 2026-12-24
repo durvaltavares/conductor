@@ -36,6 +36,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { budgetOf, sumBudgets } from './autonomy.js';
 import { allowanceStatus, type AllowanceSample } from './spend.js';
 import { AllowanceGauge } from './AllowanceGauge.js';
+import { Allowances } from './Allowances.js';
 import {
   DETAILS_KEY,
   NAV_OPEN_KEY,
@@ -847,6 +848,17 @@ console.log('\n· remaining provider allowances and the status bar');
   const shell = src('./shell.tsx');
   const css = src('./shell.css');
   const footer = shell.split('function StatusBar()')[1]!.split('</footer>')[0]!;
+  const readings = renderToStaticMarkup(createElement(Allowances, { live: false })).match(/<details\b.*?<\/details>/g) ?? [];
+  const labels = ['AI Gateway', 'ChatGPT weekly', 'Claude 5-hour', 'Claude weekly'];
+  check('each allowance has its own disclosure with the full label and value together, even when unavailable',
+    readings.length === labels.length && labels.every((label, i) => {
+      const reading = readings[i]!;
+      return reading.includes('sh-allowance"') && reading.includes('>' + label + ' <strong>Unavailable</strong></summary>') &&
+        reading.includes('sh-allowance-gauge');
+    }));
+  check('the clickable allowance summary has a thin theme border, padding and a visible keyboard focus ring',
+    /\.sh-allowance > summary \{[^}]*border: 1px solid var\(--line2\);[^}]*padding:/.test(css) &&
+    /\.sh-allowance > summary:focus-visible \{[^}]*outline: 2px solid var\(--live\)/.test(css));
   check('the native Shortcuts disclosure contains screen and terminal keys and the footer keeps the controls',
     /<details[^>]*sh-shortcuts"[^>]*>\s*<summary>Shortcuts/.test(shell) && /<kbd>Ctrl-`<\/kbd> terminal/.test(shell) &&
     ['<Shortcuts', '<DockButton', '<PauseAll', 'sh-down', 'agent slots'].every((part) => footer.includes(part)));

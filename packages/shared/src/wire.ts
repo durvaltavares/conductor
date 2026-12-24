@@ -244,6 +244,8 @@ export interface Job {
 }
 
 export interface Agent {
+  /** A reading persona or role pinned by Edit Agent. */
+  editReadOnly?: true;
   id: string;
   jobId: string;
   projectId: string;

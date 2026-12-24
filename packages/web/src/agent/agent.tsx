@@ -40,6 +40,7 @@ import {
 import { ActionLookup, Transcript, buildTranscript, replyKeys, replyStates, startFoldedKeys, type ActionDetail } from './transcript.js';
 import { ReadAllButton, toTick } from './readall.js';
 import { Composer } from './composer.js';
+import { EditAgent } from './EditAgent.js';
 import { AgentSetup } from './AgentSetup.js';
 import { HelperLock, lockedBy } from './HelperLock.js';
 import { projClass, projectColors } from '../lib/projectColor.js';
@@ -867,6 +868,7 @@ export function AgentScreen() {
             <i>/</i>
             <b title={label !== agent.role ? `${label} · ${agent.role}` : undefined}>{label}</b>
           </button>
+          <EditAgent key={agent.id} agent={agent} />
           <Dot status={shown} />
           <Tag tone={key}>
             {asleep && agent.resumeAt ? pausedPill(agent) : STATUS_WORD[shown]}

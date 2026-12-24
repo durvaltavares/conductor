@@ -33,6 +33,7 @@ import { GrantControls } from './GrantControls.js';
 import { releaseRestriction, workspaceNetwork, enableAllPatch, everyGuardrailOn, type GuardrailPill } from './guardrails.js';
 import { hrefFor } from '../lib/nav.js';
 import { BUDGET_RAISES, budgetOf, parseBudget } from '../shell/autonomy.js';
+import { BUILT_IN_PERSONAS, readingAgent, readingAutonomy, WRITE_TOOLS } from '@conductor/shared';
 import { fileLinks, filesIn, linkablePath } from './links.js';
 import {
   MAX_FOLD_AGENTS,
@@ -1504,6 +1505,36 @@ console.log('\n· a deployment whose outcome is unknown holds its project until 
   check('a reservation holds until it is settled, and grants nothing', reservationHolds({ revision: 'a', destination: 'd', phase: 'uncertain', since: 'x', config: 'c' }) &&
     reservationHolds({ revision: 'a', destination: 'd', phase: 'deploying', since: 'x', config: 'c' }) && !reservationHolds({ revision: 'a', destination: 'd', phase: 'settled', since: 'x', config: 'c', settled: 'verified' }) &&
     !reservationHolds(undefined) && /Mutual exclusion only: it grants and approves nothing\./.test(shared));
+}
+
+console.log('\n· Edit Agent keeps one draft for one agent and job');
+{
+  const editor = readFileSync(new URL('./EditAgent.tsx', import.meta.url), 'utf8');
+  const header = readFileSync(new URL('./agent.tsx', import.meta.url), 'utf8');
+  check('switching agents discards the editor and ignores late settings', header.includes('<EditAgent key={agent.id} agent={agent}') &&
+    editor.includes('if (active) readback(result)') && editor.includes('result.agentId !== agent.id || result.jobId !== agent.jobId'));
+  check('only Save posts a versioned draft, Cancel closes it and working agents wait',
+    editor.match(/method: 'POST'/g)?.length === 1 && editor.includes('revision: saved.revision') &&
+    editor.includes('onClick={close}') && editor.includes('saving || busy') && editor.includes('Reload saved settings'));
+  check('permissions and automatic steps use separate shared controls with a review before saving',
+    editor.includes('<GrantControls') && editor.includes('WHEN_DONE_PILLS.map') && editor.includes('Review changes') &&
+    editor.includes('Edit shared personas') && editor.includes('Use inherited instructions') && editor.includes('Use inherited skills'));
+  check('the role or the selected persona can impose a reading restriction',
+    readingAgent('Reviewer', 'developer', BUILT_IN_PERSONAS) && readingAgent('developer', 'analyst', BUILT_IN_PERSONAS) &&
+    !readingAgent('developer', 'developer', BUILT_IN_PERSONAS));
+  const writer: Autonomy = { mode: 'bypassPermissions', allowedTools: ['Bash'], disallowedTools: ['WebFetch'],
+    release: { deploy: true, finalize: true }, whenDone: { push: true }, effort: 'high', budgetUsd: 75 };
+  const claude = readingAutonomy(writer, 'claude');
+  check('Claude drops writing, unattended shell, push and release and keeps unrelated settings',
+    claude.mode === 'default' && !claude.allowedTools.length && !claude.release && !claude.whenDone &&
+    [...WRITE_TOOLS, 'Bash(git push:*)', 'WebFetch'].every((t) => claude.disallowedTools.includes(t)) &&
+    claude.budgetUsd === 75 && claude.effort === 'high');
+  const codex = readingAutonomy({ ...writer, budgetUsd: null, budgetTokens: 750, allowGithub: true, allowNetwork: true }, 'codex');
+  check('Codex takes read-only mode without tool lists, network, GitHub, releases or automatic steps',
+    codex.mode === 'plan' && !codex.allowedTools.length && !codex.disallowedTools.length && !codex.allowGithub &&
+    !codex.allowNetwork && !codex.release && !codex.whenDone && codex.budgetTokens === 750);
+  check('a draft cannot mutate the saved permissions', writer.release?.deploy === true && writer.whenDone?.push === true &&
+    writer.disallowedTools.length === 1 && writer.allowedTools[0] === 'Bash');
 }
 
 console.log(
