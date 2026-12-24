@@ -1302,6 +1302,74 @@ async function main(): Promise<void> {
     clock.mock.restore();
   }
 
+  console.log('\nStandard production permission · read-only preflight (Action #38)');
+  await deployment();
+  for (const provider of ['claude', 'codex'] as const) {
+    const id = 'standard_' + provider;
+    const twin = id + '_twin';
+    const agentId = 'agt_' + id;
+    for (const who of [id, twin]) { owned(who, 'developer', provider); setAgentName(db, 'agt_' + who, 'Same Developer'); working(who); }
+    grant(id, provider, { deploy: true });
+    grant(twin, provider, {});
+    resetLogs();
+    const read = async (who: string) => (await send<DeployEligibility>('GET', '/api/agents/agt_' + who + '/commands/eligibility')).body;
+    const ready = await read(id);
+    check(provider + ': the standard grant alone is eligible, naming this agent, job, target and revision, and the check runs nothing',
+      ready.source === 'general' && ready.general && ready.reasons.length === 0 && ready.agentId === agentId && ready.jobId === id &&
+      ready.agentName === 'Same Developer' && ready.target === 'local fixture' && ready.revision === git(commandRoot, 'rev-parse', 'main') &&
+      !ready.approved && !runOf(agentId) && countLines(deployLog) === 0, JSON.stringify(ready));
+    const other = await read(twin);
+    check(provider + ': a same-name agent in another job is read as itself, without the grant', other.agentId === 'agt_' + twin && other.jobId === twin &&
+      other.source === 'none' && !other.general && other.reasons.some((r) => r.includes('"Allow Production Deployments by Agents"')), JSON.stringify(other));
+    const refused = await requestTool(twin, 'command_deploy');
+    check(provider + ': its deploy is refused naming the agent and the permission, and nothing runs', refused.isError === true &&
+      refused.content[0]!.text.includes('agt_' + twin) && refused.content[0]!.text.includes('Allow Production Deployments by Agents') &&
+      !runOf('agt_' + twin) && countLines(deployLog) === 0, refused.content[0]?.text);
+    if (provider === 'claude') {
+      check('claude: the push guardrail off does not stop a deploy, but the shell off entirely still does', ready.reasons.length === 0 &&
+        getAgent(db, agentId)!.autonomy.disallowedTools.includes(PUSH_RULE) &&
+        (setAgentAutonomy(db, 'agt_' + twin, { ...DEFAULT_AUTONOMY, disallowedTools: ['Bash'], release: { deploy: true } } as Autonomy),
+        (await read(twin)).reasons.includes('This agent cannot run configured shell checks.')));
+      grant(twin, provider, {});
+    }
+    await send('PATCH', '/api/settings', { settings: { [key]: null } });
+    const unset = await read(twin);
+    check(provider + ': with no deployment configuration every unmet condition is listed, not only the first', unset.reasons.some((r) => r.includes('Allow Production Deployments by Agents')) &&
+      unset.reasons.some((r) => /Configure deployment/.test(r)) && (await read(id)).reasons.some((r) => /Configure deployment/.test(r)) && !runOf(agentId), JSON.stringify(unset.reasons));
+    await deployment();
+    const ran = await terminal(id, await submitRelease(id, 'command_deploy'));
+    check(provider + ': a simulated deployment runs under the standard grant: one deploy, one verification', ran.state === 'done' && ran.deployed === true &&
+      countLines(deployLog) === 1 && countLines(verifyLog) === 1, JSON.stringify(ran.report));
+    // Changed between the check and the deployment: a different destination, then a different revision. Neither deploys.
+    const tip = git(commandRoot, 'rev-parse', 'main');
+    for (const change of ['target', 'revision'] as const) {
+      let go!: () => void;
+      const gone = new Promise<void>((r) => { go = r; });
+      let reached = false;
+      commandPause.at = async (point) => { if (point !== 'checkout') return; reached = true; await gone; };
+      // A new ask, so it is a new request and not the last one's receipt again.
+      eventLog().append({ projectId: commandProject, jobId: id, agentId, payload: { kind: 'user_text', text: 'Deploy again: ' + change } });
+      const pending = submitRelease(id, 'command_deploy');
+      await until(() => reached);
+      if (change === 'target') await send('PATCH', '/api/settings', { settings: { [key]: JSON.stringify({ ...JSON.parse(readSettings()[key]!), destination: 'production.example.org' }) } });
+      else git(commandRoot, 'commit', '-q', '--allow-empty', '-m', 'moved after the check');
+      go();
+      const stopped = await terminal(id, await pending);
+      commandPause.at = undefined;
+      check(provider + ': a ' + change + ' changed after the check is refused before deploying, with no hold', stopped.state === 'failed' && !stopped.deployStarted &&
+        countLines(deployLog) === 1 && !unaccountedDeployment(db, commandProject), JSON.stringify(stopped.report));
+      if (change === 'revision') git(commandRoot, 'reset', '-q', '--hard', tip);
+      await deployment();
+    }
+    grant(id, provider, {});
+    const revoked = await read(id);
+    const after = await requestTool(id, 'command_deploy');
+    check(provider + ': revoked, the check and the tool both deny, and nothing more runs', revoked.source === 'none' && !revoked.general &&
+      after.isError === true && countLines(deployLog) === 1 && countLines(verifyLog) === 1);
+    for (const who of [id, twin]) { setAgentStatus(db, 'agt_' + who, 'done'); setJobStatus(db, who, 'done'); }
+  }
+  await send('PATCH', '/api/settings', { settings: { [key]: null } });
+
   console.log('\nEnvironment-only deployment · independent fixture service');
   const dashboard = join(SCRATCH, 'dashboard-fixture');
   mkdirSync(dashboard);
@@ -1313,7 +1381,7 @@ async function main(): Promise<void> {
   const service = mock.method(environmentService, 'call', async (op: string, agentId: string, scope?: EnvironmentGrant, receipt?: string) => {
     if (!offered || offered.agentId !== agentId) throw new Error('private fixture detail');
     if (op !== 'inspect') {
-      if (!scope || scope.host !== 'workflow.dev.rail-pod.com' || scope.instance !== offered.instance || !receipt) throw new Error('out of scope');
+      if (!scope || scope.host !== 'workflow.dev.example.com' || scope.instance !== offered.instance || !receipt) throw new Error('out of scope');
       operations.push(op);
     }
     return { restricted: true, targetVerified: true, scope: offered, completed: true, receipt };
@@ -1342,7 +1410,7 @@ async function main(): Promise<void> {
         noAccess.reasons.length >= 2 && !JSON.stringify(noAccess).includes('private fixture') && !runOf(agentId));
       const scope: EnvironmentGrant = {
         agentId, projectId: commandProject, jobId: id, actionId: item.id, actionNumber: item.number, actionUpdatedAt: getActionItem(db, item.id)!.updatedAt,
-        host: 'workflow.dev.rail-pod.com', instance: 'i-0b1c718e18d9b890c', region: 'us-east-1', identity: 'fixture-dev-only',
+        host: 'workflow.dev.example.com', instance: 'i-0123456789abcdef0', region: 'us-east-1', identity: 'fixture-dev-only',
         deployDigest: 'a'.repeat(64), verifyDigest: 'b'.repeat(64),
         repositories: [commandRoot, dashboard].map((directory) => ({ directory, branch: 'main', revision: git(directory, 'rev-parse', 'main') })),
       };

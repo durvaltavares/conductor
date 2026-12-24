@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { COMMAND_LABELS, DEFAULT_DEPLOY_MINUTES, supportsAgentRelease, type AgentCommand, type Alert, type CommandRun, type ReleaseTool } from '@conductor/shared';
+import { COMMAND_LABELS, DEFAULT_DEPLOY_MINUTES, DEPLOY_SOURCES, supportsAgentRelease, type AgentCommand, type Alert, type CommandRun, type ReleaseTool } from '@conductor/shared';
 import type { Db } from '../db/index.js';
 import { eventLog } from '../eventlog.js';
 import { hub } from '../hub.js';
@@ -124,7 +124,7 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   const direct = requested.command === 'deploy' ? await inspectDeploy(db, agentId) : null;
   if (direct?.eligibility.reasons.length) {
     const e = direct.eligibility;
-    return fail(`${e.agentName} (${e.agentId}) · ${e.projectName} (${e.projectId}) · ${e.jobId} · ${e.target ?? 'no target'} · ${e.revision ?? 'no revision'} · permission ${e.source}. ${e.reasons.join(' ')}`);
+    return fail(`${e.agentName} (${e.agentId}) · ${e.projectName} (${e.projectId}) · ${e.jobId} · ${e.target ?? 'no target'} · ${e.revision ?? 'no revision'} · permission: ${DEPLOY_SOURCES[e.source]}. ${e.reasons.join(' ')}`);
   }
   const denied = direct?.prepared?.environment ? null : releasePermitted(agent, requested.command, requested.cleanupAfter, pushes);
   if (denied) return fail(denied);

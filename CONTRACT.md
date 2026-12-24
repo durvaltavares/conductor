@@ -200,6 +200,34 @@ path; and precedence is `deny` > `defer` > `ask` > `allow`.
 because Amendment 148 was published first from another session. Their commit messages keep the
 old numbers.*
 
+### Amendment 253 — **The standard grant is the deployment permission; the check lists every unmet condition**
+
+Action #38: *"Allow the current assignee to use the standard 'Allow Production Deployments by Agents' permission when
+explicitly granted. An environment-only grant and a separate restricted deployment service are optional."* The read-only
+check (`inspectDeploy`, `GET /api/agents/:id/commands/eligibility`, **Check deployment access**) fell to the environment-only
+path for any agent without the standard grant, so it never named that grant, and a Claude agent with its push guardrail off
+could not deploy at all.
+
+**The check.** With no environment grant saved for the agent or its Action, and none offered (or the agent has the standard
+grant), it reads the standard path: source `general` when **Allow Production Deployments by Agents** is on, else `none`. It
+lists every unmet condition, not only the first: the missing grant (`releasePermitted`), a missing deployment configuration,
+then the plan's reason and skipped branches, without repeats. It names the agent, job, project, target and revision, and the
+tool's denial says the same, with the source by name (`DEPLOY_SOURCES`). Nothing else grants it: not a name, a moved job,
+GitHub or network access, or When done. The environment-only path (`environment_grants`, the restricted service) is unchanged
+and optional.
+
+**Shell.** `permitted` no longer reads the push guardrail's `Bash(git push:*)` deny as "no shell": a Claude agent with push off
+may deploy. Any other Bash rule, or Bash off, still refuses the configured checks.
+
+**Unchanged:** at each step the run checks again that the grant is on and the destination, commands and revision are the
+checked ones (`guard`), and stops before deploying if one changed; the reservation and restart rules of Amendment 252.
+
+**Verified:** `session/verify-finish.ts` (270 checks), for Claude and Codex: the standard grant alone is eligible and the check
+runs nothing; a same-name agent in another job is read as itself and refused, naming the grant; with no configuration both
+conditions are listed; a simulated deployment runs once; a destination or revision changed after the check is refused before
+deploying, with no hold; revoked, the check and the tool deny; push off does not stop a deploy, the shell off does.
+`agent/verify.ts`: the panel names the source and the grant's state.
+
 ### Amendment 252 — **One deployment per project across restarts, until the first is accounted for**
 
 Action #32: *"one deployment per project across restarts, across agents and checkouts, including direct agent execution

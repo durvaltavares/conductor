@@ -95,7 +95,8 @@ function permitted(db: Db, a: Agent, command: AgentCommand, shell: boolean, opti
   } else if ((!options.proposing && (a.status !== 'done' || a.blockMode || getRerunPending(db, a.id))) || pendingRequests(db).some((r) => r.agentId === a.id) ||
       listScheduled(db).some((m) => m.agentId === a.id && m.error === null)) return 'Wait for this agent to finish its current or scheduled work.';
   if (!options.environment && !isCleanup(command) && (config && config.tools.push === false || !options.release && a.provider === 'codex' && autonomy.allowGithub !== true)) return 'This agent needs permission to push the integration ref.';
-  if (shell && (config && config.tools.bash === false || autonomy.disallowedTools.some((rule) => /^Bash(?:\(|$)/i.test(rule)))) {
+  // The push guardrail off is only "no git push" (Amendment 251), not "no shell": it never stops a deploy's checks.
+  if (shell && (config && config.tools.bash === false || autonomy.disallowedTools.some((rule) => rule !== PUSH_RULE && /^Bash(?:\(|$)/i.test(rule)))) {
     return 'This agent cannot run configured shell checks.';
   }
   return null;
@@ -252,15 +253,19 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string): P
   const held = unaccountedDeployment(db, project.id, except);
   if (held) reasons.push(`A previous deployment (receipt ${held.id}) is not accounted for.`);
   if (jobsForProject(db, project.id).some((j) => hasQueuedFinish(j.id))) reasons.push('An automatic When done workflow is running.');
-  if (general && !approved && !other && !candidate) {
-    eligibility.source = 'general';
+  // The standard grant is the usual path (Action #38); an environment grant applies only once one is saved
+  // or offered, and then only to an agent without the standard grant. Every unmet condition is listed.
+  if (!approved && !other && (general || !candidate)) {
+    eligibility.source = general ? 'general' : 'none';
+    const missing = releasePermitted(agent, 'deploy');
+    if (missing) reasons.push(missing);
+    if (!commandDeployment(readSettings()[deploymentKey(project.id)])) reasons.push('Configure deployment and verification for this project in Settings.');
     try {
       const prepared = await prepareAgentCommand(db, agentId, 'deploy', { release: true, proposing: true });
       eligibility.target = prepared.plan.destination;
-      eligibility.revision = prepared.plan.targetHead;
-      if (prepared.plan.reason) reasons.push(prepared.plan.reason);
-      for (const skip of prepared.plan.skipped) reasons.push(skip.why);
-      return { eligibility, prepared };
+      eligibility.revision = prepared.plan.targetHead || null;
+      for (const why of [prepared.plan.reason, ...prepared.plan.skipped.map((skip) => skip.why)]) if (why && !reasons.includes(why)) reasons.push(why);
+      return general ? { eligibility, prepared } : { eligibility };
     } catch {
       reasons.push('Cannot verify the project checkout or origin.');
       return { eligibility };

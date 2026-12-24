@@ -162,3 +162,7 @@ export interface DeployEligibility {
   reasons: string[];
   denials: { seq: number; ts: string; agentId: string; jobId: string }[];
 }
+/** Where a deployment's permission comes from, as a person reads it. The standard grant is the usual one. */
+export const DEPLOY_SOURCES: Record<DeployEligibility['source'], string> = {
+  general: RELEASE_PERMISSIONS.deploy, environment: 'environment grant', none: 'none',
+};
