@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { NO_ENVIRONMENT_GRANT, type Agent, type DeployEligibility, type EnvironmentGrant } from '@conductor/shared';
+import { DEPLOY_SOURCES, NO_ENVIRONMENT_GRANT, RELEASE_PERMISSIONS, type Agent, type DeployEligibility, type EnvironmentGrant } from '@conductor/shared';
 import { api } from '../lib/feed.js';
 import { errorText } from '../lib/errors.js';
 import { useAgentLabel } from './label.js';
@@ -47,7 +47,7 @@ export function DeployAccess({ agent, manage = false }: { agent: Agent; manage?:
     {error && <div role="alert">{error}</div>}
     {access && <div role="status">
       <div>{access.projectName} ({access.projectId}) · {name} ({agent.id}) · {agent.jobId}</div>
-      <div>{access.reasons.length ? 'Not eligible' : 'Eligible'} · Permission {access.source} · General production {access.general ? 'on' : 'off'}</div>
+      <div>{access.reasons.length ? 'Not eligible' : 'Eligible'} · Permission: {DEPLOY_SOURCES[access.source]} · {RELEASE_PERMISSIONS.deploy} {access.general ? 'on' : 'off'}</div>
       {scope ? <ScopeDetails scope={scope} /> : <div>{access.target ?? 'No target'} · {access.revision ?? 'No confirmed revision'}</div>}
       {access.reasons.map((r, i) => <div key={i}>{r}</div>)}
       {access.denials.map((d) => <div key={d.seq}>Denied or failed deployment · {d.agentId} · {d.jobId} · event {d.seq} · {d.ts}</div>)}

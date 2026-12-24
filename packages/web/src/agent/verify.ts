@@ -26,7 +26,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createElement } from 'react';
 import { localDayOf, type Agent, type Event, type FileNode } from '@conductor/shared';
 import { CommandScope } from './AgentCommands.js';
-import { commandDeployment, deployOutcome, GRANT_HINTS, PUSH_PERMISSION, RELEASE_PERMISSIONS, reservationHolds } from '@conductor/shared';
+import { commandDeployment, DEPLOY_SOURCES, deployOutcome, GRANT_HINTS, PUSH_PERMISSION, RELEASE_PERMISSIONS, reservationHolds } from '@conductor/shared';
 import { DEPLOY_WAIT_TEXT, sentText } from './endpoints.js';
 import type { Autonomy } from '@conductor/shared';
 import { GrantControls } from './GrantControls.js';
@@ -1422,7 +1422,7 @@ console.log('\n· agents release under four standing grants, with no Commands ro
   const comp = readFileSync(new URL('./composer.tsx', import.meta.url), 'utf8');
   const grantScope: EnvironmentGrant = {
     agentId: 'a', projectId: 'p', jobId: 'j', actionId: 'item', actionNumber: 16, actionUpdatedAt: '2026-12-22',
-    host: 'workflow.dev.rail-pod.com', region: 'us-east-1', instance: 'i-0b1c718e18d9b890c', identity: 'dev-only',
+    host: 'workflow.dev.example.com', region: 'us-east-1', instance: 'i-0123456789abcdef0', identity: 'dev-only',
     deployDigest: 'c'.repeat(64), verifyDigest: 'd'.repeat(64),
     repositories: ['Automation', 'Dashboard'].map((directory, i) => ({ directory, branch: 'dev', revision: String(i).repeat(40) })),
   };
@@ -1435,6 +1435,9 @@ console.log('\n· agents release under four standing grants, with no Commands ro
   check('an old response cannot name a same-name agent or another job after switching tabs', matchesJob(owner, info) &&
     !matchesJob({ ...owner, id: 'other' }, info) && !matchesJob({ ...owner, jobId: 'other' }, info) &&
     !matchesJob({ ...owner, projectId: 'other' }, info));
+  const access = readFileSync(new URL('./DeployAccess.tsx', import.meta.url), 'utf8');
+  check('Check deployment access names the standard grant as the permission source, and its state', DEPLOY_SOURCES.general === RELEASE_PERMISSIONS.deploy &&
+    DEPLOY_SOURCES.none === 'none' && access.includes('Permission: {DEPLOY_SOURCES[access.source]}') && access.includes("{RELEASE_PERMISSIONS.deploy} {access.general ? 'on' : 'off'}"));
   check('a release save confirms the stored permission, agent and job', comp.includes('saved.agentId !== agent.id') &&
     comp.includes('saved.jobId !== agent.jobId') && comp.includes('saved.autonomy.release?.[permission]'));
   check('the composer: ✓ enable all leads the guardrails, in one change, none on Codex', /<span className="ui-lab">GUARDRAILS<\/span>\s*<button\s+type="button"\s+className="ag-pill ag-allon"\s+disabled=\{policy\.busy \|\| allGuardrails\}/.test(comp) &&

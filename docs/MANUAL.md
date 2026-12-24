@@ -2235,10 +2235,20 @@ off while an operation runs stops it at its next step. The old **Run releases au
 gone and grants nothing. Approvals made before this change never run: at the next start they end,
 saying so.
 
-**Environment-only deployment.** In Guardrails, **Check deployment access** reads the
-current agent, job, project, permission source, destination, revisions, unmet conditions
-and recent denial events. It neither claims work nor starts a deployment. To authorize
-a restricted deployment, keep general production off. In **Settings → Agent Instructions →
+**Check deployment access.** In Guardrails, **Check deployment access** reads the
+current agent, job, project, permission source, destination, revision, every unmet
+condition and recent denial events. It neither claims work nor starts a deployment.
+**Allow Production Deployments by Agents** is the usual permission: turned on for that
+agent, it covers the project's configured deployment, and the check shows it as the
+source. Nothing else grants it: not the agent's name, a job it was moved from, GitHub or
+network access, or When done. An agent whose push guardrail is off can still deploy;
+one whose shell is off entirely cannot. Before each step the deployment checks again that
+the grant is on and that the destination, commands and revision are the ones checked,
+and stops before deploying if any changed.
+
+**Environment-only deployment (optional).** Use it only where an operator runs the
+separate restricted service below. To authorize a restricted deployment, keep general
+production off. In **Settings → Agent Instructions →
 Project deployment**, choose the project, then the agent and job. Check access, review
 the assigned Action, host, instance, region, identity, both operation digests and every
 full commit ID. **Grant only this environment and these revisions** saves that exact
