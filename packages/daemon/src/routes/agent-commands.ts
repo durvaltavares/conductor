@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { isDeepStrictEqual } from 'node:util';
 import { getAgent } from '../session/store.js';
+import { authorityServer, managed } from '../session/workflow.js';
 import { assignedScope } from '../session/environment.js';
 import { NO_ENVIRONMENT_GRANT, AGENT_COMMANDS, type AgentCommand } from '@conductor/shared';
 import { openDb } from '../db/index.js';
@@ -16,6 +17,12 @@ const MAX_PLANS = 200;
 
 export default async function agentCommandRoutes(app: FastifyInstance): Promise<void> {
   const db = openDb();
+  if (process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === '1' &&
+      process.env.LISTEN_FDNAMES === 'workflow-authority') {
+    const server = authorityServer();
+    await new Promise<void>((resolve, reject) => server.once('error', reject).listen({ fd: 3 }, resolve));
+    app.addHook('onClose', async () => { server.close(); });
+  }
   recoverAgentCommands(db);
   // An agent's release runs when it asks (Amendment 251): nothing is queued to pump.
   recoverReleaseRequests(db);
@@ -34,6 +41,7 @@ export default async function agentCommandRoutes(app: FastifyInstance): Promise<
     const { jobId, scope } = req.body ?? {};
     const agent = getAgent(db, agentId);
     if (!agent || agent.jobId !== jobId) return reply.code(409).send({ error: 'The selected agent or job changed.' });
+    if (scope !== null && managed(agentId)) return reply.code(409).send({ error: 'workflow.dev uses the owner request policy.' });
     if (scope === null) {
       db.prepare('DELETE FROM environment_grants WHERE agent_id = ?').run(agentId);
     } else {

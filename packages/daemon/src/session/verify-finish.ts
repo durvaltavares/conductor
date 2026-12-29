@@ -2,7 +2,8 @@ import { environmentService } from './environment.js';
 import { addProjectDir, removeProjectDir, setAgentName } from './store.js';
 import type { DeployEligibility, EnvironmentGrant } from '@conductor/shared';
 import { mock } from 'node:test';
-import { createHash } from 'node:crypto';
+import { authorityServer, workflowPolicy } from './workflow.js';
+import { createHash, randomBytes } from 'node:crypto';
 import { DEFAULT_DEPLOY_MINUTES, commandDeployment, deploymentKey, type AgentCommand, type CommandPlan, type CommandRun, type WorkerIdentity } from '@conductor/shared';
 import { WorkspaceStore } from '../workspace/store.js';
 import { commandPause, failedStep, recoverAgentCommands, readCommand, saveCommand } from './agent-commands.js';
@@ -1458,6 +1459,125 @@ async function main(): Promise<void> {
   } finally {
     service.mock.restore();
     removeProjectDir(db, commandProject, dashboard);
+  }
+
+  // Optional cross-repository suite. The fixture replaces only provisioning, the kit and SSH.
+  const fixture = process.env.WORKFLOW_ADAPTER_FIXTURE;
+  if (fixture) {
+    const dir = join(SCRATCH, 'wf');
+    mkdirSync(dir);
+    addProjectDir(db, commandProject, dashboard);
+    const id = 'workflow_owner';
+    const agent = 'agt_' + id;
+    owned(id, 'developer', 'codex');
+    grant(id, 'codex', {});
+    working(id);
+    const group = addActionGroup(db, commandProject, 'Workflow restricted');
+    const item = addActionItem(db, group.id, { name: 'Deploy development' });
+    db.prepare('UPDATE action_items SET number = 51 WHERE id = ?').run(item.id);
+    assignActions(db, agent, { itemId: item.id });
+    nextAction(db, agent);
+    const tag = 'WF-DEV-20261228-RELEASE-07';
+    const later = 'WF-DEV-20261229-RELEASE-08';
+    for (const folder of [commandRoot, dashboard]) {
+      git(folder, 'tag', '-a', tag, '-m', 'approved 07', 'main');
+      const revision = git(folder, 'commit-tree', 'main^{tree}', '-p', 'main', '-m', 'fixture 08');
+      git(folder, 'tag', '-a', later, '-m', 'approved 08', revision);
+    }
+    const owner = 'd'.repeat(64);
+    const policy = { project: commandProject, agent, owner, generation: 'e'.repeat(32) };
+    let enabled = true;
+    const access = mock.method(workflowPolicy, 'read', () => enabled ? policy : null);
+    const endpoint = mock.method(environmentService, 'endpoint', () => join(dir, 'service'));
+    const authority = authorityServer();
+    await new Promise<void>(resolve => authority.listen(join(dir, 'authority'), resolve));
+    const python = spawn('/usr/bin/python3', ['-I', '-B', fixture, dir, commandRoot, dashboard], { stdio: 'inherit' });
+    const delivered: string[] = [];
+    const transport = mock.method(sup, 'sendMessage', (_id: string, text: string) => { delivered.push(text); return 'sent'; });
+    const ops = () => readFileSync(join(dir, 'operations'), 'utf8').trim().split('\n').filter(Boolean).join(',');
+    const keyOf = (time = Date.now()) => time + '-' + randomBytes(16).toString('hex');
+    const ask = (text: string, key = keyOf(), auth = owner, synthetic = false, extra = {}) =>
+      send('POST', '/api/agents/' + agent + '/message', { text, releaseRequestId: key, synthetic }, { 'x-workflow-owner': auth, ...extra });
+    const deploy = 'Deploy release 07 to workflow.dev';
+    const blocked = async () => (await requestTool(id, 'command_deploy')).isError === true && ops() === '';
+    try {
+      if (!await until(() => existsSync(join(dir, 'service')))) throw Error('Workflow fixture failed to start.');
+      for (const text of ['Is workflow.dev ready?', 'Deploy release 07 to workflow.dev?', 'Deploy to workflow.dev',
+        'Deploy release 07 or 08 to workflow.dev', 'Deploy release 07 to workflow.au', 'Deploy release 06 to workflow.dev']) {
+        await ask(text);
+        check('No apply for ' + text, await blocked());
+      }
+      for (const response of [await ask(deploy, keyOf(), 'f'.repeat(64)), await ask(deploy, keyOf(Date.now() - 90000)),
+        await ask(deploy, keyOf(), owner, true), await ask(deploy, keyOf(), owner, false, releaseScopeHeaders(agent))]) {
+        check('Forged, stale, synthetic or agent request refused', response.status >= 400 && await blocked());
+      }
+      db.prepare('UPDATE action_groups SET held = 1 WHERE id = ?').run(group.id);
+      check('Held workflow action denied', (await ask(deploy)).status === 409 && await blocked());
+      db.prepare('UPDATE action_groups SET held = 0 WHERE id = ?').run(group.id);
+      writeFileSync(join(dir, 'wrong-target'), '');
+      check('Wrong workflow target denied', (await ask(deploy)).status === 409 && await blocked());
+      rmSync(join(dir, 'wrong-target'));
+      const authorized = async () => {
+        const key = keyOf();
+        const sent = await ask(deploy, key);
+        if (sent.status !== 200) throw Error('workflow message failed ' + JSON.stringify(sent));
+        return key;
+      };
+      await authorized();
+      enabled = false;
+      check('Revocation before command stops execution', await blocked());
+      policy.generation = 'a'.repeat(32);
+      enabled = true;
+      check('Reprovisioning cannot revive a stale request', await blocked());
+      await authorized();
+      await ask('What is the status?');
+      check('Later status cancels pending request', await blocked());
+      await authorized();
+      const oid = git(dashboard, 'rev-parse', 'refs/tags/' + tag);
+      git(dashboard, 'tag', '-f', '-a', tag, '-m', 'fixture replacement', tag + '^{commit}');
+      check('Re-annotating the same commit invalidates the pair', await blocked());
+      git(dashboard, 'update-ref', 'refs/tags/' + tag, oid);
+      const key = await authorized();
+      const count = delivered.length;
+      await ask(deploy, key);
+      check('Duplicate owner message delivered once, no implicit deploy', count === delivered.length && ops() === '');
+      const first = await terminal(id, await submitRelease(id, 'command_deploy'));
+      const receipt = await submitRelease(id, 'command_status', { id: first.id, wait: true });
+      check('One 07 apply and verification with exact paired revisions and sanitized receipt', first.state === 'done' &&
+        [commandRoot, dashboard].every(p => [tag, tag + '^{commit}'].every(ref => receipt.report.join().includes(git(p, 'rev-parse', ref)))) &&
+        !JSON.stringify(receipt).includes(owner) && receipt.report.join().includes('canary') && ops() === 'apply-07,verify', JSON.stringify(first));
+      await ask(deploy, key);
+      check('Replaying a consumed message or tool cannot deploy again', !!(await requestTool(id, 'command_deploy')).isError && ops() === 'apply-07,verify');
+      db.prepare("UPDATE action_items SET status = 'closed' WHERE id = ?").run(item.id);
+      const second = addActionItem(db, group.id, { name: 'Later eligible release' });
+      db.prepare('UPDATE action_items SET number = 74 WHERE id = ?').run(second.id);
+      assignActions(db, agent, { itemId: second.id });
+      nextAction(db, agent);
+      writeFileSync(join(dir, 'fail-verify'), '');
+      await ask('Deploy release 08 to workflow.dev');
+      const laterRun = await terminal(id, await submitRelease(id, 'command_deploy'));
+      check('Later eligible release without reconfiguration, failed verification stays held', laterRun.state === 'failed' &&
+        laterRun.reservation?.phase === 'uncertain' && ops() === 'apply-07,verify,preview-08,apply-08,verify', JSON.stringify(laterRun));
+      rmSync(join(dir, 'fail-verify'));
+      // Simulate a daemon loss with a persisted reservation and exercise the startup follower.
+      laterRun.state = 'running';
+      laterRun.reservation!.phase = 'verifying';
+      saveCommand(db, agent, commandProject, laterRun);
+      db.prepare("UPDATE release_requests SET state = 'running' WHERE id = ?").run(laterRun.id);
+      recoverAgentCommands(db);
+      recoverReleaseRequests(db);
+      const stopFollow = followDeployments(db, () => false);
+      const settled = await until(() => readCommand(db, agent, laterRun.id)?.state === 'done');
+      stopFollow();
+      check('Interrupted deployment followed by verification only', settled && ops() === 'apply-07,verify,preview-08,apply-08,verify,verify', ops());
+    } finally {
+      python.kill();
+      authority.close();
+      transport.mock.restore();
+      access.mock.restore();
+      endpoint.mock.restore();
+      removeProjectDir(db, commandProject, dashboard);
+    }
   }
 
   owned('release_stale');

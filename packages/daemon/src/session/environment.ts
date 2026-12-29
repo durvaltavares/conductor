@@ -9,6 +9,7 @@ import type { Agent, EnvironmentGrant, Project } from '@conductor/shared';
 import type { Db } from '../db/index.js';
 import { BranchError } from '../workspace/branches.js';
 import { git } from '../workspace/git.js';
+import { managed, workflowCall } from './workflow.js';
 import { nextAction } from './actions.js';
 
 const unavailable = () => new BranchError(409, 'Cannot verify the restricted deployment service, identity and target.');
@@ -34,17 +35,21 @@ function manifest(value: unknown): EnvironmentGrant | null {
 type Operation = 'inspect' | 'deploy' | 'verify';
 
 export const environmentService = {
-  async call(operation: Operation, agentId: string, scope?: EnvironmentGrant, receipt?: string): Promise<unknown> {
+  endpoint() {
     for (const path of ['/run', '/run/conductor-deploy', socketPath]) {
       const stat = lstatSync(path);
       if (stat.uid !== 0 || (path === socketPath ? !stat.isSocket() : !stat.isDirectory() || (stat.mode & 0o022) !== 0)) throw unavailable();
     }
+    return socketPath;
+  },
+  async call(operation: Operation, agentId: string, scope?: EnvironmentGrant, receipt?: string, headers?: Record<string, string>): Promise<unknown> {
+    const socketPath = this.endpoint();
     return new Promise((resolve, reject) => {
       const req = request({
         socketPath, method: operation === 'inspect' ? 'GET' : 'POST',
         path: '/v1/' + operation + '/' + encodeURIComponent(agentId),
-        signal: AbortSignal.timeout(operation === 'inspect' ? 5000 : 30 * 60_000),
-        headers: { 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(operation === 'inspect' ? 5000 : headers ? 55 * 60_000 : 30 * 60_000),
+        headers: { ...headers, 'content-type': 'application/json' },
       }, (res) => {
         let body = '';
         res.setEncoding('utf8');
@@ -66,12 +71,33 @@ export const environmentService = {
   },
 };
 
-export async function attested(operation: Operation, agentId: string, scope?: EnvironmentGrant, receipt?: string): Promise<EnvironmentGrant> {
-  const reply = await environmentService.call(operation, agentId, scope, receipt).catch(() => null) as
-    { restricted?: boolean; targetVerified?: boolean; scope?: unknown; receipt?: string; completed?: boolean } | null;
+export async function attested(operation: Operation, agentId: string, scope?: EnvironmentGrant, receipt?: string,
+  db?: Db, report?: string[]): Promise<EnvironmentGrant> {
+  const call = db && managed(agentId) ? workflowCall(db, agentId, operation, receipt) : null;
+  const reply = await environmentService.call(operation, agentId, scope, receipt, call?.headers).catch(() => null).finally(() => call?.close()) as
+    { evidence?: unknown; restricted?: boolean; targetVerified?: boolean; scope?: unknown; receipt?: string; completed?: boolean } | null;
   const g = manifest(reply?.scope);
   if (!g || g.agentId !== agentId || reply?.restricted !== true || reply.targetVerified !== true ||
     (scope && (!isDeepStrictEqual(scope, g) || !receipt || reply.receipt !== receipt || reply.completed !== true))) throw unavailable();
+  if (call && scope && report) {
+    const e = reply.evidence as { run: string; commits: Record<string, string>; objects: Record<string, string>;
+      before: string; after: string; workers: number; queues: number; database: string[]; https: boolean; canary: boolean };
+    if (!e || typeof e.run !== 'string' || !/^\d{8}T\d{6}Z-[a-f0-9]{16}$/.test(e.run) ||
+        !digest.test(e.before) || !digest.test(e.after) || e.before === e.after) throw unavailable();
+    const pair = ['Automation', 'Dashboard'].map((name, i) => {
+      const repo = g.repositories[i]!;
+      const oid = e.objects?.[name];
+      if (e.commits?.[name] !== repo.revision || typeof oid !== 'string' || !/^[a-f0-9]{40}$/.test(oid)) throw unavailable();
+      return name + ' ' + repo.revision + ' (tag object ' + oid + ')';
+    });
+    const line = g.repositories[0]!.branch + ' · run ' + e.run + ' · ' + pair.join(' · ');
+    if (operation === 'verify') {
+      if ((report.some(s => s.startsWith('refs/tags/')) && !report.includes(line)) || e.workers !== 2 || e.queues !== 6 ||
+          !isDeepStrictEqual(e.database, ['node', 'python']) || e.https !== true || e.canary !== true) throw unavailable();
+      report.push('Verified backup, both workers, six queues, Node and Python database clients, HTTPS and canary.');
+    }
+    if (!report.includes(line)) report.push(line);
+  }
   return g;
 }
 
@@ -96,8 +122,8 @@ export function assignedScope(db: Db, agent: Agent, scope: EnvironmentGrant): bo
       db.prepare('SELECT claimed_at FROM environment_grants WHERE agent_id = ? AND action_id = ?').get(agent.id, item.id)?.claimed_at === item.updatedAt));
 }
 
-/** Resolve complete, local branch refs only. No pulls, provider commands, paths outside the project or lazy fetches. */
-export async function revisionProblems(project: Project, scope: EnvironmentGrant): Promise<string[]> {
+/** Resolve local branches or the exact paired annotated tags for owner requests. No pulls, provider commands, paths outside the project or lazy fetches. */
+export async function revisionProblems(project: Project, scope: EnvironmentGrant, tags = false): Promise<string[]> {
   const allowed = new Set([project.path, ...project.extraDirs ?? []]);
   const seen = new Set<string>();
   const problems: string[] = [];
@@ -106,8 +132,10 @@ export async function revisionProblems(project: Project, scope: EnvironmentGrant
       if (!allowed.has(r.directory) || seen.has(r.directory) || await realpath(r.directory) !== r.directory) return false;
       seen.add(r.directory);
       const read = (args: string[]) => git(r.directory, args, { timeoutMs: 3000, env: { GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' } });
+      const ref = tags ? r.branch : 'refs/heads/' + r.branch;
       return (await read(['rev-parse', '--show-toplevel'])).trim() === r.directory &&
-        (await read(['rev-parse', '--verify', 'refs/heads/' + r.branch + '^{commit}'])).trim() === r.revision;
+        (!tags || (/^refs\/tags\/WF-DEV-\d{8}-RELEASE-\d{2}$/.test(ref) && (await read(['cat-file', '-t', ref])).trim() === 'tag')) &&
+        (await read(['rev-parse', '--verify', ref + '^{commit}'])).trim() === r.revision;
     })().catch(() => false);
     if (!ok) problems.push('Repository or branch revision does not match the approved commit for ' + r.directory + '.');
   }

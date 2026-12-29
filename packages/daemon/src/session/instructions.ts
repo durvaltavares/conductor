@@ -10,6 +10,7 @@ import { BUILD } from '../build.js';
 import type { Db } from '../db/index.js';
 import { readSettings } from '../settings.js';
 import { agentMayPush, permitted } from './agent-commands.js';
+import { managed } from './workflow.js';
 import { assignedScope, readyAction, savedEnvironment } from './environment.js';
 import { orchestratorSection, pipelineSection } from './handoff.js';
 import { skillsProblem, systemPromptProblem } from './persona.js';
@@ -96,7 +97,8 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
   const config = commandDeployment(settings[deploymentKey(project.id)]);
   const env = savedEnvironment(db, id);
   const assigned = env && assignedScope(db, agent, env) && readyAction(db, id)?.status === 'active';
-  const deployment = env ? `${env.host} only, Action #${env.actionNumber}, verified revisions only` :
+  const workflow = managed(id);
+  const deployment = workflow ? 'workflow.dev only via command_deploy on an authenticated owner request for one eligible tag. Follow command_status and report both revisions' : env ? `${env.host} only, Action #${env.actionNumber}, verified revisions only` :
     config ? 'Configured project deployment and verification' : 'No deployment configured';
   const rules = db.prepare('SELECT tool_name, rule_content, behavior FROM session_rules WHERE project_id = ? ORDER BY tool_name, rule_content').all(project.id);
   const parts: Parts = {
@@ -107,7 +109,7 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
     'tools and helpers': digest([provider, agent.model, helperCap, agent.parentId, helpers, pipeline, handOff, roles]),
     guardrails: digest([a.mode, [...a.allowedTools].sort(), [...deny].sort(), !!a.allowGithub, !!a.allowNetwork,
       !!a.release?.finalize, !!a.release?.deploy, !!a.release?.cleanup, members.length === 1]),
-    deployment: digest([config, env, assigned]),
+    deployment: digest([config, env, assigned, ...(workflow ? [workflow] : [])]),
     'When Done': digest(whenDone),
   };
   const current = digest(parts);
@@ -156,12 +158,13 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
   add('push', 'command_finalize', !supported ? 'unsupported' : push ? 'allowed' : 'denied',
     push ? '' : 'Requires push access on a writing lead agent.', 'Finalize also requires merge permission. ' + ownership);
   for (const command of ['finalize', 'deploy', 'cleanup'] as const) {
-    const scoped = command === 'deploy' && !!env;
+    const scoped = command === 'deploy' && (!!env || workflow);
     const denied = permitted(db, { ...agent, status: 'working', blockMode: null }, command,
       !scoped && (command === 'deploy' || command === 'finalize' && !!project.testCommand),
       { release: true, environment: scoped });
     const reason = denied || (scoped && a.release?.deploy ? 'Conflicting deployment scopes.' : '');
-    const requires = command === 'deploy' ? (scoped ? (assigned ? 'Verify restricted service and revisions.' : 'Requires the approved active Action.') :
+    const requires = scoped && workflow ? 'Requires the current authenticated owner message, active Action and exact paired tag.' :
+      command === 'deploy' ? (scoped ? (assigned ? 'Verify restricted service and revisions.' : 'Requires the approved active Action.') :
       config ? 'Verify target, checks and deployment reservation.' : 'Configure deployment and verification.') :
       command === 'cleanup' ? 'Merged, clean, idle branch without an upstream.' : 'Configured checks must pass.';
     add(command === 'finalize' ? 'merge' : command, command === 'cleanup' ? 'command_safe_cleanup' : 'command_' + command,
