@@ -2,7 +2,7 @@ import { environmentService } from './environment.js';
 import { addProjectDir, removeProjectDir, setAgentName } from './store.js';
 import type { DeployEligibility, EnvironmentGrant } from '@conductor/shared';
 import { mock } from 'node:test';
-import { authorityServer, workflowPolicy } from './workflow.js';
+import { workflowSSH, workflowPolicy } from './workflow.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { DEFAULT_DEPLOY_MINUTES, commandDeployment, deploymentKey, type AgentCommand, type CommandPlan, type CommandRun, type WorkerIdentity } from '@conductor/shared';
 import { WorkspaceStore } from '../workspace/store.js';
@@ -1465,8 +1465,8 @@ async function main(): Promise<void> {
     removeProjectDir(db, commandProject, dashboard);
   }
 
-  // Optional cross-repository suite. The fixture replaces only provisioning, the kit and SSH.
-  const fixture = process.env.WORKFLOW_ADAPTER_FIXTURE;
+  // Optional cross-repository suite. The fixture runs the existing SSH launcher against a disposable host.
+  const fixture = process.env.WORKFLOW_SSH_FIXTURE;
   if (fixture) {
     const dir = join(SCRATCH, 'wf');
     mkdirSync(dir);
@@ -1482,20 +1482,24 @@ async function main(): Promise<void> {
     assignActions(db, agent, { itemId: item.id });
     nextAction(db, agent);
     const tag = 'WF-DEV-20261228-RELEASE-07';
-    const later = 'WF-DEV-20261229-RELEASE-08';
+    const older = 'WF-DEV-20261228-RELEASE-06';
     for (const folder of [commandRoot, dashboard]) {
       git(folder, 'tag', '-a', tag, '-m', 'approved 07', 'main');
-      const revision = git(folder, 'commit-tree', 'main^{tree}', '-p', 'main', '-m', 'fixture 08');
-      git(folder, 'tag', '-a', later, '-m', 'approved 08', revision);
+      const revision = git(folder, 'commit-tree', 'main^{tree}', '-p', 'main', '-m', 'fixture 06');
+      git(folder, 'tag', '-a', older, '-m', 'approved 06', revision);
     }
     const owner = 'd'.repeat(64);
     const policy = { project: commandProject, agent, owner, generation: 'e'.repeat(32) };
     let enabled = true;
     const access = mock.method(workflowPolicy, 'read', () => enabled ? policy : null);
-    const endpoint = mock.method(environmentService, 'endpoint', () => join(dir, 'service'));
-    const authority = authorityServer();
-    await new Promise<void>(resolve => authority.listen(join(dir, 'authority'), resolve));
-    const python = spawn('/usr/bin/python3', ['-I', '-B', fixture, dir, commandRoot, dashboard], { stdio: 'inherit' });
+    const fixtureCall = (...args: string[]) => execFileSync('/usr/bin/python3', ['-I', '-B', fixture, ...args],
+      { encoding: 'utf8', stdio: 'pipe', timeout: 20_000 });
+    fixtureCall('init', dir, commandRoot, dashboard);
+    const ssh = mock.method(workflowSSH, 'run', async (args: string[]) => fixtureCall(dir, ...args));
+    const destination = 'workflow.dev.rail-pod.com';
+    const script = 'ssh ubuntu@' + destination + ' /opt/railpod/ssh-launcher/pull_branch_and_deploy_release.sh';
+    const configure = (host: string) => send('PATCH', '/api/settings', { settings: { [deploymentKey(commandProject)]:
+      JSON.stringify({ destination: host, command: script + ' --apply', verify: script + ' --verify' }) } });
     const delivered: string[] = [];
     const transport = mock.method(sup, 'sendMessage', (_id: string, text: string) => { delivered.push(text); return 'sent'; });
     const ops = () => readFileSync(join(dir, 'operations'), 'utf8').trim().split('\n').filter(Boolean).join(',');
@@ -1505,9 +1509,9 @@ async function main(): Promise<void> {
     const deploy = 'Deploy release 07 to workflow.dev';
     const blocked = async () => (await requestTool(id, 'command_deploy')).isError === true && ops() === '';
     try {
-      if (!await until(() => existsSync(join(dir, 'service')))) throw Error('Workflow fixture failed to start.');
+      await configure(destination);
       for (const text of ['Is workflow.dev ready?', 'Deploy release 07 to workflow.dev?', 'Deploy to workflow.dev',
-        'Deploy release 07 or 08 to workflow.dev', 'Deploy release 07 to workflow.au', 'Deploy release 06 to workflow.dev']) {
+        'Deploy release 07 or 08 to workflow.dev', 'Deploy release 07 to workflow.au', 'Deploy release 09 to workflow.dev']) {
         await ask(text);
         check('No apply for ' + text, await blocked());
       }
@@ -1518,9 +1522,13 @@ async function main(): Promise<void> {
       db.prepare('UPDATE action_groups SET held = 1 WHERE id = ?').run(group.id);
       check('Held workflow action denied', (await ask(deploy)).status === 409 && await blocked());
       db.prepare('UPDATE action_groups SET held = 0 WHERE id = ?').run(group.id);
-      writeFileSync(join(dir, 'wrong-target'), '');
+      await configure('workflow.rail-pod.com');
       check('Wrong workflow target denied', (await ask(deploy)).status === 409 && await blocked());
-      rmSync(join(dir, 'wrong-target'));
+      await configure(destination);
+      const original = git(dashboard, 'rev-parse', 'refs/tags/' + tag);
+      git(dashboard, 'update-ref', '-d', 'refs/tags/' + tag);
+      check('Missing paired tag refused', (await ask(deploy)).status === 409 && await blocked());
+      git(dashboard, 'update-ref', 'refs/tags/' + tag, original);
       const authorized = async () => {
         const key = keyOf();
         const sent = await ask(deploy, key);
@@ -1541,6 +1549,15 @@ async function main(): Promise<void> {
       git(dashboard, 'tag', '-f', '-a', tag, '-m', 'fixture replacement', tag + '^{commit}');
       check('Re-annotating the same commit invalidates the pair', await blocked());
       git(dashboard, 'update-ref', 'refs/tags/' + tag, oid);
+      await authorized();
+      db.prepare('UPDATE action_groups SET held = 1 WHERE id = ?').run(group.id);
+      check('Hold after owner request stops deployment', await blocked());
+      db.prepare('UPDATE action_groups SET held = 0 WHERE id = ?').run(group.id);
+      await authorized();
+      const modified = git(commandRoot, 'rev-parse', 'refs/remotes/origin/master');
+      git(commandRoot, 'update-ref', 'refs/remotes/origin/master', 'main');
+      check('Lost trusted inventory refuses SSH', await blocked());
+      git(commandRoot, 'update-ref', 'refs/remotes/origin/master', modified);
       const key = await authorized();
       const count = delivered.length;
       await ask(deploy, key);
@@ -1549,19 +1566,35 @@ async function main(): Promise<void> {
       const receipt = await submitRelease(id, 'command_status', { id: first.id, wait: true });
       check('One 07 apply and verification with exact paired revisions and sanitized receipt', first.state === 'done' &&
         [commandRoot, dashboard].every(p => [tag, tag + '^{commit}'].every(ref => receipt.report.join().includes(git(p, 'rev-parse', ref)))) &&
-        !JSON.stringify(receipt).includes(owner) && receipt.report.join().includes('canary') && ops() === 'apply-07,verify', JSON.stringify(first));
-      await ask(deploy, key);
-      check('Replaying a consumed message or tool cannot deploy again', !!(await requestTool(id, 'command_deploy')).isError && ops() === 'apply-07,verify');
+        !JSON.stringify(receipt).includes(owner) && receipt.report.join().includes('canary') && ops() === 'apply-07,verify-07', JSON.stringify(first));
+      const duplicate = await ask(deploy, key);
+      check('Consumed message identifies its original receipt', (duplicate.body as {receipt: string}).receipt === first.id && (duplicate.body as {state: string}).state === 'done');
+      check('Replaying a consumed message or tool cannot deploy again', !!(await requestTool(id, 'command_deploy')).isError && ops() === 'apply-07,verify-07');
+      const installed = (run: CommandRun) => /installed ([a-f0-9]{64})/.exec(run.report.join())?.[1];
+      const request = async (n: string) => {
+        const response = await ask('Deploy release ' + n + ' to workflow.dev');
+        if (response.status !== 200) throw Error('Request refused ' + JSON.stringify(response));
+        const run = await terminal(id, await submitRelease(id, 'command_deploy'));
+        await submitRelease(id, 'command_status', { id: run.id, wait: true });
+        return run;
+      };
+      const repeat = await request('07');
+      check('Fresh request rechecks healthy 07 without restarts', repeat.state === 'done' &&
+        repeat.report.join().includes('unchanged · restarts 0') && installed(repeat) === installed(first), JSON.stringify(repeat));
+      const old = await request('06');
+      const back = await request('07');
+      const sequence = 'apply-07,verify-07,apply-07,verify-07,apply-06,verify-06,apply-07,verify-07';
+      check('Explicit older version and return verify exact installed content', old.state === 'done' && back.state === 'done' &&
+        !!installed(old) && installed(old) !== installed(first) && installed(back) === installed(first) && ops() === sequence, ops());
       db.prepare("UPDATE action_items SET status = 'closed' WHERE id = ?").run(item.id);
       const second = addActionItem(db, group.id, { name: 'Later eligible release' });
       db.prepare('UPDATE action_items SET number = 74 WHERE id = ?').run(second.id);
       assignActions(db, agent, { itemId: second.id });
       nextAction(db, agent);
       writeFileSync(join(dir, 'fail-verify'), '');
-      await ask('Deploy release 08 to workflow.dev');
-      const laterRun = await terminal(id, await submitRelease(id, 'command_deploy'));
+      const laterRun = await request('06');
       check('Later eligible release without reconfiguration, failed verification stays held', laterRun.state === 'failed' &&
-        laterRun.reservation?.phase === 'uncertain' && ops() === 'apply-07,verify,preview-08,apply-08,verify', JSON.stringify(laterRun));
+        laterRun.reservation?.phase === 'uncertain' && !JSON.stringify(laterRun).includes('PRIVATE_MARKER') && ops() === sequence + ',apply-06,verify-06', JSON.stringify(laterRun));
       rmSync(join(dir, 'fail-verify'));
       // Simulate a daemon loss with a persisted reservation and exercise the startup follower.
       laterRun.state = 'running';
@@ -1573,13 +1606,12 @@ async function main(): Promise<void> {
       const stopFollow = followDeployments(db, () => false);
       const settled = await until(() => readCommand(db, agent, laterRun.id)?.state === 'done');
       stopFollow();
-      check('Interrupted deployment followed by verification only', settled && ops() === 'apply-07,verify,preview-08,apply-08,verify,verify', ops());
+      check('Interrupted deployment followed by verification only', settled && ops() === sequence + ',apply-06,verify-06,verify-06', ops());
     } finally {
-      python.kill();
-      authority.close();
+      ssh.mock.restore();
       transport.mock.restore();
       access.mock.restore();
-      endpoint.mock.restore();
+
       removeProjectDir(db, commandProject, dashboard);
     }
   }

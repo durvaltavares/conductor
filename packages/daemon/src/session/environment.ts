@@ -1,5 +1,5 @@
-/** A deployment service outside Conductor owns the restricted identity and immutable operations.
- * Only its local, operator-owned socket can attest a scope. No shell or daemon credentials cross it. */
+/** Workflow owner requests use the pinned SSH operation. Other environment grants
+ * retain the operator-owned deployment service and its existing contract. */
 import { lstatSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { request } from 'node:http';
@@ -9,7 +9,7 @@ import type { Agent, EnvironmentGrant, Project } from '@conductor/shared';
 import type { Db } from '../db/index.js';
 import { BranchError } from '../workspace/branches.js';
 import { git } from '../workspace/git.js';
-import { managed, workflowCall } from './workflow.js';
+import { managed, workflowOperation } from './workflow.js';
 import { nextAction } from './actions.js';
 
 const unavailable = () => new BranchError(409, 'Cannot verify the restricted deployment service, identity and target.');
@@ -42,14 +42,14 @@ export const environmentService = {
     }
     return socketPath;
   },
-  async call(operation: Operation, agentId: string, scope?: EnvironmentGrant, receipt?: string, headers?: Record<string, string>): Promise<unknown> {
+  async call(operation: Operation, agentId: string, scope?: EnvironmentGrant, receipt?: string): Promise<unknown> {
     const socketPath = this.endpoint();
     return new Promise((resolve, reject) => {
       const req = request({
         socketPath, method: operation === 'inspect' ? 'GET' : 'POST',
         path: '/v1/' + operation + '/' + encodeURIComponent(agentId),
-        signal: AbortSignal.timeout(operation === 'inspect' ? 5000 : headers ? 55 * 60_000 : 30 * 60_000),
-        headers: { ...headers, 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(operation === 'inspect' ? 5000 : 30 * 60_000),
+        headers: { 'content-type': 'application/json' },
       }, (res) => {
         let body = '';
         res.setEncoding('utf8');
@@ -73,31 +73,14 @@ export const environmentService = {
 
 export async function attested(operation: Operation, agentId: string, scope?: EnvironmentGrant, receipt?: string,
   db?: Db, report?: string[]): Promise<EnvironmentGrant> {
-  const call = db && managed(agentId) ? workflowCall(db, agentId, operation, receipt) : null;
-  const reply = await environmentService.call(operation, agentId, scope, receipt, call?.headers).catch(() => null).finally(() => call?.close()) as
-    { evidence?: unknown; restricted?: boolean; targetVerified?: boolean; scope?: unknown; receipt?: string; completed?: boolean } | null;
+  if (db && (managed(agentId) || (receipt && db.prepare('SELECT 1 FROM workflow_requests WHERE receipt = ?').get(receipt)))) {
+    return workflowOperation(db, agentId, operation, scope, receipt, report);
+  }
+  const reply = await environmentService.call(operation, agentId, scope, receipt).catch(() => null) as
+    { restricted?: boolean; targetVerified?: boolean; scope?: unknown; receipt?: string; completed?: boolean } | null;
   const g = manifest(reply?.scope);
   if (!g || g.agentId !== agentId || reply?.restricted !== true || reply.targetVerified !== true ||
     (scope && (!isDeepStrictEqual(scope, g) || !receipt || reply.receipt !== receipt || reply.completed !== true))) throw unavailable();
-  if (call && scope && report) {
-    const e = reply.evidence as { run: string; commits: Record<string, string>; objects: Record<string, string>;
-      before: string; after: string; workers: number; queues: number; database: string[]; https: boolean; canary: boolean };
-    if (!e || typeof e.run !== 'string' || !/^\d{8}T\d{6}Z-[a-f0-9]{16}$/.test(e.run) ||
-        !digest.test(e.before) || !digest.test(e.after) || e.before === e.after) throw unavailable();
-    const pair = ['Automation', 'Dashboard'].map((name, i) => {
-      const repo = g.repositories[i]!;
-      const oid = e.objects?.[name];
-      if (e.commits?.[name] !== repo.revision || typeof oid !== 'string' || !/^[a-f0-9]{40}$/.test(oid)) throw unavailable();
-      return name + ' ' + repo.revision + ' (tag object ' + oid + ')';
-    });
-    const line = g.repositories[0]!.branch + ' · run ' + e.run + ' · ' + pair.join(' · ');
-    if (operation === 'verify') {
-      if ((report.some(s => s.startsWith('refs/tags/')) && !report.includes(line)) || e.workers !== 2 || e.queues !== 6 ||
-          !isDeepStrictEqual(e.database, ['node', 'python']) || e.https !== true || e.canary !== true) throw unavailable();
-      report.push('Verified backup, both workers, six queues, Node and Python database clients, HTTPS and canary.');
-    }
-    if (!report.includes(line)) report.push(line);
-  }
   return g;
 }
 
