@@ -148,7 +148,7 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
     const e = direct.eligibility;
     return fail(`${e.agentName} (${e.agentId}) · ${e.projectName} (${e.projectId}) · ${e.jobId} · ${e.target ?? 'no target'} · ${e.revision ?? 'no revision'} · permission: ${DEPLOY_SOURCES[e.source]}. ${e.reasons.join(' ')}`);
   }
-  if (workflow && !direct?.prepared?.environment) return fail('Restricted workflow.dev service required.');
+  if (workflow && !direct?.prepared?.environment) return fail('Verified workflow.dev SSH configuration required.');
   const denied = spec || direct?.prepared?.environment ? null : releasePermitted(agent, requested.command, requested.cleanupAfter, pushes);
   if (denied) return fail(denied);
   const current = nextAction(db, agentId, undefined, false);

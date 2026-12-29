@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { isDeepStrictEqual } from 'node:util';
 import { getAgent } from '../session/store.js';
-import { authorityServer, managed } from '../session/workflow.js';
+import { managed } from '../session/workflow.js';
 import { assignedScope } from '../session/environment.js';
 import { NO_ENVIRONMENT_GRANT, AGENT_COMMANDS, type AgentCommand } from '@conductor/shared';
 import { openDb } from '../db/index.js';
@@ -17,12 +17,6 @@ const MAX_PLANS = 200;
 
 export default async function agentCommandRoutes(app: FastifyInstance): Promise<void> {
   const db = openDb();
-  if (process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === '1' &&
-      process.env.LISTEN_FDNAMES === 'workflow-authority') {
-    const server = authorityServer();
-    await new Promise<void>((resolve, reject) => server.once('error', reject).listen({ fd: 3 }, resolve));
-    app.addHook('onClose', async () => { server.close(); });
-  }
   recoverAgentCommands(db);
   // An agent's release runs when it asks (Amendment 251): nothing is queued to pump.
   recoverReleaseRequests(db);

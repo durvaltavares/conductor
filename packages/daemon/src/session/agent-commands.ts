@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { checkpoint } from './checkpoint.js';
-import { intent, managed } from './workflow.js';
+import { intent, managed, workflowDestination } from './workflow.js';
 import { readyAction, assignedScope, attested, revisionProblems, savedEnvironment } from './environment.js';
 import type { ScopedRelease, ReleaseStep, DeployEligibility, EnvironmentGrant, Agent, AgentCommand, BranchInfo, CommandBranch, CommandPlan, CommandRun, Job } from '@conductor/shared';
 import { RELEASE_STEPS, jobWhenDone, stepsOn, NO_ENVIRONMENT_GRANT, DEFAULT_DEPLOY_MINUTES, commandDeployment, deploymentKey, deployOutcome, isReadOnlyRole, PERSONAS_KEY, personaFor, personasFrom, PUSH_PERMISSION, RELEASE_PERMISSIONS, renamedPersona, reservationHolds, supportsAgentRelease, WRITE_TOOLS } from '@conductor/shared';
@@ -120,6 +120,9 @@ export function releasePermitted(a: Agent, command: AgentCommand, cleanupAfter =
 }
 
 export function permitted(db: Db, a: Agent, command: AgentCommand, shell: boolean, options: CommandOptions = {}): string | null {
+  if (!options.environment && deploys(command) && (managed(a.id) || workflowDestination(a.projectId))) {
+    return 'Use the authenticated workflow.dev deployment request.';
+  }
   if (options.release) {
     const denied = options.environment ? (!supportsAgentRelease(a.provider) || a.parentId ? 'Only a Claude or Codex job owner may deploy.' : null)
       : command === 'preview-cleanup' ? null : capabilityDenial(a, options.request?.steps ?? options.steps ?? requestedSteps(command, options.cleanupAfter, options.push), options.request ? options.request.scope === 'project' : options.project ?? isProjectWide(command), db);
