@@ -20,6 +20,8 @@
  * input in the ordinary sense.
  */
 
+import { SyncLabel, SyncDetails } from './InstructionSync.js';
+import type { InstructionStatus } from '@conductor/shared';
 import { matchesJob, ScopeDetails } from './DeployAccess.js';
 import type { DeployEligibility, EnvironmentGrant } from '@conductor/shared';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -1535,6 +1537,22 @@ console.log('\n· Edit Agent keeps one draft for one agent and job');
     !codex.allowNetwork && !codex.release && !codex.whenDone && codex.budgetTokens === 750);
   check('a draft cannot mutate the saved permissions', writer.release?.deploy === true && writer.whenDone?.push === true &&
     writer.disallowedTools.length === 1 && writer.allowedTools[0] === 'Bash');
+}
+
+{
+  const status: InstructionStatus = { savedGrants: [], agentId: 'a', projectId: 'p', jobId: 'j', role: 'developer', provider: 'claude',
+    mode: 'default', active: false, changes: [], state: 'synced', deliveredAt: '2026-01-01', delivered: 'one', current: 'one',
+    error: null, capabilities: {}, whenDone: ['push'], deployment: 'None', helperCap: 0 };
+  const label = (patch: Partial<InstructionStatus>) => renderToStaticMarkup(createElement(SyncLabel, {
+    row: { name: 'Agent', agentId: 'a', jobId: 'j', status: { ...status, ...patch } },
+  }));
+  check('only a verified revision on this agent is green', label({}).includes('is-synced') &&
+    [{ agentId: 'b' }, { jobId: 'other' }, { current: 'two' }, { deliveredAt: null }, { changes: ['New rules'] }]
+      .every(p => label(p).includes('Pending refresh')));
+  check('failed refresh names the state', label({ state: 'failed' }).includes('Out of sync'));
+  const details = renderToStaticMarkup(createElement(SyncDetails, { status }));
+  check('effective permissions and When Done have separate sections', details.includes('effective permissions') &&
+    details.includes('Automatic When Done steps') && details.includes('push'));
 }
 
 console.log(

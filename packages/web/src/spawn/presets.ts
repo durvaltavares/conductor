@@ -31,6 +31,7 @@ export const TIER_HINTS: Record<ModelTier, string> = {
 };
 
 export interface PresetRole {
+  rowId?: string;
   role: AgentRole;
   model: ModelTier;
   /** What this agent is for — shown in the plan preview. */

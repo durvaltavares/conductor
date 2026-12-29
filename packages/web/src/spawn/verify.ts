@@ -47,7 +47,8 @@ import {
 import { scopedRules, toolPolicy } from '../shell/autonomy.js';
 import { BUILT_IN, LAUNCH_KEYS, launchDefaults, launchPatch } from './defaults.js';
 import { BUILT_IN_PERSONAS, isEdited, newPersonaId, personaFor, personasFrom, resetPersona, withPersona, withoutPersona } from './personas.js';
-import { FIRST_ROLE, KNOWN_ROLES, addRow, customProblems, nextRole, orchestratorRow, parseSetups, personaPicks, removeRole, renameRole, renameSetup, roleFromName, rowPersona, setupOf, toPreset, withOrchestrator, withSetup, withoutSetup, type CustomRole, type SavedSetup } from './custom.js';
+import { stackSelection } from './SaveStack.js';
+import { identifySetup, FIRST_ROLE, KNOWN_ROLES, addRow, customProblems, nextRole, orchestratorRow, parseSetups, personaPicks, removeRole, renameRole, renameSetup, roleFromName, rowPersona, setupOf, toPreset, withOrchestrator, withSetup, withoutSetup, type CustomRole, type SavedSetup } from './custom.js';
 import { chain, moveRow, onDefault, recheckWaits, removeRow, rolesAbove, sameStack, toggleWait } from './order.js';
 import { DEFAULT_METHOD, METHODS, STACKS_KEY, TRACK, branchOptions, branchProblem, isolationOf, launchBody, launchRequest, methodFrom, methodReady, pickedNote, presetLabel, stacksBodies, stacksBudgetLine, stacksFrom, stacksNotes, stacksPreview, stacksRefusal, type LaunchInput } from './launch.js';
 import { execFileSync } from 'node:child_process';
@@ -2118,6 +2119,24 @@ console.log('\n· ✓ enable all at launch, over the four grants (Amendments 250
       !!a.allowNetwork === (id === 'default' || id === 'dontAsk') &&
       (id !== 'bypassPermissions' || !!warn?.includes('outside Conductor’s release controls')));
   }
+}
+
+{
+  const old = { name: 'Team', roles: [FIRST_ROLE], models: {} };
+  const first = identifySetup(old);
+  const renamed = parseSetups(renameSetup([first], 'Team', 'New'))[0]!;
+  const edited = identifySetup({ ...renamed, roles: renameRole(renamed.roles, 0, 'new-role') }, renamed);
+  check('stack and role renames keep stable IDs', !!first.stackId && !!first.roles[0]?.rowId &&
+    edited.stackId === first.stackId && edited.roles[0]?.rowId === first.roles[0]?.rowId);
+  check('old stacks, new copies and recreated names never acquire another stack’s links',
+    !parseSetups(JSON.stringify([old]))[0]?.stackId && identifySetup(old).stackId !== first.stackId &&
+    identifySetup({ ...first, name: 'Copy' }, first).stackId !== first.stackId);
+  const rows = ['a', 'b'].map(agentId => ({ agentId, name: 'same', jobId: 'job_' + agentId, project: 'P', revision: agentId,
+    changes: ['role'], overrides: [], expansion: ['push'] }));
+  check('future, all and selected use explicit IDs and independent expansion consent',
+    !stackSelection(rows, 'future', ['a'], ['a']).length && stackSelection(rows, 'all', [], []).length === 2 &&
+    stackSelection(rows, 'all', [], []).every(r => !r.expand) &&
+    JSON.stringify(stackSelection(rows, 'selected', ['b'], ['b'])) === '[{"agentId":"b","revision":"b","expand":true}]');
 }
 
 console.log(

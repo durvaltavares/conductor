@@ -43,6 +43,7 @@ import { errorText } from '../lib/errors.js';
 import { navigate, useNavParams } from '../lib/nav.js';
 import type { ScreenDef } from '../lib/screens.js';
 import { useProjects, useSnapshotReady, useStatusBar } from '../lib/store.js';
+import { SaveStack } from './SaveStack.js';
 import './spawn.css';
 
 import {
@@ -98,7 +99,7 @@ import {
   renameSetup,
   roleFromName,
   rowPersona,
-  setupOf,
+  setupOf, identifySetup,
   toPreset,
   untouchedRole,
   withSetup,
@@ -421,7 +422,12 @@ function SpawnForm() {
   const [loadedFrom, setLoadedFrom] = useState<string | null>(null);
   const [forgetting, setForgetting] = useState<string | null>(null);
   const [renamingSetup, setRenamingSetup] = useState<string | null>(null);
-  const saved = parseSetups(useSetting(SETUPS_KEY));
+  const rawSetups = useSetting(SETUPS_KEY);
+  const saved = parseSetups(rawSetups);
+  const [opened, setOpened] = useState<SavedSetup>();
+  const [savingStack, setSavingStack] = useState<{ setup: SavedSetup; original: string | null }>();
+  const [stackProblem, setStackProblem] = useState('');
+  const stackId = opened?.stackId && saved.some(s => s.stackId === opened.stackId) ? opened?.stackId : undefined;
   /** Every persona, as Settings → Personas has them now (Amendment 68). */
   const personasRaw = useSetting(PERSONAS_KEY);
   const personas = useMemo(() => personasFrom(personasRaw), [personasRaw]);
@@ -661,8 +667,9 @@ function SpawnForm() {
   const specs = useMemo(
     () => specsOn(
       toAgentSpecs(preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll)
-        .map((spec) => ({
+        .map((spec, i) => ({
           ...spec,
+          ...(isCustom && stackId && preset.roles[i]?.rowId ? { stackLink: { stackId, rowId: preset.roles[i]!.rowId! } } : {}),
           ...(fullCheck ? { brief: `${spec.brief ?? ''} The project test command is: ${fullCheck}` } : {}),
           ...(releaseAvailable && spec.autonomy.mode !== 'plan' && Object.keys(release).length ?
             { autonomy: { ...spec.autonomy, release } } : {}),
@@ -674,7 +681,7 @@ function SpawnForm() {
         helperRoleModels: Object.fromEntries(listed.map((r) => [r.id, r.codexModel])),
       } : launchOn,
     ),
-    [preset, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll, launchOn, codexPipeline, guided, codexModels, engineCatalog, fullCheck, release, releaseAvailable],
+    [preset, isCustom, stackId, launchPills, budgetPerAgent, effort, picks, tiers, helpers, launchMode, personas, listed, inAll, launchOn, codexPipeline, guided, codexModels, engineCatalog, fullCheck, release, releaseAvailable],
   );
   /** The "every role" picker's value: the id every row runs on, or "" for per role. */
   const every = commonPick(preset, picks, tiers);
@@ -822,7 +829,7 @@ function SpawnForm() {
   // ⌘⏎ / ctrl+⏎ launches from anywhere on the screen, per the mockup.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      if (!document.querySelector('dialog[open]') && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         void launch();
       }
@@ -1056,6 +1063,7 @@ function SpawnForm() {
             onClick={() => {
               choosePreset(CUSTOM_ID);
               setLoadedFrom(null);
+              setOpened(undefined);
             }}
           >
             custom…
@@ -1069,6 +1077,7 @@ function SpawnForm() {
               onSaved={(name) => {
                 if (loadedFrom === s.name) {
                   setLoadedFrom(name);
+                  setOpened({ ...s, name });
                   setCustomName(name);
                 }
                 setRenamingSetup(null);
@@ -1084,6 +1093,8 @@ function SpawnForm() {
                   setDevelopmentChoice('manual');
                   setPresetId(CUSTOM_ID);
                   setCustom(s.roles);
+                  setOpened(s);
+                  setStackProblem('');
                   setCustomName(s.name);
                   setLoadedFrom(s.name);
                   setPicks(s.models);
@@ -1121,7 +1132,7 @@ function SpawnForm() {
                   onClick={() => {
                     writeSetting(SETUPS_KEY, withoutSetup(saved, s.name));
                     setForgetting(null);
-                    if (loadedFrom === s.name) setLoadedFrom(null);
+                    if (loadedFrom === s.name) { setLoadedFrom(null); setOpened(undefined); }
                   }}
                 >
                   forget it
@@ -1152,11 +1163,26 @@ function SpawnForm() {
               const name = customName.trim();
               // Your own picks only: a persona's model is the persona's, read at launch (Amendment 68).
               // With a row that orchestrates, the roles listed under it go too (Amendment 142).
-              writeSetting(SETUPS_KEY, withSetup(saved, setupOf(name, custom, ownPicks, listedEdit ?? defaultListed(personas), codexModels)));
-              setLoadedFrom(name);
+              const existing = saved.find(s => s.name === name);
+              if ((existing || opened?.name === name) && JSON.stringify(existing) !== JSON.stringify(opened)) {
+                setStackProblem('Open the current saved stack before replacing it. Save under another name to keep both.');
+                return;
+              }
+              const proposed = parseSetups(withSetup(saved, setupOf(name, custom, ownPicks, listedEdit ?? defaultListed(personas), codexModels))).at(-1);
+              if (!proposed || proposed.name !== name) return;
+              setStackProblem('');
+              setSavingStack({ setup: identifySetup(proposed, opened), original: rawSetups });
             }}
           />
         )}
+
+        {stackProblem && <p role="alert">{stackProblem}</p>}
+        {savingStack && <SaveStack {...savingStack} close={() => setSavingStack(undefined)} saved={() => {
+          const next = savingStack.setup;
+          setOpened(parseSetups(JSON.stringify([next]))[0]);
+          setCustom(next.roles);
+          setLoadedFrom(next.name);
+        }} />}
 
         {/*
          * The model, per row, with this as the shortcut for all of them. A preset assigns

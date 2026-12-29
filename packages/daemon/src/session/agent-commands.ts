@@ -58,7 +58,7 @@ export function releasePermitted(a: Agent, command: AgentCommand, cleanupAfter =
   if (!supportsAgentRelease(a.provider)) return 'Agent release commands require Claude or Codex.';
   if (command === 'preview-cleanup') return null;
   if (a.parentId) return 'Only the owner of an exclusive job may run release commands. Ask the lead agent.';
-  if (isReadOnlyRole(a.role) || a.autonomy.mode === 'plan' || WRITE_TOOLS.every((tool) => a.autonomy.disallowedTools.includes(tool))) {
+  if (a.editReadOnly || isReadOnlyRole(a.role) || a.autonomy.mode === 'plan' || WRITE_TOOLS.every((tool) => a.autonomy.disallowedTools.includes(tool))) {
     return 'This agent is read-only. Use a writing agent that owns its worktree.';
   }
   const missing: string[] = [];
@@ -69,7 +69,7 @@ export function releasePermitted(a: Agent, command: AgentCommand, cleanupAfter =
   return missing.length ? `Turn on ${missing.map((m) => `"${m}"`).join(' and ')} in this agent’s settings. Nothing was run.` : null;
 }
 
-function permitted(db: Db, a: Agent, command: AgentCommand, shell: boolean, options: CommandOptions = {}): string | null {
+export function permitted(db: Db, a: Agent, command: AgentCommand, shell: boolean, options: CommandOptions = {}): string | null {
   if (options.release) {
     const denied = options.environment ? (!supportsAgentRelease(a.provider) || a.parentId ? 'Only a Claude or Codex job owner may deploy.' : null)
       : releasePermitted(a, command, options.cleanupAfter, options.push);
@@ -85,7 +85,7 @@ function permitted(db: Db, a: Agent, command: AgentCommand, shell: boolean, opti
   const persona = getAgentPersona(db, a.id).persona;
   const config = persona && personaFor(personasFrom(readSettings()[PERSONAS_KEY] ?? null), renamedPersona(persona));
   const { autonomy } = a;
-  if (isReadOnlyRole(a.role) || config && config.tools.write === false || autonomy.mode === 'plan' ||
+  if (a.editReadOnly || isReadOnlyRole(a.role) || config && config.tools.write === false || autonomy.mode === 'plan' ||
       WRITE_TOOLS.every((tool) => autonomy.disallowedTools.includes(tool))) return 'This agent is read-only.';
   const parent = a.parentId ? getAgent(db, a.parentId) : null;
   if (parent && parent.status !== 'done') return 'This helper is still managed by its orchestrator.';
@@ -407,15 +407,19 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
     const repo = await projectRepo(db, projectId, async () => refuse('Commands keep job records.'), asking);
     if (!repo || repo.root !== p.root || repo.target !== plan.target) throw new BranchError(409, 'The integration target changed.');
     const guard = async (item = command === 'deploy' ? plan.source : undefined, cleaning = isCleanup(command)): Promise<void> => {
-      validate?.();
+      const authorize = () => {
+        validate?.();
+        const current = getAgent(db, agentId);
+        if (!current || current.projectId !== projectId || plan.source && current.jobId !== plan.source.jobId) throw new BranchError(409, 'The requesting agent changed.');
+        const denied = permitted(db, current, command, !isCleanup(command) && (p.test !== null || deploys(command)),
+          { release: validate !== undefined || p.direct === true, cleanupAfter: plan.cleanupAfter, push: plan.push === true });
+        if (denied) refuse(denied);
+        return current;
+      };
       // An agent waiting for this to settle is interest, not a conflict (Amendment 251): its message,
       // launch or resume starts when this ends, so it never stops the run. Stops, revoked grants,
       // changed refs and live writers below still do.
-      const agent = getAgent(db, agentId);
-      if (!agent || agent.projectId !== projectId) throw new BranchError(409, 'The requesting agent changed.');
-      const why = permitted(db, agent, command, !isCleanup(command) && (p.test !== null || deploys(command)),
-        { release: validate !== undefined || p.direct === true, cleanupAfter: plan.cleanupAfter, push: plan.push === true });
-      if (why) refuse(why);
+      const agent = authorize();
       const fresh = await projectRepo(db, projectId, async () => refuse('Commands keep job records.'), asking);
       if (!fresh || fresh.root !== p.root || fresh.target !== plan.target) refuse('The integration target changed.');
       const worktrees = await listWorktrees(repo.root);
@@ -446,7 +450,7 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
         const why = await eligible(db, repo, job, branch, cleaning, plan.targetHead, item.stagedPaths !== undefined, false, command === 'deploy', p.direct ? agentId : undefined);
         if (why && why !== 'Already integrated.') refuse(`${item.name}: ${why}`);
       }
-
+      authorize(); // Git probes above can yield across a revocation.
     };
     const check = async (title: string, script: string, cwd: string, revision?: string, runner: Parameters<typeof runTestCommand>[4] = {}, timeoutMs = TEST_TIMEOUT_MS) => {
       run.check = { stage: title, startedAt: new Date().toISOString(), limitMinutes: timeoutMs / 60_000 };
@@ -527,11 +531,13 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
         stage('Preparing a detached deployment checkout');
         await commandPause.at?.('checkout');
         const checkout = await mkdtemp(join(tmpdir(), 'conductor-deploy-'));
+        await guard();
         say(`Deployment checkout ${checkout} at ${tip}.`);
         await git(repo.root, ['worktree', 'add', '--detach', '--', checkout, tip]);
         const guardDeployment = async () => {
           await guard();
           if ((await git(checkout, ['rev-parse', 'HEAD'])).trim() !== tip) refuse('The deployment checkout moved.');
+          await guard();
         };
         await guardDeployment();
         // The project's deployment reservation (Amendment 252), held until this is accounted for: no other
@@ -551,6 +557,7 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
         save();
         await guardDeployment();
         await commandPause.at?.('verify');
+        await guardDeployment();
         await check(`Verify deployment to ${p.deploy.destination} at ${tip}`, p.deploy.verify, checkout, tip);
         run.reservation = { ...run.reservation, phase: 'settled', settled: 'completed' };
         save();

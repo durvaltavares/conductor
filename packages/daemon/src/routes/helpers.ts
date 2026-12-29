@@ -23,6 +23,7 @@
 
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { RELEASE_TOOLS, SEND_BACKS_MAX, type ReleaseTool } from '@conductor/shared';
+import { actionCorrection, resolveInstructions } from '../session/instructions.js';
 import { openDb } from '../db/index.js';
 import { ACTION_DECISION_INSTRUCTIONS } from '../session/actions.js';
 import { callReleaseTool } from '../session/release-requests.js';
@@ -53,6 +54,7 @@ export const ACTION_GROUP_DELETE = 'action_group_delete';
 const ACTION_TOOLS = new Set([ACTIONS_LIST, ACTION_ADD, ACTION_UPDATE, ACTION_NEXT, ACTION_CLOSE, ACTION_BLOCKED, ACTION_DELETE, ACTION_GROUP_DELETE]);
 
 const TURN_OUTCOME = 'turn_outcome';
+const PERMISSIONS = 'get_current_permissions';
 const releaseTools = new Set<string>(RELEASE_TOOLS);
 
 const releaseDescriptions: Record<ReleaseTool, string> = {
@@ -320,7 +322,11 @@ export function toolsFor(access: ToolAccess): McpTool[] {
   ).map((t) =>
     t.name === 'start_helper' && roles.length > 0 ? startHelperWithRoles(roles) : t,
   );
-  return access.release ? [...tools, ...RELEASE_TOOLS.map((name) => ({
+  return access.release ? [...tools, {
+    name: PERMISSIONS,
+    description: 'Read your current permissions, available tools, prerequisites and automatic When Done steps. No action is performed.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  }, ...RELEASE_TOOLS.map((name) => ({
     name, description: releaseDescriptions[name],
     inputSchema: { type: 'object', additionalProperties: false, properties:
       name === 'command_finalize' ? { push: { type: 'boolean' }, deploy: { type: 'boolean' }, cleanup: { type: 'boolean' } }
@@ -419,7 +425,7 @@ export function callTool(agentId: string, name: string, args: Record<string, unk
       return text(
         `${again ? 'Still active' : 'Now active'}: #${item.number} ${item.name} (group ${group}, priority ${item.priority}).\n\n` +
           `${item.description || 'No description: the name is the whole of it.'}\n\n` +
-          `When it is done, call action_close with number ${item.number} and what you did.\n\n${ACTION_DECISION_INSTRUCTIONS}`,
+          `When it is done, call action_close with number ${item.number} and what you did.\n\n${ACTION_DECISION_INSTRUCTIONS}` + actionCorrection(openDb(), agentId),
       );
     }
     if (name === ACTION_CLOSE) {
@@ -462,9 +468,21 @@ export default async function helperRoutes(app: FastifyInstance): Promise<void> 
         const name = typeof body.params?.['name'] === 'string' ? body.params['name'] : '';
         const input = body.params?.['arguments'] ?? {};
         const args = input as Record<string, unknown>;
-        if (releaseTools.has(name)) {
+        if (name === PERMISSIONS || releaseTools.has(name)) {
           if (!ownsReleaseScope(agentId, req.headers[RELEASE_SCOPE_HEADER])) {
             return answer(reply, body.id, text('This release tool requires the originating agent’s Conductor session.', true));
+          }
+          if (name === PERMISSIONS) {
+            if (typeof input !== 'object' || Array.isArray(input) || Object.keys(args).length) {
+              return answer(reply, body.id, text('get_current_permissions takes no arguments.', true));
+            }
+            try {
+              const { status } = resolveInstructions(openDb(), agentId);
+              if (status.provider !== 'claude' && status.provider !== 'codex') throw new Error();
+              return answer(reply, body.id, text(JSON.stringify(status)));
+            } catch {
+              return answer(reply, body.id, text('Cannot verify the current agent scope. Retry after refreshing the session.', true));
+            }
           }
           if (typeof input !== 'object' || Array.isArray(input)) return answer(reply, body.id, text('Command arguments must be an object.', true));
           try {

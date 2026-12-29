@@ -2816,3 +2816,14 @@ a.ag-files-p:focus-visible {
   font-size: var(--fs-sm);
   color: var(--ink3);
 }
+
+.ag-sync { font-size: .85em; font-weight: 600; white-space: nowrap; color: var(--need); }
+.ag-sync.is-synced { color: var(--done); }
+.ag-sync.is-failed, .ag-sync-body [role=alert] { color: var(--fail); }
+.ag-sync-body { min-height: 0; overflow: auto; padding: 8px 20px 20px; overflow-wrap: anywhere; }
+.ag-sync-body table { width: 100%; border-collapse: collapse; text-align: left; }
+.ag-sync-body td, .ag-sync-body th { padding: 6px; vertical-align: top; border-bottom: 1px solid var(--line); }
+.ag-sync-body small { display: block; color: var(--ink2); }
+.ag-sync-body dd { margin: 4px 0 10px; font-family: monospace; }
+.ag-sync-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.ag-sync-body button:focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }

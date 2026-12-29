@@ -31,6 +31,7 @@
  *   lsof -ti :7802 | xargs kill -9
  */
 
+import { instructionNotice, resolveInstructions } from './instructions.js';
 import { TURN_OUTCOME_INSTRUCTIONS } from './turn-outcome.js';
 import { fakeClaudeOutcome } from './verify-turn-fixture.js';
 import { CONDUCTOR_LINES, MESSAGE_LINE, SHOWN_LINE, TURN_END_LINE } from './background.js';
@@ -76,7 +77,7 @@ import { MCP_TOOLS, callTool, toolsFor } from '../routes/helpers.js';
 import { COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE, RELEASE_TOOLS } from '@conductor/shared';
 /** Every agent's Actions tools (Amendment 225), after its own. */
 const ACTS = ['turn_outcome', 'actions_list', 'action_add', 'action_update', 'action_next', 'action_close', 'action_blocked', 'action_delete', 'action_group_delete'];
-const CLAUDE_CONDUCTOR = [...ACTS, ...RELEASE_TOOLS];
+const CLAUDE_CONDUCTOR = [...ACTS, 'get_current_permissions', ...RELEASE_TOOLS];
 const COMMAND_PREAMBLE = `${COMMAND_SAFETY}\n\nCommand guidance within those rules: ${DEFAULT_COMMAND_GUIDANCE}`;
 /** A tool list's names with the general Conductor tools removed. */
 const own = (names: readonly string[]): string => names.filter((n) => !CLAUDE_CONDUCTOR.includes(n.replace(/^mcp__conductor__/, ''))).join();
@@ -325,6 +326,16 @@ interface FakeRun {
   finished: boolean;
 }
 const runs: FakeRun[] = [];
+const notices = new WeakMap<Options, string>();
+// Compare the existing prompt exactly and independently verify the new, per-run policy suffix.
+function basePrompt(run?: FakeRun) {
+  if (!run) return null;
+  const prompt = run.options.systemPrompt;
+  const expected = notices.get(run.options);
+  if (!expected || !prompt || typeof prompt !== 'object' || !('append' in prompt) ||
+      !prompt.append?.endsWith('\n\n' + expected)) throw new Error('Missing or stale Conductor notice');
+  return { ...prompt, append: prompt.append.slice(0, -expected.length - 2) };
+}
 
 /**
  * Stands in for `query()`. It announces a session (the resumed one, when asked to
@@ -366,6 +377,11 @@ function fakeQuery({
     },
   };
   runs.push(run);
+  const server = options?.mcpServers?.['conductor'];
+  if (server?.type === 'http') {
+    const id = decodeURIComponent(new URL(server.url).pathname.split('/').at(-1)!);
+    notices.set(run.options, instructionNotice(resolveInstructions(openDb(), id).status));
+  }
   const sessionId = options?.resume ?? `sess_fake_${runs.length}`;
 
   void (async () => {
@@ -4014,14 +4030,15 @@ async function main(): Promise<void> {
     const plain = runFor('builder');
     check(
       "its system prompt is appended to Claude Code's own",
-      JSON.stringify(first?.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${PROMPT68}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }),
+      JSON.stringify(basePrompt(first)) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${PROMPT68}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }),
       JSON.stringify(first?.options.systemPrompt),
     );
     check('and its skills are the ones passed', JSON.stringify(first?.options.skills) === '["pdf","docx"]', JSON.stringify(first?.options.skills));
     check('every agent is told to put a message it drafts in a ```message block, after the turn-end line (Amendment 207)', CONDUCTOR_LINES === `${TURN_END_LINE}\n\n${MESSAGE_LINE}` && /fenced block marked message/.test(MESSAGE_LINE) && /```message/.test(MESSAGE_LINE) && /four backticks/.test(MESSAGE_LINE));
     check('…and where its replies are shown: the web view, a copy button on each reply and block, so no "no copy button" and no pbcopy unasked (Amendment 217)', MESSAGE_LINE.endsWith(SHOWN_LINE) && CONDUCTOR_LINES.endsWith(SHOWN_LINE) && /Conductor's web view, rendered as markdown/.test(SHOWN_LINE) && /copy button on each reply/.test(SHOWN_LINE) && /between tool calls/.test(SHOWN_LINE) && /Don't tell them there is no copy button/.test(SHOWN_LINE) && /pbcopy, xclip\) unless\s+they ask you to/.test(SHOWN_LINE));
-    check('an agent without a persona gets command guidance and the turn-end lines, with no skills', plain !== undefined && JSON.stringify(plain.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && !('skills' in plain.options), JSON.stringify(plain?.options.systemPrompt));
+    check('an agent without a persona gets command guidance and the turn-end lines, with no skills', plain !== undefined && JSON.stringify(basePrompt(plain)) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && !('skills' in plain.options), JSON.stringify(plain?.options.systemPrompt));
 
+    first?.say({ type: 'assistant', message: { content: [{ type: 'text', text: 'An earlier denial said merge is disabled.' }] } });
     first?.finish({ cost: 0, reason: 'completed' });
     plain?.finish({ cost: 0, reason: 'completed' });
     await until(() => getAgent(db, withId)?.status === 'done' && getAgent(db, plainId)?.status === 'done');
@@ -4029,16 +4046,20 @@ async function main(): Promise<void> {
     await send('POST', `/api/agents/${withId}/message`, { text: 'and the auth module' });
     check('a message to it resumes it', await until(() => runs.length === before + 1));
     const resumed = runs.at(-1);
+    check('Claude replaces the system configuration on resume without repeating a change notice or altering the request',
+      /supersede older/.test(JSON.stringify(first?.options.systemPrompt)) &&
+      !JSON.stringify(resumed?.options.systemPrompt).includes('Updated Initial delivery') &&
+      resumed?.prompts.join() === 'and the auth module' && resolveInstructions(db, withId).status.state === 'synced');
     check('in its own session', typeof resumed?.options.resume === 'string' && resumed.options.resume === getAgent(db, withId)?.sdkSessionId, String(resumed?.options.resume));
     check(
       'carrying its system prompt and skills again',
-      JSON.stringify(resumed?.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${PROMPT68}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && JSON.stringify(resumed?.options.skills) === '["pdf","docx"]',
+      JSON.stringify(basePrompt(resumed)) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${PROMPT68}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && JSON.stringify(resumed?.options.skills) === '["pdf","docx"]',
       JSON.stringify({ systemPrompt: resumed?.options.systemPrompt, skills: resumed?.options.skills }),
     );
     resumed?.finish({ cost: 0, reason: 'completed' });
     await until(() => getAgent(db, withId)?.status === 'done');
     await send('POST', `/api/agents/${plainId}/message`, { text: 'one more thing' });
-    check('and a resume of one without keeps the command guidance and turn-end lines, with no skills', await until(() => runs.length === before + 2) && JSON.stringify(runs.at(-1)?.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && !('skills' in (runs.at(-1)?.options ?? {})));
+    check('and a resume of one without keeps the command guidance and turn-end lines, with no skills', await until(() => runs.length === before + 2) && JSON.stringify(basePrompt(runs.at(-1))) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && !('skills' in (runs.at(-1)?.options ?? {})));
     runs.at(-1)?.finish({ cost: 0, reason: 'completed' });
     await until(() => sup.slots.used === 0);
 
@@ -4060,7 +4081,7 @@ async function main(): Promise<void> {
     const successor = BUILT_IN_PERSONAS.find((b) => b.id === 'developer')!;
     check(
       'and launches as the persona the builder is now, the developer',
-      JSON.stringify(helperRun?.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${successor.systemPrompt.trim()}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) &&
+      JSON.stringify(basePrompt(helperRun)) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\n${successor.systemPrompt.trim()}\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) &&
         JSON.stringify(helperRun?.options.skills ?? []) === JSON.stringify(successor.skills),
       JSON.stringify(helperRun?.options.systemPrompt).slice(0, 120),
     );
@@ -4150,7 +4171,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
           ] };
         }
         codexCalls.push({ method, params: (params ?? {}) as Record<string, unknown> });
-        if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: `th_${codexCalls.length}` } };
+        if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: params?.threadId ?? `th_${codexCalls.length}` } };
         if (method === 'turn/start') return { turn: { id: `tu_${codexCalls.length}` } };
         if (method === 'thread/unsubscribe' || method === 'turn/interrupt') return {};
         throw new Error(`unexpected Codex method ${method}`);
@@ -4210,6 +4231,21 @@ createInterface({ input: process.stdin }).on('line', (line) => {
           JSON.stringify(full.turn?.['sandboxPolicy']) === '{"type":"dangerFullAccess"}' && full.turn?.['approvalPolicy'] === 'never',
         JSON.stringify({ thread: full.thread, turn: full.turn }),
       );
+      const fullId = (full.thread?.config as {mcp_servers: {conductor: {url: string}}}).mcp_servers.conductor.url.split('/').at(-1)!;
+      await until(() => getAgent(db, fullId)?.status === 'done');
+      check('Codex accepts a current revision on thread/start', String(full.thread?.developerInstructions).includes('Updated Initial delivery') &&
+        resolveInstructions(db, fullId).status.state === 'synced');
+      const priorSession = getAgent(db, fullId)?.sdkSessionId;
+      const previousCalls = codexCalls.length;
+      db.prepare('UPDATE agents SET local_prompt=? WHERE id=?').run('Preserve this local override.', fullId);
+      await send('POST', `/api/agents/${fullId}/message`, { text: 'Check the prior denial.' });
+      await until(() => codexCalls.length > previousCalls && getAgent(db, fullId)?.status === 'done');
+      const resumedConfig = codexCalls.slice(previousCalls).find(c => c.method === 'thread/resume')?.params;
+      check('Codex resumes the same thread with a fresh policy and no replay',
+        resumedConfig?.threadId === priorSession && String(resumedConfig?.developerInstructions).includes('Updated role and persona') &&
+        String(resumedConfig?.developerInstructions).includes('Preserve this local override.') &&
+        codexCalls.slice(previousCalls).filter(c => c.method === 'turn/start').length === 1 &&
+        resolveInstructions(db, fullId).status.state === 'synced');
       const asks = await launched('default');
       check(
         'workspace with prompts is still the sandbox, asking',
@@ -7943,7 +7979,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     })(), getAgentBrief(db, dev1.id) ?? '');
     await until(() => runs.some((r) => (r.prompts[0] ?? '').includes('Build the parser in src/parse.ts.')));
     const devRun = runs.find((r) => (r.prompts[0] ?? '').includes('Build the parser in src/parse.ts.'))!;
-    check('it launches on that model, with that persona and skills', devRun.options.model === O_SONNET && JSON.stringify(devRun.options.systemPrompt) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\nDEVELOPER PROMPT o128\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && JSON.stringify(devRun.options.skills) === '["tdd"]', JSON.stringify([devRun.options.model, devRun.options.systemPrompt]));
+    check('it launches on that model, with that persona and skills', devRun.options.model === O_SONNET && JSON.stringify(basePrompt(devRun)) === JSON.stringify({ type: 'preset', preset: 'claude_code', append: `${COMMAND_PREAMBLE}\n\nDEVELOPER PROMPT o128\n\n${CONDUCTOR_LINES}\n\n${TURN_OUTCOME_INSTRUCTIONS}` }) && JSON.stringify(devRun.options.skills) === '["tdd"]', JSON.stringify([devRun.options.model, devRun.options.systemPrompt]));
     check('and is told the job, and its role — not that it works beside others', (devRun.prompts[0] ?? '').startsWith('the orchestrated prompt') && /Your role is developer\./.test(devRun.prompts[0] ?? '') && !/Other helpers are working/.test(devRun.prompts[0] ?? ''));
 
     const asRev = await startOver(orchId, { role: 'reviewer', task: 'Review src/parse.ts against the brief.', tier: 'haiku' });
@@ -8723,7 +8759,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         reopened.close();
         if (provider === 'claude') {
           const live = await again(id, 'edit agent private instructions');
-          check('the next Claude turn gets just its own instructions and skills', JSON.stringify(live?.options.systemPrompt) === JSON.stringify(append('Your role is implementer.\n\nLocal instruction')) &&
+          check('the next Claude turn gets just its own instructions and skills', JSON.stringify(basePrompt(live)) === JSON.stringify(append('Your role is implementer.\n\nLocal instruction')) &&
             JSON.stringify(live?.options.skills) === '["pdf"]');
           check('a working agent cannot be edited mid-turn', (await save(await read(), { role: 'writer' })).status === 409 && getAgent(db, id)?.role === 'implementer');
           live?.finish({ cost: 0, reason: 'completed' });
@@ -8759,7 +8795,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     } as Partial<Agent>);
     sup.pump();
     const first = await runOf('the job_s30_dev prompt');
-    check('a built-in persona nobody edited runs as it ships, not as the launch copy', JSON.stringify(first?.options.systemPrompt) === JSON.stringify(append(DEV.systemPrompt.trim())) && JSON.stringify(first?.options.skills ?? []) === JSON.stringify(DEV.skills), JSON.stringify(first?.options.systemPrompt).slice(0, 120));
+    check('a built-in persona nobody edited runs as it ships, not as the launch copy', JSON.stringify(basePrompt(first)) === JSON.stringify(append(DEV.systemPrompt.trim())) && JSON.stringify(first?.options.skills ?? []) === JSON.stringify(DEV.skills), JSON.stringify(first?.options.systemPrompt).slice(0, 120));
     check('the first run has what was set', first?.options.permissionMode === 'default' && first.options.effort === 'low' && own(first.options.allowedTools ?? []) === 'Read' && JSON.stringify(first.options.disallowedTools) === '[]');
     await until(() => getAgent(db, 's30_dev')?.status === 'working');
 
@@ -8788,13 +8824,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const second = await again('s30_dev', 'the second run 176');
     check('the next run carries the mode and effort', second?.options.permissionMode === 'acceptEdits' && second.options.effort === 'high', JSON.stringify([second?.options.permissionMode, second?.options.effort]));
     check('and the tools changed mid-run', own(second?.options.allowedTools ?? []) === 'Read,Bash' && JSON.stringify(second?.options.disallowedTools) === '["WebFetch"]', JSON.stringify([second?.options.allowedTools, second?.options.disallowedTools]));
-    check('and the persona as Settings has it now: its prompt trimmed, its skills without repeats', JSON.stringify(second?.options.systemPrompt) === JSON.stringify(append('EDITED DEV 176')) && JSON.stringify(second?.options.skills) === '["tdd","pdf"]', JSON.stringify([second?.options.systemPrompt, second?.options.skills]));
+    check('and the persona as Settings has it now: its prompt trimmed, its skills without repeats', JSON.stringify(basePrompt(second)) === JSON.stringify(append('EDITED DEV 176')) && JSON.stringify(second?.options.skills) === '["tdd","pdf"]', JSON.stringify([second?.options.systemPrompt, second?.options.skills]));
     check("but not the persona's model or tools: those stay the agent's own", second?.options.model === 'opus' && getAgent(db, 's30_dev')?.model === 'opus' && second.options.allowedTools?.includes('Bash') === true, String(second?.options.model));
     check('the row keeps its launch copy, to fall back to', JSON.stringify(getAgentPersona(db, 's30_dev')) === JSON.stringify({ persona: 'developer', systemPrompt: 'LAUNCH COPY 176', skills: ['launch-skill'] }), JSON.stringify(getAgentPersona(db, 's30_dev')));
     await setPersonas(resetPersona(editedDev, 'developer'));
     second?.finish({ cost: 0, reason: 'completed' });
     const third = await again('s30_dev', 'the third run 176');
-    check('a built-in reset in Settings runs as it ships again', JSON.stringify(third?.options.systemPrompt) === JSON.stringify(append(DEV.systemPrompt.trim())), JSON.stringify(third?.options.systemPrompt).slice(0, 120));
+    check('a built-in reset in Settings runs as it ships again', JSON.stringify(basePrompt(third)) === JSON.stringify(append(DEV.systemPrompt.trim())), JSON.stringify(third?.options.systemPrompt).slice(0, 120));
     third?.finish({ cost: 0, reason: 'completed' });
 
     // ── a persona of yours, then deleted ─────────────────────────────────────────
@@ -8804,11 +8840,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     fix30('s30_own', 'job_s30_own', { status: 'queued', persona: 'mine-176', systemPrompt: 'MINE AT LAUNCH 176', skills: ['docx'], autonomy: DEFAULT_AUTONOMY } as Partial<Agent>);
     sup.pump();
     const ownRun = await runOf('the job_s30_own prompt');
-    check('a persona of yours runs as Settings has it, not as it was at launch', JSON.stringify(ownRun?.options.systemPrompt) === JSON.stringify(append('MINE NOW 176')) && JSON.stringify(ownRun?.options.skills) === '["xlsx"]', JSON.stringify([ownRun?.options.systemPrompt, ownRun?.options.skills]));
+    check('a persona of yours runs as Settings has it, not as it was at launch', JSON.stringify(basePrompt(ownRun)) === JSON.stringify(append('MINE NOW 176')) && JSON.stringify(ownRun?.options.skills) === '["xlsx"]', JSON.stringify([ownRun?.options.systemPrompt, ownRun?.options.skills]));
     await setPersonas(withoutPersona(withPersona(null, mine), 'mine-176'));
     ownRun?.finish({ cost: 0, reason: 'completed' });
     const gone = await again('s30_own', 'after it was deleted 176');
-    check('deleted, the next run falls back to the launch copy', JSON.stringify(gone?.options.systemPrompt) === JSON.stringify(append('MINE AT LAUNCH 176')) && JSON.stringify(gone?.options.skills) === '["docx"]', JSON.stringify([gone?.options.systemPrompt, gone?.options.skills]));
+    check('deleted, the next run falls back to the launch copy', JSON.stringify(basePrompt(gone)) === JSON.stringify(append('MINE AT LAUNCH 176')) && JSON.stringify(gone?.options.skills) === '["docx"]', JSON.stringify([gone?.options.systemPrompt, gone?.options.skills]));
     gone?.finish({ cost: 0, reason: 'completed' });
 
     // ── a row from before a built-in was renamed ────────────────────────────────
@@ -8817,7 +8853,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     fix30('s30_old', 'job_s30_old', { status: 'queued', persona: 'builder', systemPrompt: 'BUILDER AT LAUNCH 176', skills: ['docx'], autonomy: DEFAULT_AUTONOMY } as Partial<Agent>);
     sup.pump();
     const oldRun = await runOf('the job_s30_old prompt');
-    check("an agent stored as the builder runs as its successor, the developer, is in Settings", JSON.stringify(oldRun?.options.systemPrompt) === JSON.stringify(append('DEVELOPER EDITED 176')) && JSON.stringify(oldRun?.options.skills) === '["tdd"]', JSON.stringify([oldRun?.options.systemPrompt, oldRun?.options.skills]));
+    check("an agent stored as the builder runs as its successor, the developer, is in Settings", JSON.stringify(basePrompt(oldRun)) === JSON.stringify(append('DEVELOPER EDITED 176')) && JSON.stringify(oldRun?.options.skills) === '["tdd"]', JSON.stringify([oldRun?.options.systemPrompt, oldRun?.options.skills]));
     check('and its row still says builder', getAgentPersona(db, 's30_old').persona === 'builder');
     oldRun?.finish({ cost: 0, reason: 'completed' });
 
@@ -8833,7 +8869,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     fix30('s30_big', 'job_s30_big', { status: 'queued', persona: 'developer', systemPrompt: 'DEV AT LAUNCH 176', skills: ['docx'], autonomy: DEFAULT_AUTONOMY } as Partial<Agent>);
     sup.pump();
     const many = await runOf('the job_s30_big prompt');
-    const launchCopy = (r: FakeRun | undefined): boolean => JSON.stringify(r?.options.systemPrompt) === JSON.stringify(append('DEV AT LAUNCH 176')) && JSON.stringify(r?.options.skills) === '["docx"]';
+    const launchCopy = (r: FakeRun | undefined): boolean => JSON.stringify(basePrompt(r)) === JSON.stringify(append('DEV AT LAUNCH 176')) && JSON.stringify(r?.options.skills) === '["docx"]';
     check('a persona with more than 50 skills runs as its launch copy, and the run goes ahead', launchCopy(many) && (await until(() => getAgent(db, 's30_big')?.status === 'working')), JSON.stringify([many?.options.skills?.length, getAgent(db, 's30_big')?.status]));
     await setPersonas(withPersona(null, { ...DEV, skills: ['x'.repeat(101)] }));
     many?.finish({ cost: 0, reason: 'completed' });
@@ -8861,7 +8897,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const scribe = sup.startHelper('s30_orch', 'Write the notes 176.', undefined, 'scribe');
     sup.pump();
     const scribeRun = await runOf('Write the notes 176.');
-    check("a helper started as a role after its persona was edited runs as it is now", JSON.stringify(scribeRun?.options.systemPrompt) === JSON.stringify(append('SCRIBE EDITED 176')) && JSON.stringify(scribeRun?.options.skills) === '["md","diagrams"]', JSON.stringify([scribeRun?.options.systemPrompt, scribeRun?.options.skills]));
+    check("a helper started as a role after its persona was edited runs as it is now", JSON.stringify(basePrompt(scribeRun)) === JSON.stringify(append('SCRIBE EDITED 176')) && JSON.stringify(scribeRun?.options.skills) === '["md","diagrams"]', JSON.stringify([scribeRun?.options.systemPrompt, scribeRun?.options.skills]));
     check("on the role's model and rope, not the persona's", scribeRun?.options.model === 'claude-scribe-s30' && scribeRun.options.permissionMode === 'acceptEdits' && scribe.model === 'claude-scribe-s30', String(scribeRun?.options.model));
     await setPersonas(null);
     for (const r of runs) if (!r.finished) r.finish({ cost: 0, reason: 'completed' });

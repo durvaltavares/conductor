@@ -12,7 +12,9 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { PERSONAS_KEY, personasFrom, readingAgent, readingAutonomy, RELEASE_PERMISSIONS, supportsAgentRelease, WHEN_DONE_STEPS, WRITE_TOOLS, type AgentEdit, type AgentEditSnapshot } from '@conductor/shared';
-import { readSettings } from '../settings.js';
+import { identifyLegacyStacks, parseLink, SETUPS, stackPlans, validateStack, type Stack } from '../session/stack-sync.js';
+import type { StackSelection } from '@conductor/shared';
+import { patchSettings, readSettings } from '../settings.js';
 import { projectCommand } from '../session/command-lock.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type {
@@ -102,6 +104,7 @@ import { LaunchBranchError } from '../workspace/worktree.js';
 import { STACKS_KEY, stacksLimit } from '../slots.js';
 import { recoverFinishes } from '../session/finish.js';
 import { directRelease, requestRelease } from '../session/release-requests.js';
+import { refreshInstructions, resolveInstructions } from '../session/instructions.js';
 import { RELEASE_SCOPE_HEADER } from '../session/release-scope.js';
 import { BranchError } from '../workspace/branches.js';
 import {
@@ -396,6 +399,7 @@ function parseAgentSpec(entry: unknown): AgentSpec {
   return {
     role,
     model,
+    ...(e.stackLink ? { stackLink: parseLink(e.stackLink) } : {}),
     ...(name ? { name } : {}),
     ...(typeof e['brief'] === 'string' && e['brief'].trim() ? { brief: e['brief'].trim() } : {}),
     dependsOnRoles: Array.isArray(e['dependsOnRoles'])
@@ -564,6 +568,7 @@ function parseDecision(raw: unknown): Decision {
 export default async function sessionRoutes(app: FastifyInstance): Promise<void> {
   // ── Track A init. Runs once, after the W0 bootstrap. ─────────────────────
   const db = openDb();
+  identifyLegacyStacks();
   initArbiter(db);
   const sup = initSupervisor(db);
   sup.register();
@@ -1210,13 +1215,43 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
     });
   });
 
+  type RefreshTarget = { agentId: string; jobId: string; current: string };
+  const instructionsPath = '/api/projects/:projectId/instructions';
+  app.get<{ Params: { projectId: string } }>(instructionsPath, async (req, reply) => {
+    const rows = listAgents(db).filter(a => a.projectId === req.params.projectId && supportsAgentRelease(a.provider));
+    return reply.header('Cache-Control', 'no-store').send(rows.map(a => {
+      const key = { agentId: a.id, jobId: a.jobId, name: a.name || a.role };
+      try { return { ...key, status: resolveInstructions(db, a.id).status }; }
+      catch { return { ...key, error: 'Could not verify settings. Reload and retry.' }; }
+    }));
+  });
+  app.post<{ Params: { projectId: string }; Body: { targets: RefreshTarget[] } }>(instructionsPath, async (req, reply) => {
+    if (req.headers[RELEASE_SCOPE_HEADER] !== undefined) return fail(reply, 403, 'Refresh from the agent screen.');
+    const targets = req.body?.targets;
+    if (!Array.isArray(targets) || !targets.length || targets.some(t => !t || typeof t.agentId !== 'string' ||
+        typeof t.jobId !== 'string' || typeof t.current !== 'string') || new Set(targets.map(t => t.agentId)).size !== targets.length) {
+      return fail(reply, 400, 'Choose agents from a current preview.');
+    }
+    return reply.send(targets.map(({ agentId, jobId, current }) => {
+      try {
+        const status = refreshInstructions(db, req.params.projectId, agentId, jobId, current);
+        return { agentId, jobId, name: getAgent(db, agentId)?.name || status.role, status };
+      } catch { return { agentId, jobId, name: agentId, error: 'Settings changed or unavailable. Reload and retry.' }; }
+    }));
+  });
+
   // This form owns a single snapshot. Never replay several independent quick-control writes.
-  function editSnapshot(agent: Agent): AgentEditSnapshot {
+  type AppliedRoles = Map<string, { from: string; to: string }>;
+  function editSnapshot(agent: Agent, applied?: AppliedRoles): AgentEditSnapshot {
     const job = getJob(db, agent.jobId)!;
     const launch = getAgentPersona(db, agent.id);
     const base = currentPersona(launch);
     const { instructions, skills } = localInstructions(db, agent.id);
-    const members = agentsForJob(db, job.id).map((a) => [a.id, a.role]);
+    const members = agentsForJob(db, job.id).map(a => {
+      // A sibling renamed earlier in this same batch is the only allowed difference.
+      const prior = applied?.get(a.id);
+      return [a.id, prior?.to === a.role ? prior.from : a.role];
+    });
     const grant = db.prepare('SELECT action_id, scope FROM environment_grants WHERE agent_id = ?').get(agent.id);
     const values: AgentEdit = {
       name: agent.name ?? '', role: agent.role, persona: launch.persona, instructions, skills,
@@ -1245,14 +1280,13 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
     return reply.header('Cache-Control', 'no-store').send(editSnapshot(agent));
   });
 
-  app.post<{ Params: { agentId: string }; Body: Pick<AgentEditSnapshot, 'agentId' | 'jobId' | 'revision' | 'values'> }>('/api/agents/:agentId/edit', async (req, reply) => {
-    const id = req.params.agentId;
+  type EditBody = Pick<AgentEditSnapshot, 'agentId' | 'jobId' | 'revision' | 'values'>;
+  async function saveEdit(id: string, body: EditBody, stack?: { saved: string; applied: AppliedRoles; record(): void }) {
     const agent = getAgent(db, id);
-    if (!agent) return fail(reply, 404, 'no such agent');
-    const before = editSnapshot(agent);
-    const body = req.body;
-    const stale = () => fail(reply, 409, 'Settings changed. Reload this agent before saving.');
-    const busy = () => fail(reply, 409, 'Wait for the current turn, request or command to finish, then save again.');
+    if (!agent) return { code: 404, error: 'no such agent' };
+    const before = editSnapshot(agent, stack?.applied);
+    const stale = () => ({ code: 409, error: 'Settings changed. Reload this agent before saving.' });
+    const busy = () => ({ code: 409, error: 'Wait for the current turn, request or command to finish, then save again.' });
     if (body?.agentId !== id || body.jobId !== agent.jobId || body.revision !== before.revision) return stale();
     if (before.busy) return busy();
     const v = body.values;
@@ -1325,15 +1359,15 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
         if (a.effort && levels?.length && !(levels as string[]).includes(a.effort)) throw new Error('Choose an effort supported by this model.');
       }
     } catch (err) {
-      return fail(reply, 400, 'invalid agent settings', (err as Error).message);
+      return { code: 400, error: 'invalid agent settings', detail: (err as Error).message };
     }
 
     // The catalog lookup can yield. Recheck identity, permissions and the turn boundary after it.
     const saved = tx(db, () => {
       const fresh = getAgent(db, id);
       if (!fresh || fresh.jobId !== body.jobId) return null;
-      const now = editSnapshot(fresh);
-      if (now.revision !== body.revision) return null;
+      const now = editSnapshot(fresh, stack?.applied);
+      if (now.revision !== body.revision || stack && readSettings()[SETUPS] !== stack.saved) return null;
       if (now.busy) return 'busy';
       db.prepare(`UPDATE agents SET name = ?, role = ?, model = ?, autonomy = ?, persona = ?, system_prompt = ?,
         skills = ?, local_prompt = ?, local_skills = ?, role_edited = role_edited OR role <> ?, edit_read_only = ? WHERE id = ? AND job_id = ?`).run(
@@ -1341,12 +1375,53 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
         persona.skills ? JSON.stringify(persona.skills) : null, v.instructions, v.skills ? JSON.stringify(v.skills) : null,
         v.role.trim(), readOnly ? 1 : 0, id, body.jobId);
       if (readOnly) db.prepare('DELETE FROM environment_grants WHERE agent_id = ?').run(id);
+      stack?.record();
       return getAgent(db, id)!;
     });
     if (!saved) return stale();
     if (saved === 'busy') return busy();
     sup.agentEdited(saved);
-    return reply.send(editSnapshot(saved));
+    return { snapshot: editSnapshot(saved) };
+  }
+
+  app.post<{ Params: { agentId: string }; Body: EditBody }>('/api/agents/:agentId/edit', async (req, reply) => {
+    const result = await saveEdit(req.params.agentId, req.body);
+    return result.snapshot ? reply.send(result.snapshot) : fail(reply, result.code, result.error, result.detail);
+  });
+
+  type StackRequest = { original: string | null; setup: Stack; selection?: StackSelection[] };
+  app.post<{ Body: StackRequest }>('/api/stacks/edit', async (req, reply) => {
+    if (req.headers[RELEASE_SCOPE_HEADER] !== undefined) return fail(reply, 403, 'Edit stacks from Spawn.');
+    const { original, setup, selection } = req.body ?? {};
+    let saved: string;
+    try { saved = validateStack(db, setup, original); }
+    catch (err) { return fail(reply, 409, (err as Error).message); }
+    const plans = stackPlans(db, setup, editSnapshot);
+    if (selection === undefined) return reply.send(plans.map(p => p.preview));
+    if (!Array.isArray(selection) || selection.some(t => !t || typeof t.agentId !== 'string' ||
+        typeof t.revision !== 'string' || typeof t.expand !== 'boolean') ||
+        new Set(selection.map(t => t.agentId)).size !== selection.length) return fail(reply, 400, 'Invalid agent selection.');
+    // The template is saved once. Each existing agent then has its own checked transaction.
+    const settings = patchSettings({ [SETUPS]: saved });
+    hub().broadcast({ type: 'settings', settings });
+    const results = [];
+    const applied: AppliedRoles = new Map();
+    for (const choice of selection) {
+      const plan = plans.find(p => p.preview.agentId === choice.agentId);
+      let error = !plan || choice.revision !== plan.preview.revision ? 'Stale preview. Reload and retry.' :
+        plan.preview.problem || (plan.preview.expansion.length && !choice.expand ? 'Access expansion was not selected.' : '');
+      if (!error && plan?.preview.changes.length) {
+        try {
+          const result = await saveEdit(choice.agentId, { ...plan.before, values: plan.values }, { saved, applied, record: plan.record });
+          if (result.snapshot && plan.before.values.role !== plan.values.role) {
+            applied.set(choice.agentId, { from: plan.before.values.role, to: plan.values.role });
+          }
+          error = result.detail || result.error || '';
+        } catch { error = 'Settings could not be applied. Review this agent individually.'; }
+      }
+      results.push({ agentId: choice.agentId, error });
+    }
+    return reply.send({ results });
   });
 
   /**

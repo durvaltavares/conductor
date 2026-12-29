@@ -43,7 +43,7 @@ import {
 } from '@anthropic-ai/claude-agent-sdk';
 import type { Autonomy, Decision, EventPayload } from '@conductor/shared';
 import { DEFAULT_PORT, RELEASE_TOOLS } from '@conductor/shared';
-import { arbiter } from '../../arbiter/index.js';
+import { arbiter, toolRuleFor } from '../../arbiter/index.js';
 import type { Db } from '../../db/index.js';
 import { eventLog } from '../../eventlog.js';
 import type { ToolAccess } from '../../routes/helpers.js';
@@ -59,7 +59,7 @@ import {
   addSpendToday,
   claudeSessionCostBase,
   finishRun,
-  openRequestsForAgent,
+  getAgent, openRequestsForAgent,
   setAgentSession,
   setRecoveredClaudeSession,
   setAgentUsage,
@@ -169,7 +169,7 @@ export function helperTools(
       ...((access.helperCap ?? 0) > 0 ? HELPER_TOOLS : []),
       ...(access.handOff ? HAND_OFF_TOOLS : []),
       ...(access.actions ? ACTION_TOOLS : []),
-      ...(access.release ? RELEASE_TOOLS.map((name) => `mcp__conductor__${name}`) : []),
+      ...(access.release ? ['get_current_permissions', ...RELEASE_TOOLS].map((name) => `mcp__conductor__${name}`) : []),
     ],
   };
 }
@@ -264,7 +264,7 @@ export class ClaudeBackend implements AgentBackend {
       // A persona's own (Amendment 68), appended to Claude Code's prompt rather than
       // replacing it, so the agent keeps its tools' instructions. Every agent is also told
       // that its turn ending ends its process (Amendment 133).
-      systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, append: [withTurnEndLine(systemPrompt), actions && TURN_OUTCOME_INSTRUCTIONS].filter(Boolean).join('\n\n') },
+      systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, append: [withTurnEndLine(systemPrompt), actions && TURN_OUTCOME_INSTRUCTIONS, this.#scope.instructions?.notice].filter(Boolean).join('\n\n') },
       ...(skills && skills.length > 0 ? { skills } : {}),
 
       // We are a browser, so Claude's option previews can render natively rather
@@ -287,7 +287,8 @@ export class ClaudeBackend implements AgentBackend {
           suggestions: opts.suggestions as never,
           matchedRule: opts.matchedAskRule?.ruleContent ?? opts.decisionReason,
           signal: opts.signal,
-        }) as Promise<PermissionResult>,
+        }).then(result => result.behavior === 'allow' && this.#revoked(toolName, result.updatedInput ?? input)
+          ? { behavior: 'deny' as const, message: 'Tool access changed while awaiting approval.' } : result) as Promise<PermissionResult>,
 
       // THE TWO CHANNELS. Finding A is not an inference any more — set a bare
       // tool name in allowedTools alongside canUseTool and the SDK says so
@@ -313,10 +314,12 @@ export class ClaudeBackend implements AgentBackend {
 
   // ── hooks ─────────────────────────────────────────────────────────────────
 
-  /**
-   * Observation for every call, plus the two cheap decision paths the Arbiter
-   * owns. Must not throw: the agent is blocked on this return value.
-   */
+  #revoked(tool: string, input: Record<string, unknown>) {
+    const agent = getAgent(this.#db, this.agentId);
+    return !agent || toolRuleFor(agent.autonomy.disallowedTools, tool, input, 'deny') ||
+      (agent.autonomy.mode === 'plan' && this.#scope.autonomy.mode !== 'plan' && ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool));
+  }
+
   async #onPreToolUse(
     input: HookInput,
     _toolUseId: string | undefined,
@@ -344,7 +347,7 @@ export class ClaudeBackend implements AgentBackend {
       }
 
       // A workflow only runs in the background, and would die with this process (Amendment 133).
-      const declined = declinedHere(tool);
+      const declined = declinedHere(tool) || (this.#revoked(tool, toolInput) ? 'This tool is denied by the current guardrails.' : null);
       if (declined) {
         this.#startedAt.delete(toolUseId);
         return {
@@ -600,6 +603,7 @@ export class ClaudeBackend implements AgentBackend {
           else setRecoveredClaudeSession(this.#db, this.agentId, session, opts.recoveryBase);
           savedSession = session;
         }
+        if (accepted && session && (!opts.resume || session === opts.resume)) this.#scope.instructions?.accept(session);
         if (message.type === 'result') break;
       }
     } catch (err) {
@@ -640,6 +644,9 @@ export class ClaudeBackend implements AgentBackend {
   #onMessage(message: SDKMessage, outcome: RunOutcome, costBase: number | null): void {
     const m = message as unknown as Record<string, unknown>;
 
+    if (message.type === 'system' && message.subtype === 'init' && Array.isArray(message.tools)) {
+      this.#scope.instructions?.tools(message.tools);
+    }
     // Every message carries session_id; there is no q.getSessionId() in v0.3.278
     // despite what PLAN.md §1 says, so this is where we learn it.
     const sid = typeof m['session_id'] === 'string' ? m['session_id'] : null;
