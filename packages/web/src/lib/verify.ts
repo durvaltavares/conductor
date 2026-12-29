@@ -3196,7 +3196,8 @@ await (async () => {
   check(
     "the Agent screen shuts the box for a helper, with no Commands row (Amendment 251), and keeps the composer for anyone else",
     /const lockOf = lockedBy\(agent, agents, unlocked\);/.test(screen) &&
-      /<TermPanel agent=\{agent\} \/> : bottomTab === 'setup' \? <AgentSetup key=\{agent\.id\} agent=\{agent\} \/> : lockOf \? \(\s*<HelperLock orchestrator=\{lockOf\} onOpen=\{\(\) => openAgent\(lockOf\)\} onUnlock=\{\(\) => setUnlocked\(agent\.id\)\} \/>\s*\) : \(\s*<Composer key=\{agent\.id\} agent=\{agent\} \/>/.test(screen),
+      /<TermPanel agent=\{agent\} \/> : bottomTab === 'setup' \? <AgentSetup key=\{agent\.id\} agent=\{agent\} \/> : lockOf \? \(\s*<HelperLock orchestrator=\{lockOf\} onOpen=\{\(\) => openAgent\(lockOf\)\} onUnlock=\{\(\) => setUnlocked\(agent\.id\)\} \/>\s*\) : \(\s*<Composer key=\{agent\.id\} agent=\{agent\} status=\{instructionStatus\} \/>/.test(screen) &&
+      /sync\.rows\.find\(r => r\.agentId === agent\?\.id && r\.jobId === agent\?\.jobId\)/.test(screen),
   );
   check('…open goes to the orchestrator, unlock to this helper', /onOpen=\{\(\) => openAgent\(lockOf\)\}/.test(screen) && /onUnlock=\{\(\) => setUnlocked\(agent\.id\)\}/.test(screen));
   check(

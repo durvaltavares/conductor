@@ -380,7 +380,7 @@ function ItemRow({
           <p className="ac-text">{item.description || 'No description.'}</p>
           {item.release && <p className="ac-text">
             <a href={`#agent?agentId=${encodeURIComponent(item.release.agentId)}&commandId=${encodeURIComponent(item.release.id)}`}>
-              Release report · {item.release.state === 'done' ? 'succeeded' : item.release.state.replaceAll('_', ' ')}
+              Release report · {item.release.state === 'done' ? 'completed · view verified steps' : item.release.state.replaceAll('_', ' ')}
             </a>
           </p>}
           {item.closeSummary && (

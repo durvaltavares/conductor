@@ -11,6 +11,7 @@
 
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { releaseReview } from '../session/agent-commands.js';
 import { PERSONAS_KEY, personasFrom, readingAgent, readingAutonomy, RELEASE_PERMISSIONS, supportsAgentRelease, WHEN_DONE_STEPS, WRITE_TOOLS, type AgentEdit, type AgentEditSnapshot } from '@conductor/shared';
 import { identifyLegacyStacks, parseLink, SETUPS, stackPlans, validateStack, type Stack } from '../session/stack-sync.js';
 import type { StackSelection } from '@conductor/shared';
@@ -181,8 +182,8 @@ function parseAutonomy(raw: unknown): Autonomy {
     mode,
     ...(a['allowGithub'] === true ? { allowGithub: true } : {}),
     ...(a['allowNetwork'] === true ? { allowNetwork: true } : {}),
-    ...(['finalize', 'deploy', 'cleanup'].some((key) => release[key] === true) ? {
-      release: Object.fromEntries(['finalize', 'deploy', 'cleanup'].filter((key) => release[key] === true).map((key) => [key, true])),
+    ...(Object.keys(RELEASE_PERMISSIONS).some((key) => release[key] === true) ? {
+      release: Object.fromEntries(Object.keys(RELEASE_PERMISSIONS).filter((key) => release[key] === true).map((key) => [key, true])),
     } : {}),
     allowedTools: list(a['allowedTools']),
     disallowedTools: list(a['disallowedTools']),
@@ -1671,6 +1672,27 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
       return fail(reply, 409, 'could not change helper setup', (err as Error).message);
     }
   });
+
+  app.post<{ Params: { agentId: string }; Body: { jobId: string; operation: string; enable: boolean } }>(
+    '/api/agents/:agentId/release-review', async (req, reply) => {
+      const agent = getAgent(db, req.params.agentId);
+      const { operation, jobId, enable } = req.body ?? {};
+      if (!agent || agent.jobId !== jobId || typeof enable !== 'boolean') return fail(reply, 409, 'Agent or job changed.');
+      const pending = releaseReview(db, agent);
+      if (!pending.includes(operation)) return fail(reply, 409, 'Permission already reviewed.');
+      if (!enable) {
+        const a = { ...agent.autonomy, release: { ...agent.autonomy.release } };
+        if (operation === 'push') {
+          if (agent.provider === 'codex') delete a.allowGithub;
+          else a.disallowedTools = [...new Set([...a.disallowedTools, 'Bash(git push:*)'])];
+        } else delete a.release[operation === 'merge' ? 'finalize' : 'deploy'];
+        await sup.setAutonomy(agent.id, a);
+      }
+      const left = releaseReview(db, agent).filter(key => key !== operation);
+      db.prepare('UPDATE release_review SET operations=? WHERE agent_id=? AND job_id=?')
+        .run(JSON.stringify(left), agent.id, agent.jobId);
+      return { remaining: left };
+    });
 
   app.post<{ Params: { agentId: string } }>('/api/agents/:agentId/autonomy', async (req, reply) => {
     const agent = getAgent(db, req.params.agentId);

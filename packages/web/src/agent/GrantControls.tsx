@@ -2,6 +2,7 @@ import { GRANT_HINTS, PUSH_PERMISSION, RELEASE_PERMISSIONS, type Autonomy, type 
 import { workspaceNetwork } from './guardrails.js';
 
 interface Props {
+  status?: import('@conductor/shared').InstructionStatus;
   pill: 'ag-pill' | 'sp-pill';
   busy?: boolean;
   codex: boolean;
@@ -48,6 +49,18 @@ export function GrantControls(p: Props) {
       {(Object.keys(RELEASE_PERMISSIONS) as ReleasePermission[]).map((key) =>
         button(RELEASE_PERMISSIONS[key], p.restriction ?? GRANT_HINTS[key],
           p.restriction ? undefined : () => p.toggleRelease(key), p.release?.[key] === true))}
+      <span className="ui-grant-note">
+        {p.release?.project ? 'All eligible project branches only on explicit request.' : 'This job only.'}
+        {' '}Enable all leaves production deployment and project-wide access unchanged. When Done runs separately.
+      </span>
+      {p.status ? <details className="ag-effective">
+        <summary>Effective now · {p.status.agentId} · {p.status.jobId}</summary>
+        <p>Permission changes are checked immediately. Provider tools refresh next turn.</p>
+        {['commit','push','merge','deploy','cleanup','project'].map(key => {
+          const c = p.status?.capabilities[key];
+          return c && <p key={key}><b>{key === 'project' ? 'Project-wide' : key}</b> · {c.permission} · {c.availability} {c.reason} {c.requires}</p>;
+        })}
+      </details> : p.pill === 'sp-pill' && <span className="ui-grant-note">Selections apply at launch. Each operation also checks the job and target.</span>}
       {(p.codex || p.restriction) && <span className="ui-grant-note">
         {p.codex && <>Codex has no separate Web search or MCP switch here. Shell network applies only to commands.
           {full ? ' Full access always allows network access.' : !workspace ? ' Read-only mode fixes shell access and prevents edits.' : ''}

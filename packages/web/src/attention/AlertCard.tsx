@@ -322,6 +322,8 @@ export function AlertCard({ alert, agents, projects, focused, onAgentScreen = fa
         {alert.kind === 'deploy_unaccounted' && alert.release && <div className="ag-command-report">
           <CommandScope plan={alert.release.plan} />
           <p>{alert.detail}</p>
+          {alert.release.plan.requester && <a href={'#agent?agentId=' + encodeURIComponent(alert.release.plan.requester.agentId) +
+            '&commandId=' + encodeURIComponent(alert.release.id)}>Open release report</a>}
           <div className="atn-actions">
             <button type="button" className="atn-btn primary" disabled={cmd.busy}
               title="Run the approved verification against its revision. Passing releases the project's deployments."

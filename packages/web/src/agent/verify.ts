@@ -27,6 +27,7 @@ import type { DeployEligibility, EnvironmentGrant } from '@conductor/shared';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createElement } from 'react';
 import { localDayOf, type Agent, type Event, type FileNode } from '@conductor/shared';
+import { ReleaseDetails, reportHref } from './ReleaseDetails.js';
 import { CommandScope } from './AgentCommands.js';
 import { commandDeployment, DEPLOY_SOURCES, deployOutcome, GRANT_HINTS, PUSH_PERMISSION, RELEASE_PERMISSIONS, reservationHolds } from '@conductor/shared';
 import { DEPLOY_WAIT_TEXT, sentText } from './endpoints.js';
@@ -1411,7 +1412,10 @@ console.log('\n· agents release under four standing grants, with no Commands ro
   const claudeOffer = { github: false, network: false, release: true };
   const all = enableAllPatch(closed, [allowBash, allowWrite], claudeOffer);
   check('enable all: every pill on in one change, each over the one before', JSON.stringify(all.allowedTools) === '["Read","Bash"]' && JSON.stringify(all.disallowedTools) === '["Bash(git push:*)"]', JSON.stringify(all));
-  check('and the merge, deployment and cleanup grants, with no autonomous flag of any kind', JSON.stringify(all.release) === '{"finalize":true,"deploy":true,"cleanup":true}' && Object.keys(all).every((k) => ['allowedTools', 'disallowedTools', 'release'].includes(k)));
+  check('and only commit, merge and cleanup, with no automatic or broad grant', JSON.stringify(all.release) === '{"commit":true,"finalize":true,"cleanup":true}' && Object.keys(all).every((k) => ['allowedTools', 'disallowedTools', 'release'].includes(k)));
+  const protectedOn = enableAllPatch({...closed,release:{deploy:true,project:true}},[],claudeOffer);
+  check('independent project and production choices survive enable all', protectedOn.release?.deploy && protectedOn.release.project &&
+    !all.release?.project && !all.release?.deploy || false);
   check('not the mode or when done', !('mode' in all) && !('whenDone' in all));
   check('before, not every guardrail is on; after, every one is', !everyGuardrailOn(closed, [allowBash, allowWrite], claudeOffer) && everyGuardrailOn({ ...closed, ...all }, [allowBash, allowWrite], claudeOffer));
   const codexAll = enableAllPatch({ ...closed, mode: 'default' }, [], { github: true, network: true, release: true });
@@ -1450,6 +1454,16 @@ console.log('\n· agents release under four standing grants, with no Commands ro
     createElement(GrantControls, { pill: 'ag-pill', codex, mode, focusMode: noop, github: true, githubOn: true,
       toggleGithub: noop, networkOn: false, toggleNetwork: noop, ownsFolder: true, release: { deploy: true },
       restriction, toggleRelease: noop }));
+  const receipt = renderToStaticMarkup(createElement(ReleaseDetails, {
+    run:{ id:'test', state:'failed', current:null, report:['Check failed'],
+      plan:{ command:'finalize-all', request:{scope:'project',steps:['merge','push']},
+        requester:{ agentId:'same',projectId:'p',jobId:'j',name:'same' },
+        target:'main',targetHead:'tip',eligible:[],skipped:[{branch:'protected',why:'Protected target'}],destination:null,reason:null } },
+    linked:true,refresh:noop,
+  }));
+  check('receipt pins identity, failure output and skipped branches without claiming a push', receipt.includes('same · j') &&
+    receipt.includes('Protected target') && receipt.includes('Check failed') && !receipt.includes('Verified origin/') &&
+    reportHref('a b','x') === '#agent?agentId=a%20b&commandId=x');
   const grants = draw('default', null);
   const labels = [PUSH_PERMISSION, ...Object.values(RELEASE_PERMISSIONS)];
   check('the grants are drawn with their names and hints in order and the git push pill is the Claude push grant',

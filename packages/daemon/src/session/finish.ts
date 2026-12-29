@@ -40,6 +40,8 @@
  * are from what is stored, so a restart keeps them; only dismissals are stored elsewhere.
  */
 
+import { setTimeout as waitForRelease } from 'node:timers/promises';
+import type { CommandRun } from '@conductor/shared';
 import { projectCommand } from './command-lock.js';
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
@@ -255,11 +257,31 @@ export function finishJob(db: Db, jobId: string, forgetJob: (jobId: string) => P
   return mine;
 }
 
-export function hasQueuedFinish(jobId: string): boolean { return chains.has(jobId); }
+const delegated = new Set<string>();
+export function hasQueuedFinish(jobId: string): boolean { return chains.has(jobId) && !delegated.has(jobId); }
+
+function explicitRelease(db: Db, jobId: string) {
+  const row = db.prepare(`SELECT c.result FROM agent_commands c JOIN release_requests r ON c.id=r.id
+    JOIN json_each(c.result, '$.plan.automatic') j WHERE json_extract(j.value,'$.jobId')=?
+    AND json_extract(j.value,'$.sequence')=COALESCE((SELECT MAX(seq) FROM events WHERE job_id=?
+      AND kind='user_text' AND COALESCE(json_extract(payload,'$.synthetic'),0)=0),0)
+    ORDER BY r.created_at DESC LIMIT 1`).get(jobId, jobId);
+  return row && JSON.parse(String(row.result)) as CommandRun;
+}
 
 async function finishOnce(db: Db, jobId: string, forgetJob: (jobId: string) => Promise<void>): Promise<Finish> {
   const projectId = getJob(db, jobId)?.projectId;
-  if (projectId) await projectCommand(projectId);
+  // The owner can settle while the coordinator is waiting. Do not make the coordinator
+  // wait for this finish in return. No command or branch lock is held by this waiter.
+  delegated.add(jobId);
+  try {
+    let active = explicitRelease(db,jobId);
+    while (active?.state === 'queued' || active?.state === 'running') {
+      await waitForRelease(250);
+      active = explicitRelease(db,jobId);
+    }
+    if (projectId) await projectCommand(projectId);
+  } finally { delegated.delete(jobId); }
   const job = getJob(db, jobId);
   if (!job || job.status !== 'done') return { outcome: 'none', why: 'the job is not done' };
   const key = `${jobId}@${job.endedAt ?? ''}`;
@@ -291,6 +313,19 @@ async function finish(db: Db, job: Job, forgetJob: (jobId: string) => Promise<vo
 
   const agents = agentsForJob(db, job.id);
   const want = jobWhenDone(agents);
+  const jobId = job.id;
+  const receipt = explicitRelease(db, jobId);
+  if (receipt?.plan.request) {
+    const own = receipt.plan.owners?.find(o => o.jobId === jobId);
+    const unchanged = own && b.head === (receipt.progress?.commits[jobId] ?? own.head) && !b.worktree?.uncommitted;
+    if (receipt.state !== 'done') return { outcome:'none', why:'Review release ' + receipt.id + ' before continuing automatic steps.' };
+    if (unchanged) {
+      for (const step of stepsOn(want)) {
+        if (step === 'test' ? receipt.progress?.tested : receipt.plan.request.steps.includes(step)) delete want[step];
+      }
+      if (!stepsOn(want).length) return { outcome:'none', why:'Handled by release ' + receipt.id };
+    }
+  }
   const start: RowStart = { job_id: job.id, project_id: job.projectId, branch: b.name, target: state.target, ahead: b.ahead, agentIds: agents.map((a) => a.id) };
 
   if (stepsOn(want).length === 0) {

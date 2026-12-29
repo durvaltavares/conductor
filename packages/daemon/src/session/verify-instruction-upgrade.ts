@@ -30,13 +30,13 @@ for (const provider of providers) {
   const jobId = 'job_' + provider;
   insertJob(old, { id: jobId, projectId, prompt: 'Keep my work', isolation: 'in_place', branch: 'main',
     worktreePath: dir, status: 'done', budgetUsd: null });
-  insertAgent(old, { id: provider, jobId, projectId, provider, role: 'developer', name: 'Same name',
+  insertAgent(old, { id: provider, jobId, projectId, provider, role: 'developer', persona: 'architect', name: 'Same name',
     model: 'fixture', sdkSessionId: 'history-' + provider, status: 'done', blockMode: null, costUsd: 0,
     inputTokens: 0, outputTokens: 0, dependsOn: [], autonomy: DEFAULT_AUTONOMY });
   eventLog().emit({ agentId: provider, jobId, projectId }, { kind: 'text', text: stale });
-  setAgentAutonomy(old, provider, { ...DEFAULT_AUTONOMY, release: { finalize: true } });
+  setAgentAutonomy(old, provider, { ...DEFAULT_AUTONOMY, release: { finalize: true, deploy: true } });
 }
-old.exec("DROP TABLE stack_members; DROP TABLE instruction_sync; DELETE FROM _migrations WHERE name >= '530'");
+old.exec("DROP TABLE release_files; DROP TABLE release_review; DROP TABLE workflow_requests; DROP TABLE stack_members; DROP TABLE instruction_sync; DELETE FROM _migrations WHERE name >= '530'");
 closeDb();
 
 let miss = false;
@@ -116,7 +116,18 @@ try {
       return notices.at(-1)!;
     }
     assert.equal((await status()).state, 'pending');
+    const review = (operation: string, enable: boolean, jobId = 'job_' + id) =>
+      app.inject({ method: 'POST', url: '/api/agents/' + id + '/release-review', payload: { jobId, operation, enable } });
+    assert.equal((await status()).capabilities.merge?.permission, 'denied');
+    assert.ok((await status()).releaseReview?.includes('deploy'));
+    assert.equal((await review('merge', true, id === 'claude' ? 'job_codex' : 'job_claude')).statusCode, 409);
+    assert.equal((await review('merge', true)).statusCode, 200);
+    assert.equal((await review('merge', true)).statusCode, 409);
+    assert.equal((await review('deploy', false)).statusCode, 200);
+    assert.ok(!getAgent(db, id)!.autonomy.release?.deploy);
     assert.equal((await status()).capabilities.merge?.permission, 'allowed');
+    assert.match((await status()).capabilities.merge!.requires, /exclusive job worktree/);
+    assert.equal((await status()).capabilities.project?.permission, 'denied');
     assert.match(await resume('Check the current settings'), /allowed: [^.]*merge/);
     assert.doesNotMatch(await resume('Continue once'), /Updated Initial delivery/);
     setAgentAutonomy(db, id, DEFAULT_AUTONOMY);

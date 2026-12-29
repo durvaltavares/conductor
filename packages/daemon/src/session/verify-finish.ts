@@ -336,7 +336,7 @@ async function main(): Promise<void> {
 
   const pushAgentId = 'agt_job_p2';
   const configurePush = (push: boolean) => setAgentAutonomy(db, pushAgentId, {
-    ...getAgent(db, pushAgentId)!.autonomy, mode: 'bypassPermissions', allowGithub: true, whenDone: push ? { push: true } : {},
+    ...getAgent(db, pushAgentId)!.autonomy, mode: 'bypassPermissions', allowGithub: true, release: { commit: true }, whenDone: push ? { push: true } : {},
   });
   configurePush(true);
   git(ROOT, 'remote', 'set-url', 'origin', 'https://github.com/example/finish-verify.git');
@@ -355,7 +355,7 @@ async function main(): Promise<void> {
     configurePush(false);
     writeFileSync(join(wt('job_p2'), 'github-permission.txt'), 'Allowed\n');
     const committed = await githubCall('github_commit', { message: 'GitHub permission check', paths: ['github-permission.txt'] });
-    check('Allow GitHub authorizes a commit directly', !committed.isError &&
+    check('GitHub tools with Allow Commit authorize a commit directly', !committed.isError &&
       git(wt('job_p2'), 'log', '-1', '--format=%s') === 'GitHub permission check');
     setAgentAutonomy(db, pushAgentId, { ...getAgent(db, pushAgentId)!.autonomy, allowGithub: false });
     for (const name of ['github_commit', 'github_open_pull_request', 'github_push']) {
@@ -910,11 +910,11 @@ async function main(): Promise<void> {
   const PUSH_RULE = 'Bash(git push:*)';
   /** What a release tool answers: the run, with `succeeded` for done and, while running, how to follow it. */
   type ToolRun = { id: string; state: string; next?: string; report: string[] };
-  const grant = (id: string, provider: 'claude' | 'codex', on: { merge?: boolean; push?: boolean; deploy?: boolean; cleanup?: boolean }) =>
+  const grant = (id: string, provider: 'claude' | 'codex', on: { commit?: boolean; merge?: boolean; push?: boolean; deploy?: boolean; cleanup?: boolean }) =>
     setAgentAutonomy(db, `agt_${id}`, {
       ...DEFAULT_AUTONOMY,
       ...(provider === 'codex' ? { ...(on.push ? { allowGithub: true } : {}), allowNetwork: true } : { disallowedTools: on.push ? [] : [PUSH_RULE] }),
-      release: { ...(on.merge ? { finalize: true } : {}), ...(on.deploy ? { deploy: true } : {}), ...(on.cleanup ? { cleanup: true } : {}) },
+      release: { ...(on.commit ? { commit: true } : {}), ...(on.merge ? { finalize: true } : {}), ...(on.deploy ? { deploy: true } : {}), ...(on.cleanup ? { cleanup: true } : {}) },
     } as Autonomy);
   const ALL = { merge: true, push: true, deploy: true, cleanup: true };
   const working = (id: string) => { setAgentStatus(db, `agt_${id}`, 'working'); setJobStatus(db, id, 'working'); };
@@ -1007,10 +1007,12 @@ async function main(): Promise<void> {
   check('and it is not even kept', parsed.status === 200 && !('releaseAutonomous' in parsed.body.autonomy), JSON.stringify(parsed.body));
 
   owned('grant_staged');
-  grant('grant_staged', 'claude', { merge: true, push: true });
+  grant('grant_staged', 'claude', { commit: true, merge: true, push: true });
   writeFileSync(join(commandWorktree('grant_staged'), 'review.txt'), 'my own staged change\n');
   git(commandWorktree('grant_staged'), 'add', '--', 'review.txt');
-  const staged = readCommand(db, 'agt_grant_staged', (await submitRelease('grant_staged', 'command_finalize', { push: true })).id)!;
+  eventLog().emit({agentId: 'agt_grant_staged', jobId:'grant_staged', projectId:commandProject},
+    { kind:'user_text', text:'commit, merge and push' });
+  const staged = readCommand(db, 'agt_grant_staged', (await submitRelease('grant_staged', 'command_finalize', { steps: ['commit','merge','push'] })).id)!;
   check('the agent\'s own staged change is committed and merged with no approval', staged.state === 'done' && gitOk(commandRoot, 'show', 'main:review.txt') && noApproval(), JSON.stringify(staged.report));
 
   owned('grant_build');
@@ -1103,7 +1105,9 @@ async function main(): Promise<void> {
   owned('release_badverify');
   grant('release_badverify', 'codex', ALL);
   await deployment({ verify: 'exit 5' });
-  const badResult = readCommand(db, 'agt_release_badverify', (await submitRelease('release_badverify', 'command_finalize', { deploy: true, cleanup: true })).id)!;
+  const missingPush = await requestTool('release_badverify', 'command_finalize', { deploy: true, cleanup: true });
+  check('a deployment never infers push', !!missingPush.isError && /explicitly requested push/.test(missingPush.content[0]!.text));
+  const badResult = readCommand(db, 'agt_release_badverify', (await submitRelease('release_badverify', 'command_finalize', { push: true, deploy: true, cleanup: true })).id)!;
   check('failed deployment verification stops the sequence before cleanup, and says it deployed', badResult.state === 'failed' &&
     badResult.report.some((line) => line.includes('Verify deployment') && line.includes('exit 5')) && existsSync(commandWorktree('release_badverify')) &&
     badResult.report.some((l) => l.startsWith('Deployed, but verification did not complete.')), JSON.stringify(badResult.report));
@@ -1290,7 +1294,7 @@ async function main(): Promise<void> {
     deadlines.length = 0;
     await deployment({ hold: true, minutes: 1 });
     await setCommandTest('exit 0');
-    const expired = await terminal('slow_timeout', await submitRelease('slow_timeout', 'command_finalize', { deploy: true, cleanup: true }));
+    const expired = await terminal('slow_timeout', await submitRelease('slow_timeout', 'command_finalize', { push: true, deploy: true, cleanup: true }));
     await setCommandTest(null);
     check('combined command runs tests at 30, stops deploy at 1, holds the unknown outcome and preserves the worktree',
       expired.state === 'failed' && deadlines.includes(30) && deadlines.includes(1) && expired.check?.limitMinutes === 1 &&

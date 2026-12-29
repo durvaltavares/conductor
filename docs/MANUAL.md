@@ -846,11 +846,10 @@ from then on, for the project; a different command still asks.
 | **WHEN DONE, CONDUCTOR WILL →** commit · test · merge · push · clean up | Five steps a job on a branch of its own does by itself once it is done, each off by default; see "When a job finishes" (§3). **commit** commits what's left uncommitted; **test** runs the project's test command (set on its Fleet card's **Edit**: greyed, **set a test command on the project's Edit first**, until it has one); **merge** merges into the target only when the merge is clean; **push** pushes, never force-pushing; **clean up** removes the folder and the branch once merged, never an unmerged branch and never the agent. In Spawn they are greyed for **in place** (**main**), which makes no folder of its own, and on the Agent screen for any job without a worktree of its own. |
 | **⏱ budget per agent per day $** | What each agent may spend **per day**, $25 by default: it counts what the agent spends today and starts again at zero at midnight, your machine's. Leave it empty for no limit. Past it the agent keeps working and Needs You warns; nothing stops it, however far past it goes. See §6. |
 
-In Spawn, and on a running agent, **✓ enable all** at the start of the guardrails turns on the available
-tool permissions (on Codex, **Allow GitHub Push by Agents** and, in workspace modes, **Shell network**) and, where it
-may release, **Allow Branch Merges by Agents**, **Allow Production Deployments by Agents** and **Allow
-Safe Cleanup by Agents**. Each runs on request with no further approval (see "Agent commands"). Its
-interaction mode and **WHEN DONE, CONDUCTOR WILL →** steps stay as they are. It is shut once every one is on.
+In Spawn and on a running agent, **✓ enable all** turns on available tool permissions and the
+available commit, merge, push and safe cleanup grants. It leaves **Allow Project-Wide Releases**,
+**Allow Production Deployments by Agents**, the interaction mode and **When Done** unchanged.
+See “Agent commands” for how each grant works.
 
 Claude’s **auto-accept edits** mode only applies to edits allowed by **Write**.
 
@@ -2301,24 +2300,44 @@ need you — go and do something else. That's the entire point.
 
 ### Agent commands
 
-Give an agent standing permissions, then ask it in chat, or in an Action, to merge, push, deploy or
-clean up. It runs what you asked for itself, at once, in its current turn: no approval in Needs You,
-no slash command, no queue, and no waiting for its job to finish. Each permission is off by default
-and set in Spawn or in the agent's guardrails. Turning one on means the agent may do that operation
-whenever you ask, with no further approval.
+Set the agent’s permissions in Spawn, Edit Agent or the Reply guardrails. Then ask Claude or
+Codex in chat. For example, **merge all branches, commit, push** tells the lead to commit reviewed
+changes, merge eligible branches into the project target, run the configured checks and verify the
+exact revision on origin. With the four required grants, you can make this request once from the
+lead, even if its own branch is already integrated.
 
-| | |
+| Permission | What it allows when requested |
 |---|---|
-| **Allow Branch Merges by Agents** | Merges its exclusive worktree branch into the project's integration target, after the project's tests, committing its own staged changes first. It does not push, deploy or delete. |
-| **Allow GitHub Push by Agents** | Pushes the integration target to the project's origin and verifies it. On a Codex agent this is its GitHub switch, which also reads the origin and opens pull requests. On a Claude agent it is the git push guardrail, so off denies `git push` in its shell too. |
-| **Allow Production Deployments by Agents** | Runs the project's configured deployment and verification (Settings → Agent Instructions) for the verified origin revision. Deploying the published revision needs no merge or push permission; deploying after a merge needs those too. |
-| **Allow Safe Cleanup by Agents** | Removes only its verified merged branch and clean, idle worktree. A worktree its agent is still working in, or one another agent is waiting to work in, is kept, and the report says why. |
+| **Allow Commit** | Make a local commit of reviewed changes. No push access is needed. |
+| **Allow Branch Merges by Agents** | Integrate eligible branches into the project target. Ask for commit or push separately in the same message if needed. |
+| **Allow GitHub Push by Agents** | Publish the integration target to origin and verify its revision. This is the GitHub switch on Codex and the git push guardrail on Claude. |
+| **Allow Production Deployments by Agents** | Deploy and verify the published revision with the configured project commands. Deploying a new merge also requires an explicit push. |
+| **Allow Safe Cleanup by Agents** | Remove eligible merged, clean, idle worktrees and branches. Keep job records. An active or awaited worktree is preserved. |
+| **Allow Project-Wide Releases** | Coordinate eligible jobs in this project. Off by default. Each requested operation still needs its own grant. |
 
-A missing permission is a hard denial: the agent is told which one, and nothing runs. Read-only roles
-and helpers can't release. **✓ enable all** turns all four on with the other guardrails. Turning one
-off while an operation runs stops it at its next step. The old **Run releases autonomously** switch is
-gone and grants nothing. Approvals made before this change never run: at the next start they end,
-saying so.
+Use a simple instruction like **commit**, **merge my branch**, **push**, **deploy** or
+**merge all branches and push**. Without “all branches” the scope is the agent’s own job.
+A question, a condition or an ambiguous branch list cannot authorize a project release. A preview
+shows the target, eligible branches and exclusions without changing them or granting access.
+Helpers, read-only agents and shared worktrees cannot coordinate releases.
+
+**Effective now** identifies the agent and job and explains any restrictions. Access is checked
+again before each operation. Provider tool changes take effect next turn. If an older persona
+blocked a saved grant, open **Agent instructions** and choose **Keep … off** to remove it or
+**Honor saved … permission** to use it. The grant stays blocked until that one-time choice.
+
+A busy owner can finish its work while the release waits. Conductor checks the registered
+worktree, branch head and file contents again. A branch with zero new commits can still have
+work to include. Automatic review uses file edits recorded through the provider. Unattributed
+edits, partial staging and changed contents stop publication. Review these files with the owner
+before making a new request. Ignored files and Conductor internals stay out of the commit.
+
+Open **Releases** on the project or follow the report link from the agent, Action or Needs You.
+Check the recorded target, checks, verified origin revision and separate deployment result.
+Closing an Action alone does not verify a release. Overlapping **When Done** steps use the same
+receipt. Other enabled automatic steps remain independent. If a check fails, fix the cause and
+use **Retry this release** when available. A changed owner, target or configuration needs a fresh
+review. After a conflict, inspect the local target for earlier merges before continuing.
 
 **Check deployment access.** In Guardrails, **Check deployment access** reads the
 current agent, job, project, permission source, destination, revision, every unmet
@@ -2380,8 +2399,8 @@ revisions and anything kept. There is no Commands row under the message box any 
 what it did to the live service: **Nothing was deployed** when it stopped before the deployment,
 **Deployed, but verification did not complete** when verification failed or was cut off, and that it
 **may have changed the live service** when the deployment itself did not finish. In the last two, check
-the live revision before you retry. A restart marks a running operation interrupted and never runs it
-again.
+the live revision before you retry. After a restart Conductor rechecks interrupted release work against its receipt and origin.
+It never repeats a deployment that may have started.
 
 One deployment runs per project at a time, by any agent or path, across restarts. From just before the
 deployment command starts until it is accounted for, the project's next deployment is refused, naming the

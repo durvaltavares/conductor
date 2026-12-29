@@ -11,6 +11,7 @@ import { modelAnswered } from '../alerts.js';
 import type { AgentBackend, ProviderModel, RunOpts, RunOutcome, RunnerScope } from '../backend.js';
 import { addSpendToday, finishRun, getAgent, setAgentSession, setAgentUsage, startRun } from '../store.js';
 import { toolLabel, toolSummary } from '../translate.js';
+import { beginEdit } from '../checkpoint.js';
 import { serveCodexGithub } from './codex-github.js';
 import { array, type CodexConnection, codexRuntime, type Json, object, string } from './codex-client.js';
 import { UsageCache } from '../usage-cache.js';
@@ -159,6 +160,7 @@ export class CodexBackend implements AgentBackend {
   readonly #db: Db;
   readonly #scope: RunnerScope;
   readonly #asks = new AbortController();
+  readonly #checkpoints = new Map<string, ReturnType<typeof beginEdit>>();
   readonly #items = new Map<string, { tool: string; input: Json }>();
   #client: CodexConnection | null = null;
   #threadId: string | null = null;
@@ -366,6 +368,7 @@ export class CodexBackend implements AgentBackend {
         call = { tool: 'Bash', input: { command: string(item.command) } };
       } else if (item.type === 'fileChange') {
         const paths = array(item.changes).map((change) => string(object(change).path)).filter(Boolean);
+        this.#checkpoints.set(toolUseId, beginEdit(this.#db, this.#scope, paths));
         call = { tool: 'Edit', input: { file_path: paths[0] ?? '', paths } };
       } else if (item.type === 'mcpToolCall') {
         call = { tool: `mcp__${string(item.server)}__${string(item.tool)}`, input: object(item.arguments) };
@@ -377,6 +380,9 @@ export class CodexBackend implements AgentBackend {
       if (!call) return;
       this.#items.delete(toolUseId);
       const ok = item.status === 'completed';
+      const capture = this.#checkpoints.get(toolUseId);
+      this.#checkpoints.delete(toolUseId);
+      if (ok && capture) void capture.then(save => save?.());
       this.#emit({ kind: 'tool_end', toolUseId, ok, summary: toolSummary(call.tool, item.aggregatedOutput ?? '', ok) });
     }
   }

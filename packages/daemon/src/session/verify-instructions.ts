@@ -12,8 +12,25 @@ import { patchSettings } from '../settings.js';
 import { actionCorrection, beginDelivery, refreshInstructions, resolveInstructions } from './instructions.js';
 import { DEFAULT_AUTONOMY, getAgent, insertAgent, insertJob, insertProject, setAgentAutonomy, setAgentSession } from './store.js';
 import { addActionGroup, addActionItem, assignActions, getActionItem } from './actions.js';
-import { releasePermitted } from './agent-commands.js';
+import { capabilityDenial, releasePermitted, migrateReleaseGrants } from './agent-commands.js';
 
+import { instructionScope, scopedRequest, directRelease } from './release-requests.js';
+import { toolsFor } from '../routes/helpers.js';
+
+const full = { scope: 'project', steps: ['commit','merge','push'] };
+assert.deepEqual(instructionScope('merge all branches, commit, push'), full);
+assert.deepEqual(instructionScope('commit, merge all branches and push'), full);
+assert.equal(instructionScope('do not push all branches'), null);
+assert.equal(instructionScope('merge all'), null);
+assert.equal(instructionScope('merge all branches or my branch'), null);
+assert.equal(scopedRequest(full).command, 'finalize-all');
+assert.equal(scopedRequest({steps:['deploy']}).push, false);
+assert.equal(scopedRequest({steps:['merge']}).request?.scope, 'job');
+assert.deepEqual(directRelease('/release finalize'), { command: 'finalize' });
+for (const invalid of [{ scope:'other' }, { agentId:'other' }, { steps: ['push','push'] }, { push:true }]) {
+  assert.throws(() => scopedRequest({ ...full, ...invalid }));
+}
+assert.match(JSON.stringify(toolsFor({ release:true }).find(t => t.name === 'command_finalize')), /project/);
 const dir = mkdtempSync(join(tmpdir(), 'instruction-test-'));
 const path = join(dir, 'old.db');
 process.env.CONDUCTOR_DB = path;
@@ -30,6 +47,25 @@ try {
     insertAgent(db, { id, jobId, projectId, role: 'builder', name: 'same', model: 'model', status: 'done',
       persona: 'developer', systemPrompt: 'launch copy', sdkSessionId: 'old-' + id, blockMode: null, dependsOn: [],
       costUsd: 0, inputTokens: 0, outputTokens: 0, autonomy: grant, ...(id === 'b' ? { provider: 'codex' } : {}) });
+  }
+  for (const id of ['a','b']) {
+    const agent = getAgent(db, id)!;
+    for (const key of ['commit', 'merge', 'push', 'deploy', 'cleanup'] as const) {
+      const only = { ...agent, autonomy: { ...agent.autonomy, allowGithub: key === 'push',
+        disallowedTools: key === 'push' ? [] : ['Bash(git push:*)'], release: { [key === 'merge' ? 'finalize' : key]: true as const } } };
+      for (const step of ['commit', 'merge', 'push', 'deploy', 'cleanup'] as const) {
+        assert.equal(!capabilityDenial(only, [step], false, db), step === key);
+      }
+      assert.ok(capabilityDenial(only, [key], true, db));
+    }
+    db.prepare("UPDATE agents SET persona='architect' WHERE id=?").run(id);
+    db.prepare('INSERT INTO release_review(agent_id,job_id) VALUES (?,?)').run(id,agent.jobId);
+    migrateReleaseGrants(db);
+    assert.match(capabilityDenial(agent, ['merge'], false, db)!, /Review previously blocked/);
+    db.prepare("UPDATE release_review SET operations='[]' WHERE agent_id=?").run(id);
+    assert.equal(capabilityDenial(agent, ['merge'], false, db), null);
+    assert.ok(capabilityDenial({ ...agent, autonomy: DEFAULT_AUTONOMY }, ['merge'], false, db));
+    db.prepare("UPDATE agents SET persona='developer' WHERE id=?").run(id);
   }
   const before = getAgent(db, 'a');
   db.prepare('DELETE FROM _migrations WHERE name=?').run(file);
@@ -103,7 +139,7 @@ try {
   setAgentAutonomy(db, 'b', { ...grant, allowGithub: true });
   const missing = beginDelivery(db, 'b', true);
   missing.github(false);
-  assert.equal(view('b').capabilities.commit?.availability, 'unavailable');
+  assert.equal(view('b').capabilities['GitHub tools']?.availability, 'unavailable');
   missing.end();
   assert.ok(!JSON.stringify(db.prepare('SELECT * FROM instruction_sync').all()).includes('private-'));
   const active = beginDelivery(db, 'a', true);

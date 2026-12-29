@@ -263,7 +263,7 @@ function writeEnterChoice(agentId: string, newline: boolean): void {
   writeSetting(ENTER_AGENTS_KEY, JSON.stringify(next));
 }
 
-export function Composer({ agent }: { agent: Agent }) {
+export function Composer({ agent, status }: { agent: Agent; status?: import('@conductor/shared').InstructionStatus }) {
   // Outlives the composer: switching to the terminal, another tab or a reload keeps it (Amendment 64).
   const [text, setText] = useDraft(`reply:${agent.id}`);
   const send = useCommand();
@@ -606,7 +606,7 @@ export function Composer({ agent }: { agent: Agent }) {
   const enableAll = async (): Promise<void> => {
     const patch = enableAllPatch(autonomy, guardPills, offered);
     setDraft({ ...autonomy, ...patch });
-    const ok = await policy.run('Enabling every guardrail', () => setAutonomy(agent.id, { autonomy: patch }),
+    const ok = await policy.run('Enabling standard guardrails', () => setAutonomy(agent.id, { autonomy: patch }),
       (r) => appliesSays('tools', agent.status === 'working', r.appliesTo));
     if (!ok) setDraft(null);
   };
@@ -710,7 +710,7 @@ export function Composer({ agent }: { agent: Agent }) {
           <button
             type="button"
             className={`ag-fold${open ? ' is-open' : ''}`}
-            aria-expanded={open}
+            id="release-guardrails" aria-expanded={open}
             onClick={toggleSettings}
             title={open ? 'Hide the guardrails, interaction, effort, model and budget' : 'Show the guardrails, interaction, effort, model and budget'}
           >
@@ -731,7 +731,7 @@ export function Composer({ agent }: { agent: Agent }) {
             type="button"
             className="ag-pill ag-allon"
             disabled={policy.busy || allGuardrails}
-            title="Enable all available grants without changing Interaction mode or When Done."
+            title="Enable standard controls. Production deployment, project-wide access, mode and When Done stay unchanged."
             onClick={() => void enableAll()}
           >
             ✓ enable all
@@ -758,7 +758,7 @@ export function Composer({ agent }: { agent: Agent }) {
               </button>
             );
           })}
-          {(claude || codex) && <GrantControls pill="ag-pill" busy={policy.busy} codex={codex}
+          {(claude || codex) && <GrantControls status={status} pill="ag-pill" busy={policy.busy} codex={codex}
             mode={autonomy.mode} focusMode={() => (modeRow.current?.querySelector<HTMLElement>('button[aria-pressed="true"]') ?? modeRow.current)?.focus()}
             github={offered.github} githubOn={autonomy.allowGithub === true} toggleGithub={toggleGithub}
             networkOn={autonomy.allowNetwork === true} toggleNetwork={() => {

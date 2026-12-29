@@ -2049,6 +2049,7 @@ export interface TrafficHistory {
 
 /** A description for one authenticated agent. Never an authorization token. */
 export interface InstructionStatus {
+  releaseReview?: string[];
   savedGrants: string[];
   agentId: string;
   jobId: string;
