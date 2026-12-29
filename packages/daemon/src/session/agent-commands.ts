@@ -2,6 +2,7 @@ import { mkdtemp, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { intent, managed } from './workflow.js';
 import { readyAction, assignedScope, attested, revisionProblems, savedEnvironment } from './environment.js';
 import type { DeployEligibility, EnvironmentGrant, Agent, AgentCommand, BranchInfo, CommandBranch, CommandPlan, CommandRun, Job } from '@conductor/shared';
 import { NO_ENVIRONMENT_GRANT, DEFAULT_DEPLOY_MINUTES, commandDeployment, deploymentKey, deployOutcome, isReadOnlyRole, PERSONAS_KEY, personaFor, personasFrom, PUSH_PERMISSION, RELEASE_PERMISSIONS, renamedPersona, reservationHolds, supportsAgentRelease, WRITE_TOOLS } from '@conductor/shared';
@@ -229,8 +230,12 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string): P
   const general = agent.autonomy.release?.deploy === true;
   // A read-only inspection of a pre-upgrade database must neither migrate it nor grant access.
   const available = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'environment_grants'").get();
-  const approved = available ? savedEnvironment(db, agentId) : null;
-  const candidate = await attested('inspect', agentId).catch(() => null);
+  const workflow = managed(agentId);
+  let approved = available ? savedEnvironment(db, agentId) : null;
+  if (workflow) {
+    try { approved = intent(db, agentId, except).scope; } catch { approved = null; }
+  }
+  const candidate = await attested('inspect', agentId, undefined, except, db).catch(() => null);
   const reasons: string[] = [];
   // Match the tool call, never echo its arguments, response or credentials.
   const denied = db.prepare(`SELECT s.seq, s.ts, s.agent_id, s.job_id FROM events s WHERE s.project_id = ? AND s.kind = 'tool_start'
@@ -255,7 +260,7 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string): P
   if (jobsForProject(db, project.id).some((j) => hasQueuedFinish(j.id))) reasons.push('An automatic When done workflow is running.');
   // The standard grant is the usual path (Action #38); an environment grant applies only once one is saved
   // or offered, and then only to an agent without the standard grant. Every unmet condition is listed.
-  if (!approved && !other && (general || !candidate)) {
+  if (!workflow && !approved && !other && (general || !candidate)) {
     eligibility.source = general ? 'general' : 'none';
     const missing = releasePermitted(agent, 'deploy');
     if (missing) reasons.push(missing);
@@ -283,7 +288,7 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string): P
   if (approved && !isDeepStrictEqual(approved, candidate)) reasons.push('The approved target, identity, operations or revisions cannot be confirmed.');
   if (scope) {
     if (!assignedScope(db, agent, scope)) reasons.push('The project, agent, job or Action assignment changed.');
-    reasons.push(...await revisionProblems(project, scope));
+    reasons.push(...await revisionProblems(project, scope, workflow));
   }
   const why = permitted(db, agent, 'deploy', false, { release: true, environment: true });
   if (why) reasons.push(why);
@@ -314,7 +319,7 @@ async function runEnvironment(db: Db, scope: EnvironmentGrant, run: CommandRun, 
     validate();
     const agent = getAgent(db, scope.agentId);
     if (eligibility.reasons.length || !isDeepStrictEqual(eligibility.approved, scope) || !agent ||
-        !assignedScope(db, agent, scope) || !isDeepStrictEqual(savedEnvironment(db, agent.id), scope) ||
+        !assignedScope(db, agent, scope) || !isDeepStrictEqual(managed(agent.id) ? intent(db, agent.id, run.id).scope : savedEnvironment(db, agent.id), scope) ||
         agent.autonomy.release?.deploy || permitted(db, agent, 'deploy', false, { release: true, environment: true }) ||
         deploymentHeld(db, scope.projectId, run.id)) refuse('Environment grant, assignment, target or revisions changed. Stopped.');
     run.current = (operation === 'deploy' ? 'Deploying to ' : 'Verifying ') + scope.host + ' · ' + scope.instance + ' · ' + scope.region;
@@ -324,7 +329,7 @@ async function runEnvironment(db: Db, scope: EnvironmentGrant, run: CommandRun, 
       run.deployStarted = true;
     } else run.reservation!.phase = 'verifying';
     save();
-    await attested(operation, scope.agentId, scope, run.id);
+    await attested(operation, scope.agentId, scope, run.id, db, run.report);
     run.report.push(run.current + ' passed.');
     if (operation === 'deploy') run.deployed = true;
     else run.reservation = { ...run.reservation!, phase: 'settled', settled: 'completed' };

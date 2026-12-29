@@ -157,6 +157,10 @@ export async function verifyReservation(db: Db, id: string): Promise<CommandRun>
   const r = held?.run.reservation;
   if (!held || !r || !reservationHolds(r)) throw new BranchError(409, 'This deployment is already accounted for.');
   if (held.run.state === 'running') throw new BranchError(409, 'This deployment is still running. Wait for it to end.');
+  if (r.config.startsWith('environment:') && db.prepare('SELECT 1 FROM workflow_requests WHERE receipt = ?').get(id)) {
+    const { verifyWorkflow } = await import('./release-requests.js');
+    return verifyWorkflow(db, held.agentId, held.run);
+  }
   const config = commandDeployment(readSettings()[deploymentKey(held.projectId)]);
   if (!config || deployConfigPrint(config) !== r.config) {
     throw new BranchError(409, 'The deployment configuration changed since this ran, so it can’t be verified with the approved check. Check the live service yourself and release it.');

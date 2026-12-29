@@ -4,6 +4,9 @@ import type { Db } from '../db/index.js';
 import { eventLog } from '../eventlog.js';
 import { hub } from '../hub.js';
 import { BranchError } from '../workspace/branches.js';
+import { bindWorkflow, intent, managed } from './workflow.js';
+import { attested } from './environment.js';
+import { reserveProjectCommand } from './command-lock.js';
 import { getActionGroup, getActionItem, nextAction } from './actions.js';
 import { inspectDeploy, prepareAgentCommand, readCommand, releasePermitted, saveCommand, startAgentCommand, type PreparedCommand } from './agent-commands.js';
 import { alertsChanged } from './alerts.js';
@@ -112,6 +115,11 @@ function ready(prepared: PreparedCommand): void {
 export async function requestRelease(db: Db, agentId: string, requested: ReleaseRequest, trustedMessage?: string): Promise<CommandRun> {
   const agent = getAgent(db, agentId);
   if (!agent) return fail('No such agent.');
+  const workflow = managed(agentId) && requested.command.endsWith('deploy');
+  if (workflow) {
+    if (trustedMessage || requested.command !== 'deploy') return fail('Use command_deploy for an explicit owner request.');
+    trustedMessage = intent(db, agentId).message;
+  }
   const replayedMessage = () => trustedMessage
     ? db.prepare('SELECT receipt FROM release_messages WHERE agent_id = ? AND message_id = ?').get(agentId, trustedMessage)
     : undefined;
@@ -126,6 +134,7 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
     const e = direct.eligibility;
     return fail(`${e.agentName} (${e.agentId}) · ${e.projectName} (${e.projectId}) · ${e.jobId} · ${e.target ?? 'no target'} · ${e.revision ?? 'no revision'} · permission: ${DEPLOY_SOURCES[e.source]}. ${e.reasons.join(' ')}`);
   }
+  if (workflow && !direct?.prepared?.environment) return fail('Restricted workflow.dev service required.');
   const denied = direct?.prepared?.environment ? null : releasePermitted(agent, requested.command, requested.cleanupAfter, pushes);
   if (denied) return fail(denied);
   const current = nextAction(db, agentId, undefined, false);
@@ -170,6 +179,7 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
       .run(row.id, row.agent_id, row.job_id, row.project_id, row.action_id, row.action_number, row.action_revision,
         row.scope_hash, row.source, row.state, row.created_at);
     recordMessage(row.id);
+    if (workflow) bindWorkflow(db, agentId, trustedMessage!, row.id, prepared.environment!);
     db.exec('RELEASE release_request');
   } catch (error) {
     db.exec('ROLLBACK TO release_request; RELEASE release_request');
@@ -249,6 +259,44 @@ export function recoverReleaseRequests(db: Db): void {
     else if (row.state !== 'running') ended(db, row, run, 'interrupted', LEGACY_NOT_RUN);
     else ended(db, row, run, 'interrupted', 'Conductor restarted. Review the command report and request a new plan if needed.');
   }
+}
+
+/** The normal reservation follower may only verify a previously claimed run. */
+export async function verifyWorkflow(db: Db, agentId: string, run: CommandRun): Promise<CommandRun> {
+  const row = requestRow(db, run.id);
+  const scope = intent(db, agentId, run.id).scope;
+  const r = run.reservation;
+  if (!row || !scope || !r || row.agent_id !== agentId || row.action_id !== scope.actionId ||
+      r.config !== 'environment:' + scope.deployDigest + ':' + scope.verifyDigest ||
+      !run.deployStarted || run.plan.command !== 'deploy' || !['failed', 'interrupted'].includes(row.state)) {
+    return fail('Workflow receipt cannot be verified.');
+  }
+  const release = reserveProjectCommand(row.project_id, true);
+  if (!release) return fail('Another command is running.');
+  try {
+    const { eligibility } = await inspectDeploy(db, agentId, run.id);
+    validateAction(db, row);
+    if (eligibility.reasons.length || eligibility.source !== 'environment' ||
+        readCommand(db, agentId, run.id)?.reservation?.phase !== r.phase) return fail('Workflow scope changed.');
+    run.current = 'Verifying the interrupted workflow.dev run';
+    run.state = 'running';
+    r.phase = 'verifying';
+    update(db, row, run);
+    try {
+      await attested('verify', agentId, scope, run.id, db, run.report);
+      validateAction(db, row);
+      run.deployed = true;
+      run.reservation = { ...r, phase: 'settled', settled: 'verified' };
+      run.state = 'done';
+    } catch {
+      r.phase = 'uncertain';
+      run.state = 'failed';
+      run.report.push('Verification failed. Deployment remains held.');
+    }
+    run.current = null;
+    update(db, row, run, true);
+    return run;
+  } finally { release(); }
 }
 
 export function releaseReport(agentId: string, run: CommandRun): object {

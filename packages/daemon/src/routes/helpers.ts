@@ -59,7 +59,7 @@ const releaseTools = new Set<string>(RELEASE_TOOLS);
 
 const releaseDescriptions: Record<ReleaseTool, string> = {
   command_finalize: 'Merge your exclusive worktree into the integration target now, under "Allow Branch Merges by Agents". Set push (needs "Allow GitHub Push by Agents"), deploy or cleanup only when explicitly asked. Runs at once with no approval; a missing permission is a hard denial.',
-  command_deploy: 'Deploy and verify the current verified origin revision now, from project configuration, under "Allow Production Deployments by Agents". Runs at once with no approval.',
+  command_deploy: 'Deploy and verify the authorized revision now. Restricted targets use their scoped policy and exact release. General deployments require "Allow Production Deployments by Agents". Follow the receipt with command_status.',
   command_preview_cleanup: 'Preview which of your work can be safely cleaned up. This is read-only and gives no consent to clean up.',
   command_safe_cleanup: 'Safely clean up your exclusively owned, integrated worktree now, under "Allow Safe Cleanup by Agents". Runs at once with no approval.',
   command_status: 'Read your latest scoped command report, or one by receipt id. Set wait to follow a running one until it ends or the call must answer.',
