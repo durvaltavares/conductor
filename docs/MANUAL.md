@@ -489,6 +489,71 @@ form shows the saved settings for this agent and job. The next run uses them.
 **Cancel** discards the draft. If settings changed elsewhere, reload and review the
 latest values before trying again.
 
+### Agent instructions and permissions
+
+On the Agent screen, select the status beside a Claude or Codex agent’s name. You can
+also focus it with Tab and press Enter. Escape closes the details.
+
+| Status | Meaning |
+|---|---|
+| **Synced** (green) | The provider confirmed the current revision in this conversation. |
+| **Pending refresh** (yellow) | The agent has new instructions, a queued refresh or no confirmed delivery yet. |
+| **Out of sync** (red) | Conductor could not confirm delivery. Check the connection and provider login, then retry. |
+
+The details show the current revision, the last confirmed revision and time, and which
+settings changed. An older agent starts pending. Upgrading keeps its grants and work.
+Conductor checks again at launch and resume, including wakes, helper runs and replies
+to parked requests. Changes during a turn can be reported with the next Action.
+The next run rebuilds the provider configuration. A refresh never interrupts a deployment.
+
+**Refresh Agent Instructions** queues the current settings for the next run.
+**Refresh All Agents** previews the Claude and Codex agents in the current project,
+including their jobs. Review the count and names before confirming. A failed row can
+be retried separately. Neither button sends a message, starts a paid turn, wakes a
+paused agent or runs When Done. After a failed delivery, queue a refresh and check
+the status again when you next have work for the agent. Check the command report
+before retrying an earlier operation.
+
+**Saved grants** show the switches you set. **Effective permissions** also account
+for the role, helper restrictions, provider and scope. A configured tool may be
+unavailable in a running session. A pending tool change takes effect when the provider
+starts its next run. **Synced** confirms instruction delivery only. For example, an
+agent with a deployment grant still needs a configured target and verification.
+An environment grant applies only to its assigned Action and approved revisions.
+The daemon checks current access again before protected operations. A previous
+approval or denial in the conversation cannot grant access.
+
+Claude and Codex can call `get_current_permissions` without arguments. It reads
+the same status and prerequisites for the calling agent. It cannot claim an Action
+or run a command. Commit uses existing write and tool access. **When Done** lists
+automatic steps for the whole job, separately from commands you can request.
+
+### Applying a saved stack edit
+
+In Spawn, open a saved stack, edit its rows and save. **Future agents only** is
+the default. **All linked agents** includes matching stack and row IDs across
+projects. **Selected linked agents** lets you pick individual jobs and agents.
+Check each proposed role, persona, brief and model change. Local overrides are
+preserved. Any listed increase in access requires a separate checkbox for that
+agent. Unchecked increases skip the agent. A read-only agent cannot become a writer.
+
+Renaming keeps the links. Saving a new copy or recreating a deleted stack creates
+new IDs. Conductor assigns older templates stable IDs at startup for future launches. Use
+**Edit Agent** for older agents without a verified link. Names never establish
+membership. Existing dependencies, helper rosters and assignments stay in place.
+New dependencies and helper rosters apply on future launches. If a row is busy,
+stale or incompatible, review it after the turn ends and save again. Other rows
+can succeed independently. Updates to Conductor’s own rules apply with every choice.
+
+**Rolling back.** Restore the previous persona or local instructions in Settings
+or Edit Agent. To undo a stack edit, review the previous values for only the
+affected agents, keeping any access you revoked turned off. Queue refresh and
+verify the effective permissions on the next run. For a software rollback, stop
+new work first, let running deployments settle, and back up the current database
+and settings together. Check that the older build supports every restriction in
+use before restarting agents. Keep agents paused if it cannot enforce a restriction.
+Restoring old grants or replaying completed commands is unnecessary.
+
 **Setup and helpers.** Choose **setup** beside **reply** and **terminal** to
 change the agent's model and the model of each existing helper.
 **Future helpers** lets you edit the helper limit, add or remove permitted roles,

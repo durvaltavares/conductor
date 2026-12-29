@@ -390,6 +390,7 @@ export interface Autonomy {
 }
 
 export interface AgentSpec {
+  stackLink?: { stackId: string; rowId: string };
   /** Optional display name, independent of role and dependency wiring. */
   name?: string;
   role: AgentRole;
@@ -2044,4 +2045,58 @@ export interface TrafficHistory {
     tools: number;
     requests: number;
   }[];
+}
+
+/** A description for one authenticated agent. Never an authorization token. */
+export interface InstructionStatus {
+  savedGrants: string[];
+  agentId: string;
+  jobId: string;
+  projectId: string;
+  provider: string;
+  role: string;
+  current: string;
+  delivered: string | null;
+  deliveredAt: string | null;
+  state: 'synced' | 'pending' | 'failed';
+  changes: string[];
+  error: string | null;
+  whenDone: string[];
+  deployment: string;
+  active: boolean;
+  mode: Autonomy['mode'];
+  helperCap: number;
+  capabilities: Record<string, {
+    permission: 'allowed' | 'denied' | 'conditional' | 'unsupported';
+    tool: string;
+    availability: 'configured' | 'active' | 'unavailable' | 'pending';
+    reason: string;
+    requires: string;
+  }>;
+}
+
+export interface InstructionResult {
+  agentId: string;
+  jobId: string;
+  name: string;
+  status?: InstructionStatus;
+  error?: string;
+}
+
+export interface StackEditPreview {
+  agentId: string;
+  jobId: string;
+  project: string;
+  name: string;
+  revision: string;
+  changes: string[];
+  overrides: string[];
+  expansion: string[];
+  problem?: string;
+}
+
+export interface StackSelection {
+  agentId: string;
+  revision: string;
+  expand: boolean;
 }

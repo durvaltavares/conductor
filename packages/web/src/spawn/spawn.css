@@ -907,6 +907,18 @@
   font-size: var(--fs-sm);
 }
 
+.sp-stack-review {
+  width: min(640px, 95vw); max-height: 86dvh; margin: auto; padding: 20px;
+  border: 1px solid var(--line2); border-radius: 12px; background: var(--surf);
+  color: var(--ink); font: var(--fs-base)/1.5 var(--mono); overflow-wrap: anywhere;
+}
+.sp-stack-review::backdrop { background: color-mix(in srgb, var(--well) 70%, transparent); }
+.sp-stack-review label { display: block; margin: 6px 0; }
+.sp-stack-review fieldset { border: none; margin: 14px 0; padding: 0; min-width: 0; }
+.sp-stack-review section { padding: 10px; margin: 8px 0; background: var(--surf2); }
+.sp-stack-review p { color: var(--ink2); margin: 6px 0; }
+.sp-stack-review [role=alert] { color: var(--fail); }
+
 .sp-csave {
   display: flex;
   align-items: center;

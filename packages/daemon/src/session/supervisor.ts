@@ -1,4 +1,6 @@
-import { COMMAND_GUIDANCE_KEY, COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE, supportsAgentRelease } from '@conductor/shared';
+import { actionCorrection, beginDelivery, currentPersona, instructionNotice, resolveInstructions } from './instructions.js';
+import { linkMember } from './stack-sync.js';
+import { supportsAgentRelease } from '@conductor/shared';
 import { commandAgentWaiting, projectCommand, projectCommandDeploys, type CommandWait } from './command-lock.js';
 /**
  * Supervisor — who runs, when, and with what rope.
@@ -21,7 +23,7 @@ import { commandAgentWaiting, projectCommand, projectCommandDeploys, type Comman
  */
 
 import { onSettingsChanged, readSettings } from '../settings.js';
-import { BUILT_IN_PERSONAS, PERSONAS_KEY, branchTargetKey, isModelWaitNote, jobWhenDone, personaFor, personasFrom, renamedPersona, stepsOn } from '@conductor/shared';
+import { branchTargetKey, isModelWaitNote, jobWhenDone, stepsOn } from '@conductor/shared';
 import { branchExists, git, listWorktrees, repoRoot } from '../workspace/git.js';
 import { canonicalRoot } from '../workspace/paths.js';
 import { resolveTarget } from '../workspace/branches.js';
@@ -84,7 +86,6 @@ import { workspace } from '../workspace/service.js';
 import { terminals } from '../terminal/service.js';
 import { LaunchBranchError } from '../workspace/worktree.js';
 import { alertsChanged, budgetChanged } from './alerts.js';
-import { skillsProblem, systemPromptProblem } from './persona.js';
 import {
   handOffLine,
   handoffCap,
@@ -95,7 +96,6 @@ import {
   orchestratorSection,
   pipelineHelperBrief,
   pipelineReportClosing,
-  pipelineSection,
   stackLine,
   turnsFromEvents,
   wakeMessage,
@@ -113,7 +113,6 @@ import { onOutageResume, outages, type ResumeAnswer } from './outage.js';
 import {
   agentsForJob,
   agentsThatSpentOn,
-  DEFAULT_AUTONOMY,
   spendFigures,
   defaultBranchIsSet,
   deleteAgent,
@@ -127,10 +126,8 @@ import {
   getProjectByPath,
   addProjectDir,
   removeProjectDir,
-  projectDirs,
   insertAgent,
   getAgentPersona,
-  localInstructions,
   getAgentProvider,
   insertJob,
   insertProject,
@@ -233,21 +230,7 @@ function agentRow(
   };
 }
 
-/**
- * A stored persona as it is now (Amendment 178): the prompt and skills of the persona with the
- * row's id in Settings — or its successor's, for a built-in that was renamed — built-ins
- * included, or the row's launch copy when there is none: it was deleted, or what Settings has
- * is over the limits a launch spec is held to (Amendment 68), which a direct PATCH of the
- * setting can get past. Only the prompt and skills: the agent's model and autonomy are its own.
- * Read at each run and not written back, so the row keeps the copy to fall back to.
- */
-export function currentPersona(p: AgentPersona): AgentPersona {
-  if (!p.persona) return p;
-  const now = personaFor(personasFrom(readSettings()[PERSONAS_KEY] ?? null), renamedPersona(p.persona));
-  if (!now || systemPromptProblem(now.systemPrompt) || skillsProblem(now.skills)) return p;
-  const skills = [...new Set(now.skills.map((s) => s.trim()).filter((s) => s !== ''))];
-  return { persona: p.persona, systemPrompt: now.systemPrompt.trim() || null, skills: skills.length ? skills : null };
-}
+export { currentPersona } from './instructions.js';
 
 /**
  * Why an agent waiting on a stopped one is paused (Amendment 88). It doesn't start by
@@ -778,15 +761,6 @@ export class Supervisor implements AgentControl {
   }
 
   /**
-   * What an agent can reach besides its worktree: the project's other directories that
-   * are still there. One that has gone is left out rather than failing the run — the
-   * agent can still do the work that doesn't need it.
-   */
-  #reachable(projectId: string, worktreePath: string): string[] {
-    return projectDirs(this.#db, projectId).filter((d) => d !== worktreePath && existsSync(d));
-  }
-
-  /**
    * Remove a project from Conductor. **Deletes bookkeeping; touches no files.**
    *
    * The whole feature is that boundary, so it is worth being explicit about both
@@ -957,6 +931,7 @@ export class Supervisor implements AgentControl {
 
       agents.push(insertAgent(this.#db, agentRow(spec, { id, jobId, projectId: project.id, dependsOn },
         spec === lead ? job.name : memberName(job.name, spec.role))));
+      if (spec.stackLink) linkMember(this.#db, agents.at(-1)!, spec.stackLink);
     }
 
     eventLog().emit(
@@ -1176,35 +1151,29 @@ export class Supervisor implements AgentControl {
     this.#pushEntities({ agents: [getAgent(this.#db, agentId)!] });
   }
 
-  #personaScope(agent: Agent, job: Job, resuming: boolean): { systemPrompt?: string; skills?: string[] } {
-    const inherited = currentPersona(getAgentPersona(this.#db, agent.id));
-    const local = localInstructions(this.#db, agent.id);
-    const persona = { ...inherited, systemPrompt: local.instructions ?? inherited.systemPrompt, skills: local.skills ?? inherited.skills };
-    const roles = this.#rolesScope(agent).roles;
-    const helperCap = agent.helperCap ?? 0;
-    const pipeline = roles?.length && helperCap > 0 ? pipelineSection(agent.role, helperCap, roles, SEND_BACKS_MAX) : null;
-    const defaultArchitect = persona.persona === 'architect' && persona.systemPrompt === personaFor(BUILT_IN_PERSONAS, 'architect')?.systemPrompt;
-    const personaPrompt = pipeline && defaultArchitect ? null : persona.systemPrompt;
-    const push = job.isolation === 'worktree' && jobWhenDone(agentsForJob(this.#db, job.id)).push;
-    const systemPrompt = [
-      pipeline,
-      COMMAND_SAFETY,
-      `Command guidance within those rules: ${readSettings()[COMMAND_GUIDANCE_KEY]?.trim().slice(0, 2000) || DEFAULT_COMMAND_GUIDANCE}`,
-      local.roleEdited && `Your role is ${agent.role}.`,
-      personaPrompt && (pipeline ? `Apply the following persona guidance where it supports the orchestration instructions above.\n\n${personaPrompt}` : personaPrompt),
-      !pipeline && resuming && helperCap > 0 && orchestratorSection(agent.role, helperCap, getHelperModel(this.#db, agent.id)),
-      push && 'When done → push is enabled for this job. Conductor will push to origin after the whole job finishes ' +
-        'and any earlier enabled steps succeed. Leave the push to Conductor and finish your turn without calling ' +
-        'github_push or git push. The GitHub push tool defers to the configured finish workflow.',
-    ].filter(Boolean).join('\n\n');
-    return {
-      ...(systemPrompt ? { systemPrompt } : {}),
-      ...(persona.skills?.length ? { skills: persona.skills } : {}),
-    };
+  #delivery = new Map<string, ReturnType<typeof beginDelivery>>();
+
+  #runner(agentId: string, resuming: boolean) {
+    const provider = getAgentProvider(this.#db, agentId);
+    const delivery = supportsAgentRelease(provider) ? beginDelivery(this.#db, agentId, resuming) : null;
+    if (delivery) this.#delivery.set(agentId, delivery);
+    const { agent, job, extraDirs, handOff, roles, systemPrompt, skills, status } =
+      delivery ?? resolveInstructions(this.#db, agentId, resuming);
+    return createBackend(provider, this.#db, {
+      agentId, jobId: job.id, projectId: agent.projectId, worktreePath: job.worktreePath,
+      extraDirs, handOff, helperCap: status.helperCap, ...(roles.length ? { roles } : {}),
+      actions: true, release: supportsAgentRelease(provider),
+      model: agent.model, autonomy: agent.autonomy, spentUsd: agent.costUsd,
+      systemPrompt, ...(skills?.length ? { skills } : {}),
+      ...(delivery ? { instructions: {
+        notice: instructionNotice(status), accept: delivery.accept, github: delivery.github, tools: delivery.tools,
+      } } : {}),
+    });
   }
 
-  #autonomyFor(agentId: string): Autonomy {
-    return getAgent(this.#db, agentId)?.autonomy ?? DEFAULT_AUTONOMY;
+  #endDelivery(id: string) {
+    this.#delivery.get(id)?.end();
+    this.#delivery.delete(id);
   }
 
   /**
@@ -1302,24 +1271,7 @@ export class Supervisor implements AgentControl {
 
       // On the engine it was spawned on, which never changes: its session id is that
       // engine's, and no other's (Amendment 74).
-      const runner = createBackend(getAgentProvider(this.#db, agentId), this.#db, {
-        agentId,
-        jobId: agent.jobId,
-        projectId: agent.projectId,
-        worktreePath: job.worktreePath,
-        extraDirs: this.#reachable(agent.projectId, job.worktreePath),
-        helperCap: agent.helperCap ?? 0,
-        handOff: this.#hasWaiters(agent),
-        ...this.#rolesScope(agent),
-        // The Actions tools: every agent's (Amendment 225).
-        actions: true,
-        release: supportsAgentRelease(agent.provider),
-        model: agent.model,
-        autonomy: this.#autonomyFor(agentId),
-        spentUsd: agent.costUsd,
-        // Its persona as it is now in Settings, its launch copy if that's gone (Amendment 178).
-        ...this.#personaScope(agent, job, resumeFrom != null),
-      });
+      const runner = this.#runner(agentId, resumeFrom != null);
       this.#runners.set(agentId, runner);
 
       const resuming = resumeFrom !== undefined && resumeFrom !== null;
@@ -1346,6 +1298,7 @@ export class Supervisor implements AgentControl {
       this.#active.delete(agentId);
       this.#pushSlots();
       this.#runners.delete(agentId);
+      this.#endDelivery(agentId);
     }
 
     // Counted for the Metrics tab (Amendment 122); whether it failed is `#settle`'s to say.
@@ -1929,7 +1882,7 @@ export class Supervisor implements AgentControl {
     const heading = number === undefined ? '' : `Action #${number}\n\n`;
     const text = `${heading}${instruction}\n\n${ACTION_DECISION_INSTRUCTIONS}`;
     try {
-      this.sendMessage(agentId, text, true);
+      this.sendMessage(agentId, text + actionCorrection(this.#db, agentId), true);
       return 'sent';
     } catch (err) {
       if (!/cannot receive messages yet/.test(thrown(err))) throw err;
@@ -3182,24 +3135,7 @@ export class Supervisor implements AgentControl {
 
       // On the engine it was spawned on, which never changes: its session id is that
       // engine's, and no other's (Amendment 74).
-      const runner = createBackend(getAgentProvider(this.#db, agentId), this.#db, {
-        agentId,
-        jobId: agent.jobId,
-        projectId: agent.projectId,
-        worktreePath: job.worktreePath,
-        extraDirs: this.#reachable(agent.projectId, job.worktreePath),
-        helperCap: agent.helperCap ?? 0,
-        handOff: this.#hasWaiters(agent),
-        ...this.#rolesScope(agent),
-        // The Actions tools: every agent's (Amendment 225).
-        actions: true,
-        release: supportsAgentRelease(agent.provider),
-        model: agent.model,
-        autonomy: this.#autonomyFor(agentId),
-        spentUsd: agent.costUsd,
-        // Its persona as it is now in Settings, its launch copy if that's gone (Amendment 178).
-        ...this.#personaScope(agent, job, resume !== null),
-      });
+      const runner = this.#runner(agentId, resume !== null);
       this.#runners.set(agentId, runner);
 
       this.#noteActionPrompt(agentId, prompt, synthetic);
@@ -3224,6 +3160,7 @@ export class Supervisor implements AgentControl {
       this.#active.delete(agentId);
       this.#pushSlots();
       this.#runners.delete(agentId);
+      this.#endDelivery(agentId);
     }
     recordRunEnd(this.#db, agentId, Date.now() - began);
     this.#settle(agentId, outcome);
@@ -3648,6 +3585,7 @@ export class Supervisor implements AgentControl {
     if (runner) {
       await runner.stop();
       this.#runners.delete(agentId);
+      this.#endDelivery(agentId);
     }
     this.#active.delete(agentId);
     this.#pushSlots();

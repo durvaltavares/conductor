@@ -41,6 +41,7 @@ import { ActionLookup, Transcript, buildTranscript, replyKeys, replyStates, star
 import { ReadAllButton, toTick } from './readall.js';
 import { Composer } from './composer.js';
 import { EditAgent } from './EditAgent.js';
+import { InstructionSync, SyncLabel, useInstructionRows } from './InstructionSync.js';
 import { AgentSetup } from './AgentSetup.js';
 import { HelperLock, lockedBy } from './HelperLock.js';
 import { projClass, projectColors } from '../lib/projectColor.js';
@@ -735,6 +736,7 @@ export function AgentScreen() {
 
   // Its name, as the navigator and its tab show it (Amendment 232); before the return for no agent, as a hook.
   const label = useAgentLabel(agent);
+  const sync = useInstructionRows(agent);
   // An Actions step in the transcript unfolds to the whole Action (Action #9): found by its # in this agent's project.
   const actionLookup = useMemo(() => {
     const groups = projects.find((p) => p.id === agent?.projectId)?.actions ?? [];
@@ -824,6 +826,7 @@ export function AgentScreen() {
                 {/* Who made its model (Amendment 208). */}
                 <SourceMark agent={agents.find((a) => a.id === t.id)} />
                 {t.label}
+                {sync.rows.filter(r => r.agentId === t.id).map(r => <SyncLabel key={r.agentId} row={r} />)}
                 {/* The orchestrator of an orchestrated stack (Amendment 128). */}
                 {t.orchestrator && <OrchestratorMark short />}
                 {/* Filled, the same look as the status Tag (Amendment 94); working
@@ -868,6 +871,8 @@ export function AgentScreen() {
             <i>/</i>
             <b title={label !== agent.role ? `${label} · ${agent.role}` : undefined}>{label}</b>
           </button>
+          {(!agent.provider || agent.provider === 'claude' || agent.provider === 'codex') &&
+            <InstructionSync key={'sync-' + agent.id} agent={agent} project={project?.name ?? agent.projectId} data={sync} />}
           <EditAgent key={agent.id} agent={agent} />
           <Dot status={shown} />
           <Tag tone={key}>

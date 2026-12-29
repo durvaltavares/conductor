@@ -213,8 +213,11 @@ export class CodexBackend implements AgentBackend {
           this.#emit({ kind: 'text', text: `GitHub tools are unavailable: ${errorLine(err)}` });
         }
       }
+      scope.instructions?.github(!!github);
       const instructions = [
         scope.systemPrompt,
+        scope.instructions?.notice,
+        scope.autonomy.allowGithub && !github && 'GitHub tools are unavailable in this session. Check the repository configuration.',
         scope.actions && TURN_OUTCOME_INSTRUCTIONS,
         github ? 'Use the conductor_github tools for GitHub operations. The tools act on this job’s repository with its configured credentials.' : null,
       ].filter(Boolean).join('\n\n');
@@ -279,6 +282,7 @@ export class CodexBackend implements AgentBackend {
       });
       this.#turnId ??= string(object(started.turn).id) || null;
       if (!this.#turnId) throw new Error('Codex returned no turn ID.');
+      scope.instructions?.accept(threadId);
       opts.onPromptAccepted?.();
       if (this.#stopping) await this.#interruptTurn();
       const result = await ended;
@@ -412,7 +416,9 @@ export class CodexBackend implements AgentBackend {
     // A file change outside the sandbox is approved once; only a command earns a rule.
     const suggestions = shell ? codexSuggestions(command, params.proposedExecpolicyAmendment) : [];
     const result = await this.#ask(shell ? 'Bash' : 'Edit', itemId, input, string(params.cwd), undefined, suggestions);
-    const allowed = result.behavior === 'allow' && !Object.keys(result.updatedInput ?? {}).length && !this.#stopping;
+    const latest = getAgent(this.#db, this.agentId);
+    const allowed = !!latest && latest.autonomy.mode === this.#scope.autonomy.mode &&
+      latest.autonomy.allowNetwork === this.#scope.autonomy.allowNetwork && result.behavior === 'allow' && !Object.keys(result.updatedInput ?? {}).length && !this.#stopping;
     client.reply(id, { decision: allowed ? 'accept' : 'decline' });
   }
 

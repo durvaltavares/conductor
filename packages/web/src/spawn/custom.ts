@@ -26,6 +26,7 @@ import { removeRow } from './order.js';
 import { personaFor, renamedPersona, type Persona } from './personas.js';
 
 export interface CustomRole {
+  rowId?: string;
   role: AgentRole;
   brief: string;
   dependsOnRoles: AgentRole[];
@@ -43,6 +44,7 @@ export interface CustomRole {
 }
 
 export interface SavedSetup {
+  stackId?: string;
   name: string;
   roles: CustomRole[];
   /** Exact model ids picked per role when it was saved. */
@@ -170,6 +172,7 @@ export function toPreset(id: string, label: string, roles: CustomRole[], persona
       const brief = r.brief.trim() || p?.brief.trim() || '';
       return {
         role: r.role,
+        ...(r.rowId ? { rowId: r.rowId } : {}),
         model: p && TIERS.includes(p.model) ? (p.model as ModelTier) : 'sonnet',
         does: r.brief.trim()
           ? shorten(r.brief.trim(), 60)
@@ -242,6 +245,7 @@ export function parseSetups(raw: string | null): SavedSetup[] {
           if (orch) orchestrator = true;
           return {
             role: r.role,
+            ...(typeof r.rowId === 'string' ? { rowId: r.rowId } : {}),
             brief: typeof r.brief === 'string' ? r.brief : '',
             dependsOnRoles: Array.isArray(r.dependsOnRoles) ? r.dependsOnRoles.filter((d): d is string => typeof d === 'string') : [],
             // By id, so the persona as it is now is what the setup gets (Amendment 68).
@@ -261,7 +265,7 @@ export function parseSetups(raw: string | null): SavedSetup[] {
       }
       // The list only beside a row that orchestrates, so an older setup is read as it was (Amendment 142).
       const listed = orchestrator && Array.isArray(s.listed) ? parseListed(s.listed) : null;
-      if (!out.some((o) => o.name === s.name)) out.push({ name: s.name.trim(), roles, models, ...(Object.keys(codexModels).length ? { codexModels } : {}), ...(listed ? { listed } : {}) });
+      if (!out.some((o) => o.name === s.name)) out.push({ name: s.name.trim(), ...(typeof s.stackId === 'string' ? { stackId: s.stackId } : {}), roles, models, ...(Object.keys(codexModels).length ? { codexModels } : {}), ...(listed ? { listed } : {}) });
     }
     return out;
   } catch {
@@ -321,4 +325,15 @@ export function renameSetup(saved: SavedSetup[], from: string, to: string): stri
 export function withoutSetup(saved: SavedSetup[], name: string): string | null {
   const rest = saved.filter((s) => s.name !== name);
   return rest.length > 0 ? JSON.stringify(rest) : null;
+}
+
+/** Only an opened stack can retain its identity. Save As always starts a new lineage. */
+export function identifySetup(proposed: SavedSetup, opened?: SavedSetup): SavedSetup {
+  const same = opened?.name === proposed.name && opened.stackId;
+  return {
+    ...proposed, stackId: same || crypto.randomUUID(),
+    roles: proposed.roles.map(row => ({
+      ...row, rowId: same && row.rowId && opened?.roles.some(old => old.rowId === row.rowId) ? row.rowId : crypto.randomUUID(),
+    })),
+  };
 }

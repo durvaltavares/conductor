@@ -192,6 +192,9 @@ test:
 	pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/workspace/verify.ts
 	pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/preview/verify.ts
 	pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/session/verify.ts
+	pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/session/verify-instructions.ts
+	pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/session/verify-stack-sync.ts
+	pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/session/verify-instruction-upgrade.ts
 	pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/workspace/verify-branches.ts
 	pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/workspace/verify-files-verbs.ts
 	pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/workspace/verify-methodology.ts

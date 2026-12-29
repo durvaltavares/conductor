@@ -4,10 +4,11 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { Db } from '../../db/index.js';
-import { jobWhenDone } from '@conductor/shared';
+import { jobWhenDone, readingAgent, personasFrom, PERSONAS_KEY } from '@conductor/shared';
 import { git, gitBoth } from '../../workspace/git.js';
 import type { RunnerScope } from '../backend.js';
-import { agentsForJob, getAgent, getJob, getProject } from '../store.js';
+import { readSettings } from '../../settings.js';
+import { agentsForJob, getAgentPersona, getAgent, getJob, getProject } from '../store.js';
 import { array, type Json, object, string } from './codex-client.js';
 
 const exec = promisify(execFile);
@@ -102,15 +103,18 @@ export async function serveCodexGithub(db: Db, scope: RunnerScope) {
       ghEnvs.set(key, login);
     }
     const env = await login;
-    signal.throwIfAborted();
+    allowed(signal, args[1] === 'create');
     const { stdout } = await exec('gh', args, { cwd, env, timeout: timeoutMs, maxBuffer: 256_000, signal })
       .catch((err: { stderr?: string }) => { throw new Error(err.stderr?.trim().slice(0, 600) || 'GitHub CLI did not complete the request.'); });
     return stdout.trim().slice(0, 16_000);
   };
 
-  const allowed = (signal: AbortSignal): void => {
+  const allowed = (signal: AbortSignal, write = false): void => {
     signal.throwIfAborted();
-    if (getAgent(db, scope.agentId)?.autonomy.allowGithub !== true) {
+    const agent = getAgent(db, scope.agentId);
+    if (!agent || agent.jobId !== scope.jobId || agent.projectId !== scope.projectId || !agent.autonomy.allowGithub ||
+        write && (agent.editReadOnly || agent.autonomy.mode === 'plan' ||
+          readingAgent(agent.role, getAgentPersona(db, agent.id).persona, personasFrom(readSettings()[PERSONAS_KEY] ?? null)))) {
       throw new Error('GitHub access is disabled for this agent.');
     }
   };
@@ -165,9 +169,11 @@ export async function serveCodexGithub(db: Db, scope: RunnerScope) {
     }
     allowed(signal);
     await verifyBranch();
+    allowed(signal, true);
     if (name === 'github_open_pull_request') return gh(args, signal, push);
     if (name === 'github_commit') await git(cwd, [...gitConfig, '--literal-pathspecs', 'add', '--', ...paths], cancellableGit);
     else args = ['push', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', '--', push!.url, `refs/heads/${branch}:refs/heads/${branch}`];
+    allowed(signal, true);
     const out = await gitBoth(cwd, [...gitConfig, ...args], cancellableGit);
     return [out.stdout.trim(), out.stderr.trim()].filter(Boolean).join('\n').slice(0, 8_000) || 'Done.';
   }

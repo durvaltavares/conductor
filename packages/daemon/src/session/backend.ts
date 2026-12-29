@@ -114,6 +114,12 @@ export interface RunnerScope {
    * resumed query starts from these options afresh.
    */
   systemPrompt?: string;
+  instructions?: {
+    notice: string;
+    accept(session: string): void;
+    github(available: boolean): void;
+    tools(names: string[]): void;
+  };
   skills?: string[];
 }
 

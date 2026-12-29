@@ -272,3 +272,8 @@ export function queueWhenDone(agentId: string, text: string): Promise<{ message:
 export function cancelScheduled(id: string): Promise<unknown> {
   return api(`/api/scheduled/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
+
+export function instructionResults(projectId: string, targets?: {agentId: string; jobId: string; current: string}[]) {
+  return api<import('@conductor/shared').InstructionResult[]>(`/api/projects/${encodeURIComponent(projectId)}/instructions`,
+    targets ? { method: 'POST', body: { targets } } : undefined);
+}
