@@ -58,7 +58,7 @@ const PERMISSIONS = 'get_current_permissions';
 const releaseTools = new Set<string>(RELEASE_TOOLS);
 
 const releaseDescriptions: Record<ReleaseTool, string> = {
-  command_finalize: 'Merge your exclusive worktree into the integration target now, under "Allow Branch Merges by Agents". Set push (needs "Allow GitHub Push by Agents"), deploy or cleanup only when explicitly asked. Runs at once with no approval; a missing permission is a hard denial.',
+  command_finalize: 'One scoped release. Set steps to exactly the requested operations. Default scope job means my branch. Only use project for an explicit all branches request. Preview lists the target, included and skipped branches without running. No second approval. Follow running or queued receipts with command_status.',
   command_deploy: 'Deploy and verify the authorized revision now. Restricted targets use their scoped policy and exact release. General deployments require "Allow Production Deployments by Agents". Follow the receipt with command_status.',
   command_preview_cleanup: 'Preview which of your work can be safely cleaned up. This is read-only and gives no consent to clean up.',
   command_safe_cleanup: 'Safely clean up your exclusively owned, integrated worktree now, under "Allow Safe Cleanup by Agents". Runs at once with no approval.',
@@ -329,7 +329,9 @@ export function toolsFor(access: ToolAccess): McpTool[] {
   }, ...RELEASE_TOOLS.map((name) => ({
     name, description: releaseDescriptions[name],
     inputSchema: { type: 'object', additionalProperties: false, properties:
-      name === 'command_finalize' ? { push: { type: 'boolean' }, deploy: { type: 'boolean' }, cleanup: { type: 'boolean' } }
+      name === 'command_finalize' ? { scope: { type: 'string', enum: ['job', 'project'] }, preview: { type: 'boolean' },
+        steps: { type: 'array', items: { type: 'string', enum: ['commit', 'merge', 'push', 'deploy', 'cleanup'] }, minItems: 1, uniqueItems: true },
+        push: { type: 'boolean' }, deploy: { type: 'boolean' }, cleanup: { type: 'boolean' } }
         : name === 'command_status' ? { id: { type: 'string' }, wait: { type: 'boolean' } } : {} },
   }))] : tools;
 }

@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { Db } from '../../db/index.js';
+import { capabilityDenial } from '../agent-commands.js';
 import { jobWhenDone, readingAgent, personasFrom, PERSONAS_KEY } from '@conductor/shared';
 import { git, gitBoth } from '../../workspace/git.js';
 import type { RunnerScope } from '../backend.js';
@@ -145,7 +146,7 @@ export async function serveCodexGithub(db: Db, scope: RunnerScope) {
       const message = boundedText(input.message, 'commit message', 2_000);
       paths = array(input.paths).map((path) => {
         const rel = relative(cwd, resolve(cwd, boundedText(path, 'file path', 1_000)));
-        if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || rel.split(sep).includes('.git')) {
+        if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || rel.split(sep).some(part => part === '.git' || part === '.conductor')) {
           throw new Error('Commit paths must name files or directories within the job worktree.');
         }
         return rel;
@@ -170,10 +171,18 @@ export async function serveCodexGithub(db: Db, scope: RunnerScope) {
     allowed(signal);
     await verifyBranch();
     allowed(signal, true);
+    if (name === 'github_commit' || name === 'github_push') {
+      const denied = capabilityDenial(getAgent(db, scope.agentId)!, [name === 'github_commit' ? 'commit' : 'push'], false, db);
+      if (denied) throw new Error(denied);
+    }
     if (name === 'github_open_pull_request') return gh(args, signal, push);
     if (name === 'github_commit') await git(cwd, [...gitConfig, '--literal-pathspecs', 'add', '--', ...paths], cancellableGit);
     else args = ['push', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', '--', push!.url, `refs/heads/${branch}:refs/heads/${branch}`];
     allowed(signal, true);
+    if (name === 'github_commit' || name === 'github_push') {
+      const denied = capabilityDenial(getAgent(db, scope.agentId)!, [name === 'github_commit' ? 'commit' : 'push'], false, db);
+      if (denied) throw new Error(denied);
+    }
     const out = await gitBoth(cwd, [...gitConfig, ...args], cancellableGit);
     return [out.stdout.trim(), out.stderr.trim()].filter(Boolean).join('\n').slice(0, 8_000) || 'Done.';
   }

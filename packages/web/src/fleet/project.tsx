@@ -15,6 +15,7 @@
 import { useScope } from '../shell/scope.js';
 import { PROJECTS_ALL_KEY, allOn, useNavOrderedProjects } from '../shell/navorder.js';
 import { useSetting, writeSetting } from '../lib/settings.js';
+import { ProjectReleases } from '../agent/ReleaseDetails.js';
 import { useEffect, useMemo, useState } from 'react';
 import type { Agent, AgentStatus, Alert, Job, PendingRequest, Project } from '@conductor/shared';
 import { rollupStatus } from '@conductor/shared';
@@ -550,6 +551,7 @@ export function ProjectScreen() {
 
           {/* The jobs that repeat here, saved from Spawn's repeat… (Amendment 211). */}
           <RepeatingList projectId={project.id} />
+          <ProjectReleases key={project.id} projectId={project.id} />
         </div>
       </div>
 

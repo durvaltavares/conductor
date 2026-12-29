@@ -15,15 +15,15 @@ import { GrantControls } from './GrantControls.js';
 import { releaseRestriction, workspaceNetwork } from './guardrails.js';
 import { useAgentLabel } from './label.js';
 
-export function EditAgent({ agent }: { agent: Agent }) {
+export function EditAgent({ agent, status }: { agent: Agent; status?: import('@conductor/shared').InstructionStatus }) {
   const [open, setOpen] = useState(false);
   return <>
     <button type="button" className="ag-pill" aria-haspopup="dialog" onClick={() => setOpen(true)}>Edit Agent</button>
-    {open && <Editor agent={agent} close={() => setOpen(false)} />}
+    {open && <Editor agent={agent} status={status} close={() => setOpen(false)} />}
   </>;
 }
 
-function Editor({ agent, close }: { agent: Agent; close: () => void }) {
+function Editor({ agent, close, status }: { agent: Agent; status?: import('@conductor/shared').InstructionStatus; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const label = useAgentLabel(agent);
   const [saved, setSaved] = useState<AgentEditSnapshot>();
@@ -117,7 +117,7 @@ function Editor({ agent, close }: { agent: Agent; close: () => void }) {
     const before = base.values;
     const summary = (v: AgentEdit) => {
       const policy = v.autonomy;
-      return [policy.mode, ...(codex ? [policy.allowGithub && 'GitHub', policy.allowNetwork && 'Shell network'] :
+      return [policy.mode, ...(codex ? [policy.allowGithub && 'Allow GitHub Push by Agents', policy.allowNetwork && 'Shell network'] :
         PILLS.filter((p) => p.on(policy)).map((p) => p.label)),
         ...Object.entries(RELEASE_PERMISSIONS).filter(([key]) => policy.release?.[key as keyof typeof RELEASE_PERMISSIONS]).map(([, label]) => label),
       ].filter(Boolean).join(' · ');
@@ -189,7 +189,7 @@ function Editor({ agent, close }: { agent: Agent; close: () => void }) {
           {!codex && PILLS.map((p) => <button key={p.id} className={'ag-pill' + (p.on(a) ? ' is-on' : '')} type="button" title={p.hint}
             aria-pressed={p.on(a)} disabled={p.id === 'bash' && a.disallowedTools.includes('Bash')}
             onClick={() => change(p.flip(a, !p.on(a)))}>{p.label}</button>)}
-          {(claude || codex) && <GrantControls pill="ag-pill" busy={reader} codex={codex} mode={a.mode} focusMode={() => mode.current?.focus()}
+          {(claude || codex) && <GrantControls status={status} pill="ag-pill" busy={reader} codex={codex} mode={a.mode} focusMode={() => mode.current?.focus()}
             github={!!caps.githubTools} githubOn={!!a.allowGithub} toggleGithub={() => change({ allowGithub: !a.allowGithub })}
             networkOn={!!a.allowNetwork} toggleNetwork={() => change({ allowNetwork: !a.allowNetwork })}
             ownsFolder={base.worktree} release={a.release} restriction={restriction} toggleRelease={(key) => {

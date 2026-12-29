@@ -8,7 +8,7 @@ import { NO_ENVIRONMENT_GRANT, AGENT_COMMANDS, type AgentCommand } from '@conduc
 import { openDb } from '../db/index.js';
 import { inspectDeploy, isExecuting, latestCommand, prepareAgentCommand, readCommand, recoverAgentCommands, startAgentCommand, type PreparedCommand } from '../session/agent-commands.js';
 import { followDeployments, releaseReservation, verifyReservation } from '../session/deploy-reservation.js';
-import { decideRelease, projectReleasePending, recoverReleaseRequests } from '../session/release-requests.js';
+import { retryRelease, decideRelease, projectReleasePending, recoverReleaseRequests } from '../session/release-requests.js';
 import { RELEASE_SCOPE_HEADER } from '../session/release-scope.js';
 import { BranchError } from '../workspace/branches.js';
 
@@ -98,6 +98,16 @@ export default async function agentCommandRoutes(app: FastifyInstance): Promise<
     const run = readCommand(db, agentId, id);
     return run ?? reply.code(404).send({ error: 'Command report unavailable.' });
   });
+  app.post<{ Params: { agentId: string; id: string } }>(`${base}/:id/retry`, async (req, reply) => {
+    if (req.headers[RELEASE_SCOPE_HEADER] !== undefined) return reply.code(403).send({ error:'Use the linked receipt to retry.' });
+    try { return await retryRelease(db, req.params.agentId, req.params.id); }
+    catch (error) { return reply.code(409).send({ error: error instanceof BranchError ? error.message : 'Check the saved release scope.' }); }
+  });
+  app.get<{ Params: { projectId: string } }>('/api/projects/:projectId/release-reports', async (req) =>
+    db.prepare(`SELECT r.id, r.agent_id AS agentId, r.job_id AS jobId, r.state, json_extract(c.result,'$.current') AS stage,
+      json_extract(c.result,'$.plan.requester.name') AS name FROM release_requests r JOIN agent_commands c ON c.id=r.id
+      WHERE r.project_id=? ORDER BY r.created_at DESC LIMIT 12`).all(req.params.projectId));
+
   // Accounting for a deployment whose outcome is unknown (Amendment 252): yours, from Needs You, never an agent's.
   app.post<{ Params: { id: string }; Body: { action?: unknown } }>('/api/deployments/:id/reconcile', async (req, reply) => {
     if (req.headers[RELEASE_SCOPE_HEADER] !== undefined) return reply.code(403).send({ error: 'Only you can account for a deployment, in Needs You.' });

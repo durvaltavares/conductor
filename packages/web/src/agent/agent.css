@@ -2827,3 +2827,17 @@ a.ag-files-p:focus-visible {
 .ag-sync-body dd { margin: 4px 0 10px; font-family: monospace; }
 .ag-sync-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .ag-sync-body button:focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }
+
+.ag-effective, .ag-releases { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.ag-effective { flex-basis: 100%; color: var(--ink2); }
+.ag-effective summary, .ag-releases summary { cursor: pointer; padding: 5px 0; }
+.ag-releases a { color: var(--live); text-decoration: underline; margin-right: 8px; }
+.ag-releases :is(button, a, summary):focus-visible, .ag-effective summary:focus-visible {
+  outline: 2px solid var(--live);
+  outline-offset: 2px;
+}
+.ag-releases code, .ag-releases li { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .ag-releases { max-height: 30vh; overflow: auto; }
+  .ag-releases button { width: 100%; }
+}

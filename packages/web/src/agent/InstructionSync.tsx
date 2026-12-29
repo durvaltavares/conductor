@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Agent, InstructionResult, InstructionStatus } from '@conductor/shared';
+import { api } from '../lib/feed.js';
 import { instructionResults } from './endpoints.js';
 
 const labels = { pending: 'Pending refresh', failed: 'Out of sync', synced: 'Synced' };
@@ -70,6 +71,16 @@ export function InstructionSync({ agent, project, data }: {
   const [error, setError] = useState('');
   const row = data.rows.find(r => r.agentId === agent.id && r.jobId === agent.jobId);
   const eligible = data.rows.filter(r => r.status && r.status.projectId === agent.projectId);
+  async function decide(operation: string, enable: boolean) {
+    setBusy(true);
+    try {
+      await api('/api/agents/' + encodeURIComponent(agent.id) + '/release-review', {
+        method: 'POST', body: { jobId: agent.jobId, operation, enable },
+      });
+      await data.load();
+    } catch { setError('Could not save permission. Reload the agent and retry.'); }
+    finally { setBusy(false); }
+  }
   async function queue(rows: InstructionResult[]) {
     if (busy) return;
     setBusy(true);
@@ -98,6 +109,13 @@ export function InstructionSync({ agent, project, data }: {
           <button className="ag-pill" disabled={busy || !row?.status} onClick={() => row && void queue([row])}>Refresh Agent Instructions</button>
           <button className="ag-pill" disabled={busy || !eligible.length} onClick={() => setPreview(eligible)}>Refresh All Agents</button>
         </div>
+        {row?.status?.releaseReview?.map(op => <fieldset key={op} disabled={busy}>
+          <legend>Review {op} · {agent.name || agent.role} · {agent.jobId}</legend>
+          <p>A previous persona restriction blocked this saved permission. Keeping it off removes the grant.
+            {op === 'push' && agent.provider === 'codex' && ' This also disables the Codex GitHub tools.'}</p>
+          <button type="button" onClick={() => void decide(op, false)}>Keep {op} off</button>
+          <button type="button" onClick={() => void decide(op, true)}>Honor saved {op} permission</button>
+        </fieldset>)}
         {preview && <section>
           <h3>{project} · {preview.length} Claude and Codex agents</h3>
           <ul>{preview.map(r => <li key={r.agentId}>{r.name} · {r.jobId} · {r.agentId}</li>)}</ul>

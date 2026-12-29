@@ -93,6 +93,8 @@ async function registerRoutes(app: FastifyInstance): Promise<void> {
   }
 }
 
+import { migrateReleaseGrants } from './session/agent-commands.js';
+
 export async function build(): Promise<FastifyInstance> {
   const app = Fastify({
     logger: { level: process.env.LOG_LEVEL ?? 'info' },
@@ -100,6 +102,7 @@ export async function build(): Promise<FastifyInstance> {
 
   const db = openDb();
   // Every project without a colour bar gets the one auto gives it, kept from now on (Amendment 210).
+  migrateReleaseGrants(db);
   pinProjectColors(db);
   initEventLog(db);
   initHub();

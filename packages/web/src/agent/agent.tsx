@@ -9,6 +9,7 @@ import { useAgentLabel, useAgentLabels } from './label.js';
 import { readSetting, useSetting, writeSetting } from '../lib/settings.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/feed.js';
+import { ReleaseDetails } from './ReleaseDetails.js';
 import { DEFAULT_DEPLOY_MINUTES, type Agent, type CommandRun, type Event } from '@conductor/shared';
 import { useAgent, useAgentEvents, useAgents, useJobs, useNeedsAlerts, usePending, useProjects } from '../lib/store.js';
 import { useNavParams } from '../lib/nav.js';
@@ -462,6 +463,7 @@ const DETAILS_KEY = 'conductor.agentDetails';
 /** Follow a running deployment or the specific receipt linked from a transcript or Action. */
 function DeploymentStatus({ agentId, receipt }: { agentId: string; receipt?: string }) {
   const [run, setRun] = useState<CommandRun | null>(null);
+  const [reload, setReload] = useState(0);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let stopped = false;
@@ -472,14 +474,15 @@ function DeploymentStatus({ agentId, receipt }: { agentId: string; receipt?: str
       if (stopped) return;
       setFailed(result === undefined);
       setRun(result ?? null);
-      if (!receipt || result?.state === 'running' || result === undefined) {
-        timer = setTimeout(refresh, result?.state === 'running' ? 2000 : 10000);
+      if (!receipt || result?.state === 'running' || result?.state === 'queued' || result === undefined) {
+        timer = setTimeout(refresh, result?.state === 'running' || result?.state === 'queued' ? 1500 : 6000);
       }
     };
     void refresh();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [agentId, receipt]);
+  }, [agentId, receipt, reload]);
   if (failed && receipt) return <div role="status">Could not load the command report.</div>;
+  if (run?.plan.request && run.plan.requester?.agentId === agentId) return <ReleaseDetails run={run} linked={!!receipt} refresh={() => setReload(n=>n+1)} />;
   if (!run || (!receipt && (!run.plan.destination || run.state !== 'running'))) return null;
   const check = run.check;
   const elapsed = check?.elapsedMs ?? (check && run.state === 'running' ? Date.now() - Date.parse(check.startedAt) : null);
@@ -737,6 +740,7 @@ export function AgentScreen() {
   // Its name, as the navigator and its tab show it (Amendment 232); before the return for no agent, as a hook.
   const label = useAgentLabel(agent);
   const sync = useInstructionRows(agent);
+  const instructionStatus = sync.rows.find(r => r.agentId === agent?.id && r.jobId === agent?.jobId)?.status ?? undefined;
   // An Actions step in the transcript unfolds to the whole Action (Action #9): found by its # in this agent's project.
   const actionLookup = useMemo(() => {
     const groups = projects.find((p) => p.id === agent?.projectId)?.actions ?? [];
@@ -873,7 +877,7 @@ export function AgentScreen() {
           </button>
           {(!agent.provider || agent.provider === 'claude' || agent.provider === 'codex') &&
             <InstructionSync key={'sync-' + agent.id} agent={agent} project={project?.name ?? agent.projectId} data={sync} />}
-          <EditAgent key={agent.id} agent={agent} />
+          <EditAgent key={agent.id} agent={agent} status={instructionStatus} />
           <Dot status={shown} />
           <Tag tone={key}>
             {asleep && agent.resumeAt ? pausedPill(agent) : STATUS_WORD[shown]}
@@ -1045,7 +1049,7 @@ export function AgentScreen() {
           {bottomTab === 'terminal' ? <TermPanel agent={agent} /> : bottomTab === 'setup' ? <AgentSetup key={agent.id} agent={agent} /> : lockOf ? (
             <HelperLock orchestrator={lockOf} onOpen={() => openAgent(lockOf)} onUnlock={() => setUnlocked(agent.id)} />
           ) : (
-            <Composer key={agent.id} agent={agent} />
+            <Composer key={agent.id} agent={agent} status={instructionStatus} />
           )}
         </div>
       </div>

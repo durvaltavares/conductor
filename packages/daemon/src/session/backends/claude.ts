@@ -25,6 +25,7 @@
  * agent; sending to a finished agent resumes its session instead.
  */
 
+import { beginEdit } from '../checkpoint.js';
 import { TURN_OUTCOME_INSTRUCTIONS } from '../turn-outcome.js';
 import { declinedHere, foregroundInput, withTurnEndLine } from '../background.js';
 import type { AgentBackend, RunOpts, RunOutcome, RunnerScope } from '../backend.js';
@@ -314,9 +315,11 @@ export class ClaudeBackend implements AgentBackend {
 
   // ── hooks ─────────────────────────────────────────────────────────────────
 
+  #checkpoints = new Map<string, () => void>();
+
   #revoked(tool: string, input: Record<string, unknown>) {
     const agent = getAgent(this.#db, this.agentId);
-    return !agent || toolRuleFor(agent.autonomy.disallowedTools, tool, input, 'deny') ||
+    return !agent || agent.jobId !== this.#scope.jobId || agent.projectId !== this.#scope.projectId || toolRuleFor(agent.autonomy.disallowedTools, tool, input, 'deny') ||
       (agent.autonomy.mode === 'plan' && this.#scope.autonomy.mode !== 'plan' && ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool));
   }
 
@@ -355,6 +358,11 @@ export class ClaudeBackend implements AgentBackend {
         };
       }
       // A background subagent would too, so it runs in the foreground (Amendment 133).
+      if (isWriteTool(tool)) {
+        const edit = fileEditFromTool(tool, toolInput, this.#scope.worktreePath);
+        const capture = edit && await beginEdit(this.#db, this.#scope, [edit.path]);
+        if (capture) this.#checkpoints.set(toolUseId, capture);
+      }
       const fg = foregroundInput(tool, toolInput);
 
       const verdict = arbiter().preToolUse({
@@ -428,6 +436,8 @@ export class ClaudeBackend implements AgentBackend {
 
       const response = input.tool_response;
       const ok = !looksLikeError(response);
+      if (ok) this.#checkpoints.get(toolUseId)?.();
+      this.#checkpoints.delete(toolUseId);
 
       this.#emit({
         kind: 'tool_end',

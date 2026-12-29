@@ -7,14 +7,20 @@ export type AgentCommand = (typeof AGENT_COMMANDS)[number];
  * agent's GitHub switch (Codex) or its git push guardrail (Claude), named `PUSH_PERMISSION`.
  */
 export const RELEASE_PERMISSIONS = {
+  commit: 'Allow Commit',
+  project: 'Allow Project-Wide Releases',
   finalize: 'Allow Branch Merges by Agents',
   deploy: 'Allow Production Deployments by Agents',
   cleanup: 'Allow Safe Cleanup by Agents',
 } as const;
+export const RELEASE_STEPS = ['commit', 'merge', 'push', 'deploy', 'cleanup'] as const;
+export type ReleaseStep = typeof RELEASE_STEPS[number];
 export type ReleasePermission = keyof typeof RELEASE_PERMISSIONS;
 export const PUSH_PERMISSION = 'Allow GitHub Push by Agents';
 /** What each grant permits, said on its control: on, it runs when you ask, with no further approval. */
 export const GRANT_HINTS: Record<ReleasePermission | 'push', string> = {
+  commit: 'Commit reviewed changes locally when you ask, with no further approval. Does not push.',
+  project: 'Coordinate eligible jobs in this project when you ask, with no further approval. Each step requires its own grant.',
   push: 'On, the agent may push to the project’s origin when you ask, with no further approval.',
   finalize: 'On, the agent may merge its branches into the integration target when you ask, with no further approval. It does not push, deploy or delete.',
   deploy: 'On, the agent may run the project’s configured deployment and verification when you ask, with no further approval.',
@@ -34,8 +40,23 @@ export const COMMAND_LABELS: Record<AgentCommand, string> = {
   'preview-cleanup': 'Preview cleanup',
 };
 
-export interface CommandBranch { name: string; path: string; head: string; jobId: string; stagedPaths?: string[] }
+export interface CommandBranch { name: string; path: string; head: string; jobId: string; ownerId?: string; stagedPaths?: string[] }
+export type ReleaseScope = 'job' | 'project';
+export interface ScopedRelease {
+  scope: ReleaseScope;
+  steps: ReleaseStep[];
+}
 export interface CommandPlan {
+  request?: ScopedRelease;
+  requester?: { agentId: string; jobId: string; projectId: string; name: string };
+  originBefore?: string;
+  waiting?: string[];
+  owners?: CommandBranch[];
+  configuration?: string;
+  instruction?: number;
+  checkpoints?: Record<string,string>;
+  automatic?: { jobId: string; sequence: number; steps: string[] }[];
+
   command: AgentCommand;
   target: string;
   targetHead: string;
@@ -51,6 +72,15 @@ export interface CommandPlan {
   push?: boolean;
 }
 export interface CommandRun {
+  progress?: {
+    commits: Record<string,string>;
+    merges: Record<string,string>;
+    target: string;
+    tested?: string;
+    verified?: string;
+    cleaned: string[];
+    retries: number;
+  };
   id: string;
   plan: CommandPlan;
   state: 'awaiting_approval' | 'queued' | 'running' | 'done' | 'failed' | 'interrupted';
@@ -101,7 +131,7 @@ export function deployOutcome(run: Pick<CommandRun, 'state' | 'deployStarted' | 
 }
 
 export const COMMAND_GUIDANCE_KEY = 'conductor.agentCommandGuidance';
-export const COMMAND_SAFETY = 'When the user explicitly asks you to merge, push, deploy or clean up, use Conductor’s command_finalize (merge; set push, deploy or cleanup only when asked), command_deploy, command_safe_cleanup and command_preview_cleanup tools. They run at once under the permissions the user gave you, with no approval to wait for, and return the result; if a result says running, follow it with command_status and wait. A missing permission is a hard denial: name it and stop. Request only the steps the user asked for; a preview grants nothing. Never use shell or Git tools to bypass these tools or to delete branches or worktrees.';
+export const COMMAND_SAFETY = 'For an explicit release use command_finalize once with steps containing exactly the requested commit, merge, push, deploy and cleanup operations. Use scope job for my branch (default), project only for an explicit all branches instruction. Preview with preview=true if useful. Never infer push from merge or deployment. For a standalone deploy or cleanup use command_deploy, command_safe_cleanup and command_preview_cleanup tools. They run at once under the permissions the user gave you, with no approval to wait for, and return the result; if a result says running, follow it with command_status and wait. A missing permission is a hard denial: name it and stop. Request only the steps the user asked for; a preview grants nothing. Never use shell or Git tools to bypass these tools or to delete branches or worktrees.';
 export const DEFAULT_COMMAND_GUIDANCE = 'Check Preview cleanup and review the target, skipped branches and final report before taking any further action.';
 export const deploymentKey = (projectId: string) => `conductor.deployment.${projectId}`;
 

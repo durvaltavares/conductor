@@ -846,12 +846,12 @@ function SpawnForm() {
   const available = (id: string) => (!readersOnly || id === 'network') && (claude || id !== 'allowWrite');
   const everyOn = (codex ? (!caps.githubTools || allowGithub) && (!network || allowNetwork)
     : PILLS.every((p) => !available(p.id) || pills[p.id] === true)) &&
-    (!releaseOn || (release.finalize === true && release.deploy === true && release.cleanup === true));
+    (!releaseOn || (release.finalize === true && release.commit === true && release.cleanup === true));
   const enableAll = (): void => {
     if (!codex) setPills((prev) => withEveryPill(prev, available));
     if (network) setAllowNetwork(true);
     if (codex && caps.githubTools) setAllowGithub(true);
-    if (releaseOn) setRelease({ finalize: true, deploy: true, cleanup: true });
+    if (releaseOn) setRelease(prev => ({ ...prev, commit: true, finalize: true, cleanup: true }));
   };
 
   return (
@@ -1593,7 +1593,7 @@ function SpawnForm() {
             type="button"
             className="sp-pill sp-allon"
             disabled={everyOn}
-            title="Enable all available grants without changing Interaction mode or When Done."
+            title="Enable standard controls. Production deployment, project-wide access, mode and When Done stay unchanged."
             onClick={enableAll}
           >
             ✓ enable all

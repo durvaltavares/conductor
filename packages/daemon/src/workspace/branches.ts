@@ -20,6 +20,7 @@
  */
 
 import { execFile } from 'node:child_process';
+import { internal } from '../session/checkpoint.js';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import type {
@@ -1068,9 +1069,12 @@ async function act(
       if (!message) throw new BranchError(400, 'a commit needs a message');
       const cwd = b.worktree.path;
       if (b.worktree.uncommitted === 0) throw new BranchError(409, 'nothing to commit', `${b.name} has no uncommitted changes`);
-      // `add -A` respects .gitignore. Conductor's own folder of job worktrees is never added:
-      // in a repo that doesn't ignore it, it would go in as embedded repositories.
-      await git(cwd, ['add', '-A', '--', '.', ':(top,exclude).conductor']);
+      const entries = (await git(cwd, ['status','--porcelain=v1','-z','--no-renames','-uall'])).split('\0').filter(Boolean);
+      if (entries.some(e => internal(e.slice(3)) && !e.startsWith('??') || !/^(?:[AMD] | [MD]|\?\?)/.test(e))) {
+        throw new BranchError(409, 'Review partially staged, conflicted or internal files before committing.');
+      }
+      const paths = entries.filter(e => !internal(e.slice(3)) && e[1] !== ' ').map(e => e.slice(3));
+      if (paths.length) await git(cwd, ['--literal-pathspecs','add','--',...paths]);
       if (await gitOk(cwd, ['diff', '--cached', '--quiet'])) {
         throw new BranchError(409, 'nothing to commit', `${b.name} has no changes git would commit`);
       }
@@ -1210,16 +1214,29 @@ export async function commandIndex(path: string): Promise<{ raw: string; paths: 
   if (entries.some((entry) => /^[Sa-z] /.test(entry))) return null;
   const status = (await git(path, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none']))
     .split('\0').filter(Boolean);
-  if (status.some((entry) => !/^[AMDT] /.test(entry))) return null;
+  if (status.some((entry) => internal(entry.slice(3)) || !/^[AMDT] /.test(entry))) return null;
   const raw = await git(path, ['diff', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames']);
   if (raw.split('\0').some((entry, index) => index % 2 === 0 && /^:(?:160000 \d+|\d+ 160000) /.test(entry))) return null;
   return raw ? { raw, paths: status.map((entry) => entry.slice(3)) } : null;
 }
 
 /** Commit only the confirmed index. This path never stages worktree files. */
-export async function commitCommandIndex(repo: BranchRepo, item: { path: string; name: string; head: string }, raw: string, guard: () => Promise<void>): Promise<string> {
+export async function commitCommandIndex(repo: BranchRepo, item: { path: string; name: string; head: string }, raw: string, guard: () => Promise<void>, review?: () => Promise<{ paths: string[]; raw: string }>): Promise<string> {
   return locks.run(`branches:${repo.root}`, async () => {
     await guard();
+    if (review) {
+      const snapshot = await review();
+      if (snapshot.raw !== raw || !snapshot.paths.length) throw new BranchError(409, 'Owner checkpoint changed before commit.');
+      await guard();
+      await git(item.path, ['--literal-pathspecs','add','--',...snapshot.paths]);
+      const after = await review();
+      const contents = (data: string) => JSON.stringify(JSON.parse(data)[2].map(([,path,digest]: string[]) => [path,digest]).sort());
+      if (contents(after.raw) !== contents(raw)) throw new BranchError(409, 'Contents changed during staging. Review the preserved index.');
+      const index = await commandIndex(item.path);
+      if (!index) throw new BranchError(409, 'Could not verify staged files.');
+      raw = index.raw;
+      await guard();
+    }
     if ((await git(item.path, ['symbolic-ref', 'HEAD'])).trim() !== heads(item.name) ||
         (await git(item.path, ['rev-parse', 'HEAD'])).trim() !== item.head ||
         (await commandIndex(item.path))?.raw !== raw) throw new BranchError(409, 'The staged content or branch changed after confirmation.');

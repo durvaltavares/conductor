@@ -9,7 +9,7 @@ import {
 import { BUILD } from '../build.js';
 import type { Db } from '../db/index.js';
 import { readSettings } from '../settings.js';
-import { agentMayPush, permitted } from './agent-commands.js';
+import { agentMayPush, capabilityDenial, permitted, releaseReview } from './agent-commands.js';
 import { managed } from './workflow.js';
 import { assignedScope, readyAction, savedEnvironment } from './environment.js';
 import { orchestratorSection, pipelineSection } from './handoff.js';
@@ -86,9 +86,8 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
     personaPrompt && (pipeline ? `Apply the following persona guidance where it supports the orchestration instructions above.\n\n${personaPrompt}` : personaPrompt),
     resuming && helpers,
     brief && 'Updated stack brief (supersedes the prior stack brief only): ' + brief,
-    whenDone.includes('push') && 'When done → push is enabled for this job. Conductor will push to origin after the whole job finishes ' +
-      'and any earlier enabled steps succeed. Leave the push to Conductor and finish your turn without calling ' +
-      'github_push or git push. The GitHub push tool defers to the configured finish workflow.',
+    whenDone.includes('push') && 'When done → push is enabled for this job. The GitHub push tool defers to the configured finish workflow.',
+    whenDone.length && 'When Done also has ' + whenDone.join(', ') + '. Use one scoped command_finalize for the explicit request. Conductor reconciles overlapping automatic steps. Do not push separately.',
   ].filter(Boolean).join('\n\n');
   const a = agent.autonomy;
   const deny = new Set(a.disallowedTools);
@@ -108,7 +107,7 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
     'role and persona': digest([agent.role, local.roleEdited, persona, limits, readOnly, brief]),
     'tools and helpers': digest([provider, agent.model, helperCap, agent.parentId, helpers, pipeline, handOff, roles]),
     guardrails: digest([a.mode, [...a.allowedTools].sort(), [...deny].sort(), !!a.allowGithub, !!a.allowNetwork,
-      !!a.release?.finalize, !!a.release?.deploy, !!a.release?.cleanup, members.length === 1]),
+      a.release?.commit === true, a.release?.project === true, releaseReview(db, agent), !!a.release?.finalize, !!a.release?.deploy, !!a.release?.cleanup, members.length === 1]),
     deployment: digest([config, env, assigned, ...(workflow ? [workflow] : [])]),
     'When Done': digest(whenDone),
   };
@@ -150,13 +149,13 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
   else add('MCP', 'Conductor', 'unsupported', 'In-process tools only.');
   const exclusive = job.isolation === 'worktree' && members.length === 1 && !agent.parentId;
   const ownership = exclusive ? 'Verified clean owned worktree and idle integration target.' : 'An exclusive job worktree is required.';
-  const github = codex && !!a.allowGithub && job.isolation === 'worktree' && job.branch !== project.defaultBranch;
-  add('commit', codex ? 'github_commit' : 'git commit', readOnly || (codex ? !a.allowGithub : shell || deny.has('Bash(git commit:*)')) ? 'denied' : 'conditional',
-    'Uses existing write and tool access. No separate commit grant.', codex ? 'GitHub connection and a non-default job worktree branch.' : 'Shell policy and a request to commit.',
-    codex ? github && active?.github !== false : !shell);
-  const push = !readOnly && supported && !agent.parentId && agentMayPush(agent) && limits?.push !== false;
-  add('push', 'command_finalize', !supported ? 'unsupported' : push ? 'allowed' : 'denied',
-    push ? '' : 'Requires push access on a writing lead agent.', 'Finalize also requires merge permission. ' + ownership);
+  if (codex) add('GitHub tools', 'github_commit', a.allowGithub ? 'conditional' : 'denied',
+    'Requires a GitHub connection and a writable job branch for changes.', '', !!a.allowGithub && active?.github !== false);
+  for (const operation of ['commit', 'push', 'project'] as const) {
+    const reason = capabilityDenial(agent, operation === 'project' ? [] : [operation], operation === 'project', db);
+    add(operation, 'command_finalize', !supported ? 'unsupported' : reason ? 'denied' : 'allowed',
+      reason ?? '', operation === 'project' ? 'Explicit all-branches instruction and each requested grant.' : ownership);
+  }
   for (const command of ['finalize', 'deploy', 'cleanup'] as const) {
     const scoped = command === 'deploy' && (!!env || workflow);
     const denied = permitted(db, { ...agent, status: 'working', blockMode: null }, command,
@@ -171,8 +170,9 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
       !supported ? 'unsupported' : reason ? 'denied' : 'allowed', reason, ownership + ' ' + requires);
   }
   const status: InstructionStatus = {
-    savedGrants: [a.release?.finalize ? 'merge' : '', a.release?.deploy ? 'deploy' : '', env ? 'scoped deployment' : '',
-      a.release?.cleanup ? 'cleanup' : '', codex && a.allowGithub ? 'GitHub' : '', codex && a.allowNetwork ? 'network' : '',
+    releaseReview: releaseReview(db, agent),
+    savedGrants: [a.release?.commit ? 'commit' : '', a.release?.project ? 'project' : '', a.release?.finalize ? 'merge' : '', a.release?.deploy ? 'deploy' : '', env ? 'scoped deployment' : '',
+      a.release?.cleanup ? 'cleanup' : '', codex && a.allowGithub ? 'GitHub push' : '', codex && a.allowNetwork ? 'network' : '',
       !codex && agentMayPush(agent) ? 'push' : ''].filter(Boolean),
     agentId: id, jobId: job.id, projectId: project.id, provider, role: agent.role, current, delivered,
     deliveredAt: typeof row?.delivered_at === 'string' ? row.delivered_at : null, changes,
@@ -225,6 +225,7 @@ export function instructionNotice(s: InstructionStatus): string {
     s.changes.length && 'Updated ' + s.changes.join(', ') + '.',
     `Role ${s.role} on ${s.provider}, mode ${s.mode}, helper limit ${s.helperCap}.`,
     ...Array.from(groups, ([key, names]) => key + ': ' + names.join(', ') + '.'),
+    s.capabilities.merge?.requires.includes('exclusive job worktree') && 'An exclusive job worktree is required for release operations. Saved grants alone do not provide one.',
     s.deployment + '.',
     'Automatic When Done steps for the whole job: ' + (s.whenDone.join(', ') || 'none') + '.',
     'Keep the current task and user constraints. A grant is not a request. Never replay completed operations. Use get_current_permissions before relying on a past denial or approval. Report missing prerequisites instead of requesting an existing grant.',

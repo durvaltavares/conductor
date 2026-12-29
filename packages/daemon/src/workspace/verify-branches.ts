@@ -648,6 +648,11 @@ async function main(): Promise<void> {
   console.log('\n7 · commit');
   const noWt = await act({ action: 'commit', branch: 'late/after', message: 'x' });
   check('commit on a branch with no worktree → 409', noWt.status === 409, String(noWt.status));
+  // Exercise automatic staging with the metadata folder ignored, then the unignored case below.
+  const ignored = join(WT_ONE,'.conductor','ignored.tmp');
+  mkdirSync(join(WT_ONE,'.conductor'),{ recursive:true });
+  writeFileSync(ignored,'private');
+  writeFileSync(join(REPO,'.git','info','exclude'),'\n.conductor/\n',{flag:'a'});
   const committed = await act({ action: 'commit', branch: 'feature/one', message: 'wip from the screen' });
   check('commit → 200, ok', committed.status === 200 && committed.body.ok === true, JSON.stringify(committed.body).slice(0, 300));
   check('sha is the worktree\'s new head', committed.body.sha === sh(WT_ONE, 'rev-parse', 'HEAD'));
@@ -657,6 +662,9 @@ async function main(): Promise<void> {
   check('the listing shows 0 uncommitted', byName(committed.body.branches, 'feature/one')?.worktree?.uncommitted === 0);
   const nothing = await act({ action: 'commit', branch: 'feature/one', message: 'again' });
   check('nothing to commit → 409', nothing.status === 409 && nothing.body.error === 'nothing to commit', JSON.stringify(nothing.body));
+  check('ignored internals neither block a commit nor enter its tree', existsSync(ignored) &&
+    !sh(WT_ONE,'ls-tree','-r','--name-only','HEAD').includes('.conductor/'));
+  writeFileSync(join(REPO,'.git','info','exclude'),'');
   // Conductor's own folder of job worktrees is never committed, ignored or not.
   mkdirSync(join(WT_ONE, '.conductor', 'wt'), { recursive: true });
   writeFileSync(join(WT_ONE, '.conductor', 'wt', 'state.txt'), 'ours\n');

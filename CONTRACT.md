@@ -200,6 +200,29 @@ path; and precedence is `deny` > `defer` > `ask` > `allow`.
 because Amendment 148 was published first from another session. Their commit messages keep the
 old numbers.*
 
+### One-request project releases (Actions #48–53)
+
+- Claude and Codex use the same release policy. Commit, merge, push, deploy and safe cleanup
+  are independent. Project-wide access defaults off and requires an explicit all-branches
+  instruction plus each requested operation grant. The saved persona push flag is consulted
+  only to identify previously blocked grants for one-time review. Migration 560 records these
+  decisions and agent file checkpoints. Production and project-wide access stay out of Enable all.
+- `command_finalize` accepts `steps`, optional `scope` (job or project) and optional `preview`.
+  Preview is read-only. Execution binds to the latest real user message, agent, job and project.
+  Reject unknown arguments, changes of scope and missing dependencies. Existing direct tools
+  and older receipts retain their compatibility paths. The daemon resolves refs, owner IDs,
+  repository, origin, checks and deployment settings.
+- Plan registered exclusive worktrees in stable order. A zero-ahead branch with edits still needs
+  review. Check provider-recorded file fingerprints and the index before staging named paths.
+  Preserve ambiguous edits and exclude internal state. Wait for busy owners without a project
+  lock and revalidate the plan on resumption.
+- Persist the receipt before work starts. Reconcile overlapping When Done steps against it.
+  Check the combined target before publishing and verify the exact origin SHA. Deployment
+  and safe cleanup are separate effects. Keep environment grants restricted to the attested
+  standalone deployment. Never replay a possibly started deployment on recovery.
+- Agent, Project, Actions and Needs You link to the same report. Action closure and release
+  success are independent. See [acceptance and rollback](docs/checks/one-request-project-releases.md).
+
 ### Amendment 253 — **The standard grant is the deployment permission; the check lists every unmet condition**
 
 Action #38: *"Allow the current assignee to use the standard 'Allow Production Deployments by Agents' permission when
