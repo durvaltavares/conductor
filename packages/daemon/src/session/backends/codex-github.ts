@@ -8,7 +8,7 @@ import type { Db } from '../../db/index.js';
 import { capabilityDenial } from '../agent-commands.js';
 import { workflowProject } from '../workflow.js';
 import { isolated, readReview, repositories, requireRelease, safeGit } from '../workflow-snapshot.js';
-import { checkPolicy, publishPair } from '../workflow-publish.js';
+import { checkRepository, publishPair } from '../workflow-publish.js';
 import { jobWhenDone, readingAgent, releaseLead, personasFrom, PERSONAS_KEY } from '@conductor/shared';
 import { git, gitBoth } from '../../workspace/git.js';
 import type { RunnerScope } from '../backend.js';
@@ -101,7 +101,7 @@ export async function serveCodexGithub(db: Db, scope: RunnerScope) {
   const workflowTags = canWrite && !!workflowProject(db, scope.projectId);
   if (workflowTags) {
     tools.push(tool('github_publish_workflow_tags',
-      'Preview a frozen Workflow DEV review, publish protected annotated snapshot tags to RailPod/Automation and RailPod/Dashboard only on explicit user instruction, or verify and install the matching remote pair locally. Never overwrite tags, deploy or dispatch workflows.',
+      'Preview a frozen Workflow DEV review, publish annotated snapshot tags to RailPod/Automation and RailPod/Dashboard only on explicit user instruction, or verify and install the matching remote pair locally. Never overwrite tags, deploy or dispatch workflows.',
       { mode: { type: 'string', enum: ['preview', 'publish', 'verify'] }, tag: str, manifestSha256: str },
       ['mode', 'tag', 'manifestSha256']));
   }
@@ -186,7 +186,7 @@ export async function serveCodexGithub(db: Db, scope: RunnerScope) {
       const { login } = await api('user');
       requireRelease(typeof login === 'string' && /^[a-z0-9-]+$/i.test(login), 'Unknown GitHub release identity.');
       return JSON.stringify(await publishPair(review, mode, {
-        roots, login, authorize, policy: (repo, ref) => checkPolicy(api, repo, ref),
+        roots, login, authorize, checkAccess: repo => checkRepository(api, repo),
         remote: (dir, repo, args) => git(dir, [...safeGit, '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
           '-c', 'http.followRedirects=false', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
           ...args.map(arg => arg === 'origin' ? 'https://github.com/RailPod/' + repo + '.git' : arg)],

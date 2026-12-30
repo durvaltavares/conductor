@@ -834,8 +834,11 @@ and RailPod/Dashboard as its only additional folder, the lead can use
 `github_publish_workflow_tags`. The GitHub switch, Allow Commit, Allow GitHub Push
 and Allow Project-Wide Releases must be on. Conductor uses the Automation GitHub
 CLI identity for both repositories. It checks the pinned master and development
-heads, write access and active GitHub tag rules restricting updates and deletion.
-It leaves rules and permissions unchanged. GitHub enforces creation rights.
+heads, repository identities and write access. DEV publication works without
+a GitHub tag ruleset. Conductor never replaces an existing tag. GitHub still
+enforces any configured rules. Without protection, other users with sufficient
+access could later move or delete a tag. Conductor leaves repository settings
+and permissions unchanged.
 
 Supply the reviewed tag, the SHA-256 of `build-manifest.json` as `manifestSha256`,
 and a mode. For `WF-DEV-20261230-RELEASE-08`, the manifest is in
