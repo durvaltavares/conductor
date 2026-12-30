@@ -7,7 +7,8 @@ import { promisify } from 'node:util';
 import type { Db } from '../../db/index.js';
 import { capabilityDenial } from '../agent-commands.js';
 import { workflowProject } from '../workflow.js';
-import { isolated, readReview, repositories, requireRelease, safeGit } from '../workflow-snapshot.js';
+import { isolated, readReview, repositories, requireRelease, safeGit, tagRef } from '../workflow-snapshot.js';
+import { publishTag } from '../github-tag.js';
 import { checkRepository, publishPair } from '../workflow-publish.js';
 import { jobWhenDone, readingAgent, releaseLead, personasFrom, PERSONAS_KEY } from '@conductor/shared';
 import { git, gitBoth } from '../../workspace/git.js';
@@ -33,7 +34,10 @@ const reads = [
   tool('github_issues', 'List open issues in this project’s GitHub repository, or read one issue by number.', { number }),
   tool('github_pull_requests', 'List open pull requests in this project’s GitHub repository, or read one by number.', { number }),
 ];
+const tagInputs = { mode: { type: 'string', enum: ['preview', 'publish', 'verify'] }, tag: str };
 const writes = [
+  tool('github_publish_tag', 'Preview, publish or verify an annotated tag on an existing GitHub commit in this project. Use any valid Git tag name and the full commit SHA. Publish only on explicit instruction. Never overwrite a tag.',
+    { ...tagInputs, commit: str, message: str }, ['mode', 'tag', 'commit']),
   tool('github_commit', 'Commit the specified changed files on this job’s worktree branch.', {
     message: str, paths: { type: 'array', items: str, minItems: 1, maxItems: 100 },
   }, ['message', 'paths']),
@@ -101,8 +105,8 @@ export async function serveCodexGithub(db: Db, scope: RunnerScope) {
   const workflowTags = canWrite && !!workflowProject(db, scope.projectId);
   if (workflowTags) {
     tools.push(tool('github_publish_workflow_tags',
-      'Preview a frozen Workflow DEV review, publish annotated snapshot tags to RailPod/Automation and RailPod/Dashboard only on explicit user instruction, or verify and install the matching remote pair locally. Never overwrite tags, deploy or dispatch workflows.',
-      { mode: { type: 'string', enum: ['preview', 'publish', 'verify'] }, tag: str, manifestSha256: str },
+      'Preview, publish or verify paired Automation and Dashboard snapshots. tag is the desired Git tag name. When customizing it, supply the original DEV or US package identifier in reviewTag. Publish only on explicit instruction. Never overwrite tags, deploy or dispatch workflows.',
+      { ...tagInputs, reviewTag: str, manifestSha256: str },
       ['mode', 'tag', 'manifestSha256']));
   }
   const controller = new AbortController();
@@ -150,31 +154,40 @@ export async function serveCodexGithub(db: Db, scope: RunnerScope) {
       }
     };
     await verifyBranch();
-    if (name === 'github_publish_workflow_tags') {
-      const { mode, tag, manifestSha256 } = input;
-      requireRelease((mode === 'preview' || mode === 'publish' || mode === 'verify') &&
-        typeof tag === 'string' && typeof manifestSha256 === 'string', 'Expected mode, tag and manifestSha256.');
-      const dirs = workflowProject(db, scope.projectId);
+    if (name === 'github_publish_workflow_tags' || name === 'github_publish_tag') {
+      const paired = name === 'github_publish_workflow_tags';
+      const { mode, tag, manifestSha256, reviewTag, commit } = input;
+      requireRelease((mode === 'preview' || mode === 'publish' || mode === 'verify') && typeof tag === 'string',
+        'Expected mode and tag.');
+      const dirs = paired ? workflowProject(db, scope.projectId) : [projectPath];
       requireRelease(dirs, 'The Workflow repository pair is no longer configured.');
-      const roots = { Automation: dirs[0]!, Dashboard: dirs[1]! };
       const authorize = async () => {
         await verifyBranch();
-        const current = workflowProject(db, scope.projectId);
+        const current = paired ? workflowProject(db, scope.projectId) : [getProject(db, scope.projectId)?.path];
         const owner = getJob(db, scope.jobId);
         requireRelease(current && current.every((path, i) => path === dirs[i]) && owner?.branch === branch &&
           owner.projectId === scope.projectId && owner.worktreePath === cwd && owner.isolation === 'worktree' &&
-          releaseLead(agentsForJob(db, scope.jobId))?.id === scope.agentId, 'The Workflow job or project changed.');
-        for (const repo of repositories) {
-          const url = (await git(roots[repo], ['remote', 'get-url', '--push', '--all', 'origin'], cancellableGit)).trim();
-          requireRelease((await githubRemote(url)).repo.toLowerCase() === 'railpod/' + repo.toLowerCase(),
-            repo + ': unexpected push destination.');
+          releaseLead(agentsForJob(db, scope.jobId))?.id === scope.agentId, 'The tag publisher job or project changed.');
+        for (const [i, root] of dirs.entries()) {
+          const url = (await git(root, ['remote', 'get-url', '--push', '--all', 'origin'], cancellableGit)).trim();
+          const expected = paired ? 'RailPod/' + repositories[i] : remote.repo;
+          requireRelease((await githubRemote(url)).repo.toLowerCase() === expected.toLowerCase(),
+            expected + ': unexpected push destination.');
         }
         allowed(signal, true);
         const denial = capabilityDenial(getAgent(db, scope.agentId)!, ['commit', 'push'], true, db);
         if (denial) throw new Error(denial);
       };
       await authorize();
-      const review = await readReview(homedir(), tag, manifestSha256);
+      await tagRef(cwd, tag);
+      let review;
+      if (paired) {
+        requireRelease(typeof manifestSha256 === 'string' && (reviewTag === undefined || typeof reviewTag === 'string'),
+          'Expected manifestSha256 and optional reviewTag.');
+        review = await readReview(homedir(), tag, manifestSha256, reviewTag);
+      } else {
+        requireRelease(typeof commit === 'string' && /^[0-9a-f]{40}$/.test(commit), 'Supply the full commit SHA.');
+      }
       // Use the primary project's GitHub identity for both the API and Git transport.
       const env = await ghEnvironment(remote, cwd);
       const api = async (path: string) => {
@@ -185,13 +198,24 @@ export async function serveCodexGithub(db: Db, scope: RunnerScope) {
       };
       const { login } = await api('user');
       requireRelease(typeof login === 'string' && /^[a-z0-9-]+$/i.test(login), 'Unknown GitHub release identity.');
-      return JSON.stringify(await publishPair(review, mode, {
-        roots, login, authorize, checkAccess: repo => checkRepository(api, repo),
-        remote: (dir, repo, args) => git(dir, [...safeGit, '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
-          '-c', 'http.followRedirects=false', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
-          ...args.map(arg => arg === 'origin' ? 'https://github.com/RailPod/' + repo + '.git' : arg)],
-        { env: { ...isolated, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_DEBUG: '',
-          ...(env.GH_TOKEN ? { GH_TOKEN: env.GH_TOKEN } : {}) }, timeoutMs: 60_000, signal }),
+      const transport = (dir: string, repo: string, args: string[]) => git(dir, [...safeGit,
+        '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
+        '-c', 'http.followRedirects=false', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
+        ...args.map(arg => arg === 'origin' ? 'https://github.com/' + repo + '.git' : arg)],
+      { env: { ...isolated, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_DEBUG: '',
+        ...(env.GH_TOKEN ? { GH_TOKEN: env.GH_TOKEN } : {}) }, timeoutMs: 60_000, signal });
+      if (review) {
+        return JSON.stringify(await publishPair(review, mode, {
+          roots: { Automation: dirs[0]!, Dashboard: dirs[1]! }, login, authorize, checkAccess: repo => checkRepository(api, repo),
+          remote: (dir, repo, args) => transport(dir, 'RailPod/' + repo, args),
+        }));
+      }
+      const metadata = await api('repos/' + remote.repo);
+      requireRelease(metadata.full_name?.toLowerCase() === remote.repo.toLowerCase() && metadata.permissions?.push === true,
+        'Unexpected GitHub repository or missing push permission.');
+      const message = input.message === undefined ? tag : boundedText(input.message, 'tag message', 2000);
+      return JSON.stringify(await publishTag(mode, tag, commit as string, message, {
+        root: projectPath, login, authorize, remote: (dir, args) => transport(dir, remote.repo, args),
       }));
     }
     let args: string[] = [];

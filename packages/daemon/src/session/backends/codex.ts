@@ -222,7 +222,8 @@ export class CodexBackend implements AgentBackend {
         scope.autonomy.allowGithub && !github && 'GitHub tools are unavailable in this session. Check the repository configuration.',
         scope.actions && TURN_OUTCOME_INSTRUCTIONS,
         github ? 'Use the conductor_github tools for GitHub operations. The tools act on this job’s repository with its configured credentials.' : null,
-        github?.workflowTags && 'Use github_publish_workflow_tags for paired Workflow DEV snapshot tags across Automation and Dashboard. Publish only on an explicit request for those tags. This is separate from command_finalize and deployment.',
+        github && 'Use github_publish_tag to tag a specific existing project commit. Accept any valid Git tag name. Only publish tags the user explicitly requests.',
+        github?.workflowTags && 'Use github_publish_workflow_tags for paired Automation and Dashboard snapshots. For custom names pass the desired tag and the original frozen reviewTag separately. Tag publication is separate from command_finalize and deployment.',
       ].filter(Boolean).join('\n\n');
       const config = {
         cwd: scope.worktreePath, model: scope.model, modelProvider: 'openai',

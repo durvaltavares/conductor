@@ -829,12 +829,27 @@ and push or deploy outside Conductor’s release controls. Conductor still check
 The GitHub switch also enables reads. Without a writable job branch in its own worktree, only
 reads are available through those GitHub tools.
 
-**Workflow DEV release tags.** On a Codex job with RailPod/Automation as its project
+**Custom Git tags.** Ask a Codex lead to tag an existing commit in its project.
+For example, “Tag commit 9b33bc21 as releases/2026.12 and verify it on GitHub.”
+The lead resolves the full commit SHA and uses `github_publish_tag` with
+`mode` (`preview`, `publish` or `verify`), `tag`, `commit` and an optional
+annotation in `message`. No Workflow package is needed. Names such as `v1.2.3`,
+`production-2026-12-30` and `releases/東京+42` follow Git's tag naming rules.
+Supply the name without a `refs/tags/` prefix.
+
+The lead needs GitHub access, Allow Commit, Allow GitHub Push and Allow
+Project-Wide Releases. The commit must be on a known GitHub branch. Conductor
+checks the source and default branch for unreviewed Actions workflows, creates
+only a new annotated tag, verifies the remote tag object and commit, and
+installs the verified tag locally. Existing tags and conflicting names stop
+creation. Verification can recover a missing local tag without pushing.
+
+**Workflow DEV and US release tags.** On a Codex job with RailPod/Automation as its project
 and RailPod/Dashboard as its only additional folder, the lead can use
 `github_publish_workflow_tags`. The GitHub switch, Allow Commit, Allow GitHub Push
 and Allow Project-Wide Releases must be on. Conductor uses the Automation GitHub
 CLI identity for both repositories. It checks the pinned master and development
-heads, repository identities and write access. DEV publication works without
+heads, repository identities and write access. Publication works without
 a GitHub tag ruleset. Conductor never replaces an existing tag. GitHub still
 enforces any configured rules. Without protection, other users with sufficient
 access could later move or delete a tag. Conductor leaves repository settings
@@ -847,7 +862,22 @@ under `~/.local/share/workflow-release/review/`. The publisher accepts the
 reviewed manual-dispatch workflow only. A new or changed workflow in the
 snapshots or on either default branch stops publication.
 
-- `preview` checks the inputs and available tag names and reports both trees
+To use a custom name for a pair, set `tag` to the name to create in both
+repositories and `reviewTag` to the original release identifier from the
+manifest. For example, `tag` can be `v1.2.3` while `reviewTag` is
+`WF-US-20261230-RELEASE-09`. Omit `reviewTag` to use the original name.
+The package determines the destination. A conflicting Workflow region prefix
+is rejected. Naming a tag does not change the deployment inventory.
+
+For `WF-US-20261230-RELEASE-09`, use the manifest in
+`~/Downloads/workflow-us-09/`. Keep `automation-us-09.patch` beside it.
+The US review must identify `workflow` and its inventory must match
+`workflow.rail-pod.com`, the production selector and four workers. Conductor
+checks the 31 runtime entries and verifies the frozen Automation files against
+the pinned source and reviewed patch in an isolated Git index. It never
+applies the patch to either checkout. DEV starts at release 08 and US at 09.
+
+- `preview` checks the inputs and available tag names and reports the target, host and both trees
   without changing either repository.
 - `publish` creates a parentless commit per frozen file index, including executable
   modes, and pushes one new annotated tag per repository. It verifies both remote

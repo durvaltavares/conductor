@@ -21,7 +21,7 @@ const now = () => Math.floor(Date.now() / 1000);
 const denied = (reason: string) => new BranchError(409, reason);
 // Distinguish normal session requests from legacy receipts without rewriting their history.
 const generation = 'conductor-session-v1';
-const destinations = {
+export const destinations = {
   dev: { name: 'workflow-dev', host: 'workflow.dev.rail-pod.com', instance: 'i-0b1c718e18d9b890c', region: 'us-east-1', selector: 'development', workers: 2 },
   us: { name: 'workflow', host: 'workflow.rail-pod.com', instance: 'i-010f09a8206bc009a', region: 'us-east-1', selector: 'production', workers: 4 },
   au: { name: 'workflow-au', host: 'workflow.au.rail-pod.com', instance: 'i-001d01160bdbee845', region: 'ap-southeast-2', selector: 'australia', workers: 2 },
