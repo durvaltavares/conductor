@@ -99,7 +99,7 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
   const env = savedEnvironment(db, id);
   const assigned = env && assignedScope(db, agent, env) && readyAction(db, id)?.status === 'active';
   const workflow = workflowRoute(db, id);
-  const deployment = workflow ? 'For a user request to deploy to workflow.dev, call command_deploy with workflowDevRelease set to the two-digit release or intended for the current DEV release. No special wording or active Action is needed. For workflow.us or workflow.au use the numbered owner request and active Action. Follow command_status and report both revisions' : env ? `${env.host} only, Action #${env.actionNumber}, verified revisions only` :
+  const deployment = workflow ? 'For explicit workflow.dev, workflow.us or workflow.au deployments pass workflowTarget (dev, us, au) and workflowRelease (number or intended) or both automationRevision and dashboardRevision (full commit IDs) to command_deploy, or to command_finalize with the exact requested steps for combined operations. No Action or special wording is required. Never deploy on questions, quoted examples or status checks. Follow command_status and report both revisions' : env ? `${env.host} only, Action #${env.actionNumber}, verified revisions only` :
     config ? 'Configured project deployment and verification' : 'No deployment configured';
   const rules = db.prepare('SELECT tool_name, rule_content, behavior FROM session_rules WHERE project_id = ? ORDER BY tool_name, rule_content').all(project.id);
   const parts: Parts = {
@@ -163,8 +163,8 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
     const denied = permitted(db, { ...agent, status: 'working', blockMode: null }, command,
       !scoped && (command === 'deploy' || command === 'finalize' && !!project.testCommand),
       { release: true, environment: scoped });
-    const reason = denied || (scoped && env && (workflow || a.release?.deploy) ? 'Conflicting deployment scopes.' : '');
-    const requires = scoped && workflow ? 'Verify the paired tags. DEV accepts direct chat requests. US and AU also require an active Action.' :
+    const reason = denied || (scoped && env && !workflow && a.release?.deploy ? 'Conflicting deployment scopes.' : '');
+    const requires = scoped && workflow ? 'Use the requested Workflow region and release. No Action is required.' :
       command === 'deploy' ? (scoped ? (assigned ? 'Verify restricted service and revisions.' : 'Requires the approved active Action.') :
       config ? 'Verify target, checks and deployment reservation.' : 'Configure deployment and verification.') :
       command === 'cleanup' ? 'Merged, clean, idle branch without an upstream.' : 'Configured checks must pass.';

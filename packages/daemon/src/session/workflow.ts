@@ -1,20 +1,24 @@
 /** Only an explicit user message in Conductor can select a release. Never execute text from settings or a tag. */
+import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, execFileSync } from 'node:child_process';
 import { isDeepStrictEqual as equal, promisify } from 'node:util';
-import { createHash, randomBytes } from 'node:crypto';
 import { commandDeployment, deploymentKey, DEFAULT_DEPLOY_MINUTES, MAX_DEPLOY_MINUTES } from '@conductor/shared';
 import { readSettings } from '../settings.js';
 import { git } from '../workspace/git.js';
 import type { CommandRun, DeploymentScope } from '@conductor/shared';
 import type { Db } from '../db/index.js';
 import { BranchError } from '../workspace/branches.js';
+import { workerIdentity } from './deploy-reservation.js';
 import { permitted } from './agent-commands.js';
-import { nextAction } from './actions.js';
 import { cancelPendingWorkflow, getAgent, getProject } from './store.js';
 
-const boot = randomBytes(32).toString('hex');
+// The legacy boot column uses an empty value for cancelled requests. Preserve those decisions.
+const pending = 'pending';
+// Concurrent tool calls from one lead must never claim one another's selections.
+export const workflowCall = new AsyncLocalStorage<{ message?: string }>();
 const now = () => Math.floor(Date.now() / 1000);
-const denied = () => new BranchError(409, 'Workflow deployment details changed or could not be verified.');
+const denied = (reason: string) => new BranchError(409, reason);
 // Distinguish normal session requests from legacy receipts without rewriting their history.
 const generation = 'conductor-session-v1';
 const destinations = {
@@ -23,23 +27,23 @@ const destinations = {
   au: { name: 'workflow-au', host: 'workflow.au.rail-pod.com', instance: 'i-001d01160bdbee845', region: 'ap-southeast-2', selector: 'australia', workers: 2 },
 } as const;
 type Destination = keyof typeof destinations;
-export const workflowMessage = /^deploy release ([0-9]{2}) to workflow\.(dev|us|au)\.?$/i;
+export const workflowMessage = /^deploy release ([0-9]+) to workflow\.(dev|us|au)\.?$/i;
 
 function destination(code: Destination = 'dev') {
-  if (!Object.hasOwn(destinations, code)) throw denied();
+  if (!Object.hasOwn(destinations, code)) throw denied('Unknown Workflow destination.');
   const { name, host, instance, region, selector, workers } = destinations[code];
   const target = { host, instance, region, identity: 'ubuntu' };
   return { name, target, workers, selector, login: 'ubuntu@' + host, prefix: code.toUpperCase() };
 }
 
 function eligible(tag: string, selection: Selection) {
-  return /^WF-(DEV|US|AU)-\d{8}-RELEASE-\d{2}$/.test(tag) &&
+  return /^WF-(DEV|US|AU)-\d{8}-RELEASE-\d+$/.test(tag) &&
     tag.startsWith('WF-' + destination(selection.code).prefix + '-') &&
-    (selection.code === 'dev' && selection.release === 'intended' || tag.endsWith('-' + selection.release));
+    (selection.release === 'intended' || tag.endsWith('-' + selection.release));
 }
 
 type Selection = Pick<DeploymentScope, 'projectId' | 'agentId' | 'jobId'> & {
-  release: string; code?: Destination;
+  release: string; code?: Destination; revisions?: Pins;
 } & ({ actionId: string; actionUpdatedAt: string; actionNumber: number } |
   { actionId: null; actionUpdatedAt: null; actionNumber: null });
 interface Intent {
@@ -81,36 +85,24 @@ export function workflowRoute(db: Db, agentId: string, receipt?: string): boolea
 
 function assignment(db: Db, agentId: string, release: string, code?: Destination): Selection {
   const agent = getAgent(db, agentId);
-  const current = nextAction(db, agentId, undefined, false);
-  if (!agent || !workflowProject(db, agent.projectId)) throw denied();
-  const refusal = permitted(db, agent, 'deploy', true, { release: true, environment: true });
-  if (refusal) throw new BranchError(409, refusal);
-  const action = current.kind === 'item' && current.again ? current.item : null;
-  if (db.prepare('SELECT 1 FROM environment_grants WHERE agent_id = ? OR action_id = ?').get(agentId, action?.id ?? null)) {
-    throw new BranchError(409, 'A separate environment grant conflicts with Workflow deployment.');
-  }
-  if (!action) {
-    if (code !== 'dev') throw new BranchError(409, 'Workflow US and AU deployments require an active Action.');
-    if (db.prepare("SELECT 1 FROM action_items WHERE agent_id = ? AND status = 'active'").get(agentId)) {
-      throw new BranchError(409, 'The active Action is on hold or waiting for a dependency.');
-    }
-    return { agentId, projectId: agent.projectId, jobId: agent.jobId, release, code,
-      actionId: null, actionNumber: null, actionUpdatedAt: null };
-  }
-  // A region named by the assigned deployment must agree with the owner message.
-  const named = /\bworkflow[. ](us|au|dev)\b|\bdevelopment\b/i.exec(action.name);
-  if (named && (named[1]?.toLowerCase() ?? 'dev') !== (code ?? 'dev')) throw denied();
-  return { agentId, projectId: agent.projectId, jobId: agent.jobId, actionId: action.id,
-    actionUpdatedAt: action.updatedAt, actionNumber: action.number, release, ...(code ? { code } : {}) };
+  if (!agent || !workflowProject(db, agent.projectId)) throw denied('Register the Automation and Dashboard repositories with their correct origins.');
+  const refusal = permitted(db, agent, 'deploy', false, { release: true, environment: true });
+  if (refusal) throw denied('Permission denied for ' + (agent.name || agent.id) + ' · deploy · ' + destination(code).target.host + ' · ' + refusal);
+  // The receipt may link to an Action, but the deployment belongs to the agent and job.
+  return { agentId, projectId: agent.projectId, jobId: agent.jobId, release, code,
+    actionId: null, actionNumber: null, actionUpdatedAt: null };
 }
 
 export function intent(db: Db, agentId: string, receipt?: string): Intent {
-  const row = db.prepare('SELECT * FROM workflow_requests WHERE agent_id = ? AND ' +
-    (receipt ? 'receipt = ?' : 'receipt IS NULL AND boot = ?')).get(agentId, receipt ?? boot);
-  if (!row || row.generation !== generation || now() < Number(row.started) ||
-      now() >= Number(row.started) + (receipt ? 7200 : 300)) throw denied();
+  const key = workflowCall.getStore()?.message;
+  const row = receipt
+    ? db.prepare('SELECT * FROM workflow_requests WHERE agent_id = ? AND receipt = ?').get(agentId, receipt)
+    : key ? db.prepare("SELECT * FROM workflow_requests WHERE agent_id = ? AND message = ? AND receipt IS NULL AND boot != ''").get(agentId, key)
+    : db.prepare("SELECT * FROM workflow_requests WHERE agent_id = ? AND receipt IS NULL AND boot != '' ORDER BY rowid DESC LIMIT 1").get(agentId);
+  if (!row || row.generation !== generation) throw new BranchError(409, 'No pending Workflow deployment for this agent. Select a region and release.');
   const selection = JSON.parse(String(row.selection)) as Selection;
-  if (!equal(assignment(db, agentId, selection.release, selection.code), selection)) throw denied();
+  const owner = assignment(db, agentId, selection.release, selection.code);
+  if (owner.agentId !== selection.agentId || owner.projectId !== selection.projectId || owner.jobId !== selection.jobId) throw denied('The deployment agent, project or job changed.');
   return { selection, generation: String(row.generation), started: Number(row.started), message: String(row.message),
     scope: row.scope ? JSON.parse(String(row.scope)) as DeploymentScope : null };
 }
@@ -120,85 +112,83 @@ const shortcutInstructions = '\nUse command_deploy once and follow its receipt w
 export async function ownerMessage(db: Db, agentId: string, text: string, key: unknown,
   inspect: () => Promise<DeploymentScope>, deliver: (text: string) => string) {
   const match = workflowMessage.exec(text);
-  const release = match?.[1];
+  const release = match?.[1]?.padStart(2, '0');
   const code = match?.[2]?.toLowerCase() as Destination;
-  if (!release || typeof key !== 'string' || !/^[0-9]{13}-[a-f0-9]{32}$/.test(key) ||
-      Math.abs(Date.now() - Number(key.slice(0, 13))) > 60_000) throw denied();
-  const prior = db.prepare('SELECT agent_id, selection, receipt FROM workflow_requests WHERE message = ?').get(key);
-  if (prior) {
-    const previousSelection = JSON.parse(String(prior.selection)) as Selection;
-    if (prior.agent_id !== agentId || previousSelection.release !== release || (previousSelection.code ?? 'dev') !== code) throw denied();
-    const previous = prior.receipt ? db.prepare('SELECT state FROM release_requests WHERE id = ? AND agent_id = ?')
-      .get(prior.receipt, agentId) : null;
-    return { ok: true, delivery: 'sent', receipt: prior.receipt, state: previous ? previous.state : undefined };
-  }
-  await pinRequest(db, agentId, key, release, code, inspect);
+  if (!release || typeof key !== 'string' || !/^[0-9]{13}-[a-f0-9]{32}$/.test(key)) throw denied('The legacy message ID or release number is invalid.');
+  // Client IDs identify messages, never completed executions.
+  const requestKey = db.prepare('SELECT 1 FROM workflow_requests WHERE message = ?').get(key) ? randomUUID() : key;
+  await pinRequest(db, agentId, requestKey, release, code, inspect);
   try {
     const delivery = deliver(text + shortcutInstructions);
     if (delivery === 'deferred') throw new BranchError(409, 'Workflow deployment could not start while the agent was busy.');
     return { ok: true, delivery };
   } catch (error) {
-    db.prepare("UPDATE workflow_requests SET boot = '' WHERE message = ?").run(key);
+    db.prepare("UPDATE workflow_requests SET boot = '' WHERE message = ?").run(requestKey);
     throw error;
   }
 }
 
 async function pinRequest(db: Db, agentId: string, key: string, release: string, code: Destination,
-  inspect: () => Promise<DeploymentScope>) {
+  inspect: () => Promise<DeploymentScope>, revisions?: Pins) {
   const selection = assignment(db, agentId, release, code);
-  cancelPendingWorkflow(db, agentId);
+  if (revisions) selection.revisions = revisions;
+  const call = workflowCall.getStore();
+  if (call) call.message = key;
+  else cancelPendingWorkflow(db, agentId);
   db.prepare('INSERT INTO workflow_requests(message, agent_id, generation, boot, started, selection) VALUES (?,?,?,?,?,?)')
-    .run(key, agentId, generation, boot, now(), JSON.stringify(selection));
+    .run(key, agentId, generation, pending, now(), JSON.stringify(selection));
   try {
     const scope = await inspect();
-    if (intent(db, agentId).message !== key) throw denied();
+    if (intent(db, agentId).message !== key) throw denied('The pending deployment was cancelled or replaced.');
     checkPair(selection, scope);
     db.prepare('UPDATE workflow_requests SET scope = ? WHERE message = ?').run(JSON.stringify(scope), key);
   } catch (error) {
     db.prepare("UPDATE workflow_requests SET boot = '' WHERE message = ?").run(key);
-    throw error instanceof BranchError ? error : denied();
+    throw error instanceof BranchError ? error : denied('Failed to read the Workflow release selection.');
   }
 }
 
-// Normal chat uses the same authenticated user event as other release tools. The
-// agent selects only the DEV release, never the host, script, refs or receipt.
-export async function pinDevChat(db: Db, agentId: string, { seq, text }: { seq: number; text: string }, release: string) {
-  if (!seq || !text || !/^(?:[0-9]{2}|intended)$/.test(release)) throw denied();
-  const numbered = [...text.matchAll(/\brelease[\s-]+(\d+)\b/gi)];
-  if (/\bworkflow\.(?:us|au)\b/i.test(text) || numbered.some(m => m[1]!.padStart(2, '0') !== release)) {
-    throw new BranchError(409, 'The requested Workflow release differs from the user’s selection.');
+// The authenticated agent interprets user wording. It can select a region and release,
+// never a host, command or credential. Legacy clients can still supply a numbered shortcut.
+export async function pinChat(db: Db, agentId: string, { seq, text }: { seq: number; text: string },
+  target: unknown, number: unknown, preview = false, automation?: unknown, dashboard?: unknown) {
+  if (!seq || !text || typeof target !== 'string' || !Object.hasOwn(destinations, target) ||
+      typeof number !== 'string' || !/^(?:[0-9]+|intended)$/.test(number)) {
+    throw new BranchError(409, 'Select a Workflow target and release from the user instruction.');
   }
-  // A legacy numbered message already has a pin. Never turn it into a second request.
-  if (text.endsWith(shortcutInstructions)) {
-    const { selection } = intent(db, agentId);
-    if (selection.code !== 'dev' || selection.release !== release) throw denied();
-    return;
-  }
-  const key = 'dev-chat:' + seq;
-  const prior = db.prepare('SELECT agent_id, selection, receipt FROM workflow_requests WHERE message = ?').get(key);
-  if (prior) {
-    if (prior.agent_id !== agentId || JSON.parse(String(prior.selection)).release !== release) {
-      throw new BranchError(409, 'This instruction already selected a different Workflow release.');
+  let revisions: Pins | undefined;
+  if (automation !== undefined || dashboard !== undefined) {
+    if (typeof automation !== 'string' || typeof dashboard !== 'string' ||
+        ![automation, dashboard].every(v => /^[a-f0-9]{40}$/.test(v))) {
+      throw new BranchError(409, 'Supply both Automation and Dashboard commit IDs for independent revisions.');
     }
-    if (prior.receipt) return String(prior.receipt);
-    if (intent(db, agentId).message !== key) throw denied();
-    return;
+    revisions = { Automation: automation, Dashboard: dashboard };
   }
-  await pinRequest(db, agentId, key, release, 'dev', () => workflowOperation(db, agentId, 'inspect'));
+  const code = target as Destination;
+  const release = number.padStart(2, '0');
+  const prose = text.replace(/`[^`]*`|"[^"]*"|“[^”]*”/g, '').trim();
+  if (!prose || /\?$|^(?:what|why|when|where|how|is|was|did|has|status|example)\b|\b(?:do not|don.t|never|without|skip)\s+deploy(?:ing)?\b/i.test(prose)) {
+    throw new BranchError(409, 'Questions, examples and excluded deployments are not deployment requests.');
+  }
+  const exact = workflowMessage.exec(text);
+  if (exact && (exact[2]!.toLowerCase() !== code || exact[1]!.padStart(2, '0') !== release)) throw denied('The selected region or release differs from the message.');
+  if (preview) return (await resolve(db, { ...assignment(db, agentId, release, code), revisions })).scope;
+  const numberInText = /\brelease[\s-]+(\d+)\b/i.exec(prose)?.[1];
+  if (numberInText && numberInText.padStart(2, '0') !== release && !revisions) {
+    throw new BranchError(409, 'The selected release differs from the requested number.');
+  }
+  const key = code + '-chat:' + seq + ':' + randomUUID();
+  await pinRequest(db, agentId, key, release, code, () => workflowOperation(db, agentId, 'inspect'), revisions);
 }
 
 function checkPair(s: Selection, scope: DeploymentScope) {
-  const { release, code, ...assignment } = s;
-  const { target } = destination(code);
-  const ref = scope.repositories[0]?.branch;
-  if (!ref?.startsWith('refs/tags/') || !eligible(ref.slice('refs/tags/'.length), s) ||
-      scope.repositories.length !== 2 || scope.repositories.some(r => r.branch !== ref) ||
-      !equal(scope, { ...scope, ...target, ...assignment })) throw denied();
+  if (s.agentId !== scope.agentId || s.projectId !== scope.projectId || s.jobId !== scope.jobId ||
+      scope.repositories.length !== 2 || scope.repositories.some(r => !/^[0-9a-f]{40}$/.test(r.revision))) throw denied('The selected repositories are missing a commit or belong to another owner.');
 }
 
 export function bindWorkflow(db: Db, agent: string, key: string, receipt: string, scope: DeploymentScope) {
   const pending = intent(db, agent);
-  if (pending.message !== key || !equal(scope, pending.scope)) throw denied();
+  if (pending.message !== key || !equal(scope, pending.scope)) throw denied('The pending selection changed before the receipt was saved.');
   db.prepare('UPDATE workflow_requests SET receipt = ? WHERE message = ?').run(receipt, key);
 }
 
@@ -207,7 +197,6 @@ const script = '/opt/railpod/ssh-launcher/pull_branch_and_deploy_release.sh';
 const sshOptions = ['-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oForwardAgent=no',
   '-oClearAllForwardings=yes', '-oConnectTimeout=15'];
 const modes = { deploy: '--apply', verify: '--verify' };
-const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 
 // A legacy Workflow command in an unrelated project must not run as a generic shell command.
 export function reservedWorkflowTarget(projectId: string): boolean {
@@ -216,74 +205,67 @@ export function reservedWorkflowTarget(projectId: string): boolean {
     [config.command, config.verify].some(command => command.split(/\s+/).includes('ubuntu@' + host)));
 }
 
-// Legacy settings can veto a conflicting operation but never supply executable arguments.
-function timeoutMinutes(projectId: string, code?: Destination): number {
-  const { target, login } = destination(code);
-  const raw = readSettings()[deploymentKey(projectId)];
-  if (!raw?.trim()) return DEFAULT_DEPLOY_MINUTES;
-  const saved = JSON.parse(raw);
-  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw denied();
-  const matches = (value: unknown, fixed: string) => value == null ||
-    typeof value === 'string' && (!value.trim() || value.trim().split(/\s+/).join(' ') === fixed);
-  const minutes = saved.deployTimeoutMinutes ?? DEFAULT_DEPLOY_MINUTES;
-  if (!matches(saved.destination, target.host) || !matches(saved.command, ['ssh', login, script, modes.deploy].join(' ')) ||
-      !matches(saved.verify, ['ssh', login, script, modes.verify].join(' ')) ||
-      !Number.isInteger(minutes) || minutes < 1 || minutes > MAX_DEPLOY_MINUTES) throw denied();
-  return minutes;
+// Only the optional timeout applies to the built-in SSH launcher.
+function timeoutMinutes(projectId: string): number {
+  try {
+    const minutes = JSON.parse(readSettings()[deploymentKey(projectId)] || '{}').deployTimeoutMinutes;
+    if (Number.isInteger(minutes) && minutes > 0 && minutes <= MAX_DEPLOY_MINUTES) return minutes;
+  } catch { /* A legacy generic deployment configuration is unrelated. */ }
+  return DEFAULT_DEPLOY_MINUTES;
 }
 export const workflowRunner = ['pull_branch_and_deploy_release.sh', 'release.py', 'activation.py', 'health.py', 'probe.py',
   'probe.js', 'temporal_check.py', 'aws_profile.py', 'pilot.py', 'rds_ca.py'];
 type Pins = Record<typeof names[number], string>;
-type Pair = Pins & { tag: string; objects: Pins };
+type Pair = Pins & { tag: string; objects?: Pins };
 
-async function resolve(db: Db, selection: Selection) {
-  const { release, code, ...assignment } = selection;
-  const { target, name, workers, selector, prefix, login } = destination(code);
+async function resolve(db: Db, selection: Selection, pinned?: DeploymentScope | null) {
+  const { release, code, revisions, ...assignment } = selection;
+  const { target, name, workers, prefix, login } = destination(code);
   const dirs = workflowProject(db, selection.projectId);
-  if (!dirs) throw denied();
+  if (!dirs) throw denied('Cannot identify the registered Automation and Dashboard repositories.');
   const root = dirs[0]!;
   const read = (cwd: string, ...args: string[]) => git(cwd, args, {
     timeoutMs: 5000, env: { GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' },
   });
-  const tooling = (await read(root, 'rev-parse', '--verify', 'refs/remotes/origin/master^{commit}')).trim();
-  const blob = (path: string) => read(root, 'cat-file', 'blob', tooling + ':' + path);
-  const raw = await blob('docs/WORKFLOW_' + prefix + '_TAGS.json');
-  const index = JSON.parse(raw);
-  const versions = Object.entries(index.versions as Record<string, {release: Pair}>)
-    .filter(([key]) => release !== 'intended' || key === 'intended')
-    .map(([, v]) => v.release).filter(p => eligible(p.tag, selection));
-  if (index.host !== target.host || index.region !== target.region || index.target !== name ||
-      index.selector !== selector || (code && index.workers !== workers)) throw denied();
-  if (versions.length !== 1) throw new BranchError(409, 'The Workflow ' + prefix + ' inventory does not identify one matching release for ' + release + '.');
-  const pair = versions[0]!;
-  const branch = 'refs/tags/' + pair.tag;
-  const repositories = await Promise.all(names.map(async (name, i) => {
-    const directory = dirs[i]!;
+  const tooling = (await read(root, 'rev-parse', '--verify', 'refs/remotes/origin/master^{commit}')
+    .catch(() => { throw denied('Automation origin/master is unavailable locally.'); })).trim();
+  const blob = (path: string) => read(root, 'cat-file', 'blob', tooling + ':' + path)
+    .catch(() => { throw denied('Cannot read ' + path + ' from Automation origin/master.'); });
+  let pair: Pair;
+  if (pinned) {
+    const [automation, dashboard] = pinned.repositories;
+    if (!automation || !dashboard) throw denied('The saved receipt is missing a repository revision.');
+    pair = { Automation: automation.revision, Dashboard: dashboard.revision, tag: automation.branch.replace(/^refs\/tags\//, '') };
+  } else if (revisions) {
+    const processing = code === 'dev' && (await read(dirs[1]!, 'ls-tree', revisions.Dashboard, '--', 'clearances/clearances')).trim();
+    pair = { ...revisions, tag: processing ? 'revisions-processing' : 'revisions' };
+  } else {
+    const raw = await blob('docs/WORKFLOW_' + prefix + '_TAGS.json');
+    const index = JSON.parse(raw);
+    const versions = Object.entries(index.versions as Record<string, {release: Pair}>)
+      .filter(([key]) => release !== 'intended' || key === 'intended')
+      .map(([, v]) => v.release).filter(p => eligible(p.tag, selection));
+    if (versions.length !== 1) throw new BranchError(409, 'The Workflow ' + prefix + ' inventory does not identify one release for ' + release + '.');
+    pair = versions[0]!;
+  }
+  const repositories = names.map((name, i) => {
     const revision = pair[name];
-    if (!/^[0-9a-f]{40}$/.test(revision) || !/^[0-9a-f]{40}$/.test(pair.objects[name]) ||
-        (await read(directory, 'cat-file', '-t', branch)).trim() !== 'tag' ||
-        (await read(directory, 'rev-parse', '--verify', branch)).trim() !== pair.objects[name] ||
-        (await read(directory, 'rev-parse', '--verify', branch + '^{commit}')).trim() !== revision) throw denied();
-    return { directory, branch, revision };
-  }));
-  const files = await Promise.all(workflowRunner.map(name => blob('workflow-ec2-ubuntu/' + name)));
-  const launcher = sha(files.join(''));
-  const inventory = sha(raw);
-  const expected = sha(launcher + inventory);
-  const timeout = timeoutMinutes(selection.projectId, code) * 60000;
+    if (!/^[0-9a-f]{40}$/.test(revision)) throw new BranchError(409, 'Missing or invalid ' + name + ' revision.');
+    return { directory: dirs[i]!, branch: revisions ? pair.tag : 'refs/tags/' + pair.tag, revision };
+  });
+  const entry = await blob('workflow-ec2-ubuntu/pull_branch_and_deploy_release.sh');
+  const timeout = timeoutMinutes(selection.projectId) * 60000;
   const verify = ['-nT', ...sshOptions, login, script, '--host', target.host];
   const deploy = ['-T', ...sshOptions, login, '/bin/bash', '-s', '--', '--tooling', tooling, '--host', target.host];
-  // Keep the original verification digest for in-flight DEV receipts from before launcher sync.
-  const digest = (mode: string) => sha(JSON.stringify([target, code && mode === modes.deploy ? deploy : verify,
-    mode, timeout, tooling, launcher, inventory, pair]));
-  const scope = { ...assignment, ...target, repositories, deployDigest: digest(modes.deploy), verifyDigest: digest(modes.verify) };
+  const scope = pinned ?? { ...assignment, ...target, repositories, deployDigest: '', verifyDigest: '' };
   checkPair(selection, scope);
-  return { scope, pair, expected, timeout, verify, deploy, tooling, entry: files[0]!, target, name, workers };
+  return { scope, pair, timeout, verify, deploy, tooling, entry, target, name, workers };
 }
 
 export const workflowSSH = {
-  async run(args: string[], timeout: number, entry?: string) {
+  async run(args: string[], timeout: number, entry?: string, started?: (pid: number) => void) {
     const child = promisify(execFile)('/usr/bin/ssh', args, { timeout, maxBuffer: 65536 });
+    if (child.child.pid) started?.(child.child.pid);
     if (entry) {
       child.child.stdin?.on('error', () => { /* SSH exit and the verified receipt determine success. */ });
       child.child.stdin?.end(entry);
@@ -296,49 +278,56 @@ export const workflowSSH = {
 export async function workflowOperation(db: Db, agent: string, op: Operation, approved?: DeploymentScope,
   receipt?: string, report?: string[]) {
   const current = intent(db, agent, receipt);
-  const { scope, pair, expected, timeout, verify, deploy, tooling, entry, target, name, workers } =
-    await resolve(db, current.selection).catch(error => {
+  const { scope, pair, timeout, verify, deploy, tooling, entry, target, name, workers } =
+    await resolve(db, current.selection, current.scope).catch(error => {
       if (error instanceof BranchError) throw error;
-      throw new BranchError(409, 'Cannot verify the Workflow inventory, launcher or local release tags.');
+      throw new BranchError(409, 'Cannot read the Workflow release inventory or requested Dashboard commit.');
     });
-  if (!equal(intent(db, agent, receipt), current) || (current.scope && !equal(scope, current.scope))) throw denied();
+  if (!equal(intent(db, agent, receipt), current) || (current.scope && !equal(scope, current.scope))) throw denied('The request was cancelled or changed while reading the launcher.');
   if (op === 'inspect') return scope;
   if (!receipt || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(receipt) ||
-      !current.scope || !equal(scope, approved) || !report) throw denied();
+      !current.scope || !equal(scope, approved) || !report) throw denied('The selected revisions do not match this receipt.');
   const row = db.prepare(`SELECT c.result FROM agent_commands c JOIN release_requests r USING(id)
     JOIN release_messages m ON m.receipt = r.id AND m.agent_id = r.agent_id
     WHERE c.id = ? AND c.running = 1 AND r.state = 'running' AND r.agent_id = ? AND r.project_id = ?
-    AND r.job_id = ? AND r.action_id IS ? AND m.message_id = ? AND r.source = ?`)
-    .get(receipt, agent, scope.projectId, scope.jobId, scope.actionId, current.message, 'message:' + current.message);
+    AND r.job_id = ? AND m.message_id = ? AND r.source = ?`)
+    .get(receipt, agent, scope.projectId, scope.jobId, current.message, 'message:' + current.message);
   const run = row && JSON.parse(String(row.result)) as CommandRun;
   const r = run?.reservation;
-  if (!run || run.id !== receipt || run.state !== 'running' || run.plan.command !== 'deploy' || !run.deployStarted ||
-      !r || r.phase !== (op === 'deploy' ? 'deploying' : 'verifying') || r.destination !== target.host ||
-      r.revision !== pair.Automation || r.config !== 'environment:' + scope.deployDigest + ':' + scope.verifyDigest) throw denied();
+  if (!run || run.id !== receipt || run.state !== 'running' || run.plan.command !== 'deploy' && !run.plan.request?.steps.includes('deploy') || !run.deployStarted ||
+      !r || r.phase !== (op === 'deploy' ? 'deploying' : 'verifying') ||
+      r.revision !== pair.Automation) throw denied('The receipt is not running in the requested deployment phase.');
 
   const id = receipt.replaceAll('-', '');
   const reference = '/home/ubuntu/.workflow-release/' + name + '/wf-' + id;
-  if (op === 'deploy' && !current.selection.code) throw denied();
+  if (op === 'deploy' && !current.selection.code) throw denied('Legacy receipt supports verification only.');
   try {
     const stdout = await workflowSSH.run([...(op === 'deploy' ? deploy : verify), '--release-tag', pair.tag, modes[op],
-      '--request-id', id, '--expected', expected], timeout, op === 'deploy' ? entry : undefined);
+      '--request-id', id, '--automation-revision', pair.Automation, '--dashboard-revision', pair.Dashboard], timeout, op === 'deploy' ? entry : undefined, pid => {
+      const worker = workerIdentity(pid);
+      if (worker) db.prepare("UPDATE agent_commands SET result=json_set(result,'$.reservation.worker',json(?)) WHERE id=? AND running=1")
+        .run(JSON.stringify(worker), receipt);
+    });
     const e = JSON.parse(stdout);
-    if (e.target !== name || e.host !== target.host || e.instance !== target.instance || e.region !== target.region ||
-        e.run !== 'wf-' + id || e.expected !== expected || e.tag !== pair.tag || !equal(e.objects, pair.objects) ||
-        !equal(e.commits, { Automation: pair.Automation, Dashboard: pair.Dashboard }) ||
-        ![e.backup, e.installed].every(v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)) ||
-        !(e.status === 'unchanged' && e.restarts === 0 || e.status === 'deployed' && e.restarts === workers + 1) ||
-        e.workers !== workers || e.queues !== 6 || !equal(e.database, ['node','python']) || e.https !== true || e.canary !== true) throw denied();
-    if (current.selection.code && (e.tooling !== tooling || !['installed', 'current', 'updated'].includes(e.sync) ||
-        (e.sync === 'updated' ? typeof e.launcher_backup !== 'string' ||
-          !/^\/opt\/railpod\/launcher-backup-[a-zA-Z0-9_-]+\/ssh-launcher$/.test(e.launcher_backup) : e.launcher_backup != null))) throw denied();
-    const sync = current.selection.code ? ' · ' + target.host + ' · tooling ' + tooling + ' · launcher ' + e.sync +
-      (e.launcher_backup ? ' at ' + e.launcher_backup : '') : '';
-    const line = 'refs/tags/' + pair.tag + ' · ' + names.map(n => n + ' ' + pair[n] + ' (tag object ' + pair.objects[n] + ')').join(' · ') +
-      ' · ' + e.status + ' · restarts ' + e.restarts + ' · installed ' + e.installed + ' · backup ' + e.backup + ' at ' + reference + '/evidence/inventory.json' + sync;
-    if (report.some(s => s.startsWith('refs/tags/')) && !report.includes(line)) throw denied();
+    const label = (v: unknown) => typeof v === 'string' && /^[a-zA-Z0-9._-]{1,100}$/.test(v) ? v : 'unknown';
+    const observed = e.observed ?? e;
+    report.push(op + ' requested ' + target.host + ' · observed ' +
+      [observed.target, observed.host, observed.instance, observed.region].map(label).join(' · ') + ' · reported region ' + label(e.region));
+    if (e.run !== 'wf-' + id) throw denied('The remote receipt ID differs from this run.');
+    if (e.tag !== pair.tag || !equal(e.commits, { Automation: pair.Automation, Dashboard: pair.Dashboard })) {
+      throw denied('The remote checkout did not report the selected commits.');
+    }
+    const failures = [
+      !(e.status === 'unchanged' && e.restarts === 0 || e.status === 'deployed' && e.restarts === workers + 1) && 'service restarts',
+      e.workers !== workers && 'workers', e.queues !== 6 && 'queue coverage',
+      !equal(e.database, ['node','python']) && 'database clients', e.https !== true && 'HTTPS', e.canary !== true && 'canary',
+    ].filter(Boolean);
+    if (failures.length) throw denied('Failed checks: ' + failures.join(', '));
+    const sync = ' · tooling ' + label(e.tooling ?? tooling) + ' · launcher ' + label(e.sync);
+    const line = pair.tag + ' · ' + names.map(n => n + ' ' + pair[n]).join(' · ') +
+      ' · ' + e.status + ' · restarts ' + e.restarts + (e.installed ? ' · installed ' + label(e.installed) : '') + (e.backup ? ' · backup recorded' : ' · no backup requested') + sync;
     if (!report.includes(line)) report.push(line);
-    if (op === 'verify') report.push('Verified backup, ' + workers + ' healthy workers, six queues per worker, Node and Python database clients, HTTPS and canary.');
+    if (op === 'verify') report.push('Verified ' + workers + ' healthy workers, six queues per worker, Node and Python database clients, HTTPS and canary.');
   } catch (error) {
     // Never return provider stderr, remote output, credentials or unvalidated phase names.
     let step = op === 'deploy' ? 'apply' : 'verification';
@@ -349,8 +338,11 @@ export async function workflowOperation(db: Db, agent: string, op: Operation, ap
         if (['prepare', 'preflight', 'verify', 'await', 'publish', 'reload', 'restart', 'ready', 'protect'].includes(phase)) step = phase;
       }
     } catch { /* No structured failure, such as a connection timeout. */ }
-    report.push('Workflow SSH ' + step + ' failed. Inspect ' + reference + '/checkpoint before recovery.');
-    throw new BranchError(409, 'Workflow SSH failed. Check the recorded run before retrying.');
+    report.push('Workflow SSH ' + step + ' failed. Run log: ' + reference + '/checkpoint.');
+    const exit = error as { code?: number; killed?: boolean };
+    const reason = error instanceof BranchError ? error.message : error instanceof SyntaxError ? 'Invalid launcher response.' :
+      exit.killed ? 'SSH timed out.' : exit.code === 255 ? 'SSH connection failed.' : 'Launcher failed during ' + step + '.';
+    throw denied(agent + ' · ' + target.host + ' · ' + op + ' · ' + receipt + ' · ' + reason);
   }
   return scope;
 }

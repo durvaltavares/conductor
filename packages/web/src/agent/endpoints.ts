@@ -43,10 +43,9 @@ const agentPath = (agentId: string, verb: string) =>
   `/api/agents/${encodeURIComponent(agentId)}/${verb}`;
 
 export function sendMessage(agentId: string, body: SendMessageRequest): Promise<SendMessageResponse> {
-  const workflow = /^deploy release [0-9]{2} to workflow\.(us|au)\.?$/i.test(body.text.trim());
-  if (!body.synthetic && (workflow || body.text.trim().startsWith('/release ')) && !body.releaseRequestId) {
+  if (!body.synthetic && body.text.trim().startsWith('/release ') && !body.releaseRequestId) {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
-    body = { ...body, releaseRequestId: (workflow ? Date.now() + '-' : '') + Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('') };
+    body = { ...body, releaseRequestId: Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('') };
   }
   return api(agentPath(agentId, 'message'), { method: 'POST', body });
 }

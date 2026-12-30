@@ -13,8 +13,8 @@ export function ScopeDetails({ scope }: { scope: DeploymentScope }) {
     <div>{scope.actionId === null ? 'Direct chat' : 'Action #' + scope.actionNumber} · {scope.host} · {scope.instance} · {scope.region}</div>
     <div>Identity · {scope.identity}</div>
     {scope.repositories.map((r) => <div key={r.directory}>{r.directory} · {r.branch} · <code>{r.revision}</code></div>)}
-    <div>Deploy SHA-256 · <code>{scope.deployDigest}</code></div>
-    <div>Verify SHA-256 · <code>{scope.verifyDigest}</code></div>
+    {scope.deployDigest && <div>Deploy SHA-256 · <code>{scope.deployDigest}</code></div>}
+    {scope.verifyDigest && <div>Verify SHA-256 · <code>{scope.verifyDigest}</code></div>}
   </>;
 }
 

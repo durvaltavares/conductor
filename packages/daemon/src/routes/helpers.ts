@@ -60,7 +60,7 @@ const releaseTools = new Set<string>(RELEASE_TOOLS);
 
 const releaseDescriptions: Record<ReleaseTool, string> = {
   command_finalize: 'Interpret the user’s natural language, including exclusions. For multiple named projects supply projects together. Follow each pending result with command_status by id. Set steps to exactly the requested operations. Default scope job means my branch. Use project for a request covering all branches. Put explicit exclusions in exclude, including any automatic steps to omit. Preview lists the target, included and skipped branches without running. No second approval. Follow running or queued receipts with command_status.',
-  command_deploy: 'Deploy and verify on explicit user instruction. For Workflow DEV chat use workflowDevRelease with the requested two-digit release or intended for the current DEV inventory selection. No Action needed. Omit this field for other deployments. For general releases with exclusions use command_finalize. Follow the receipt with command_status.',
+  command_deploy: 'Deploy and verify on explicit user instruction. For Workflow pass workflowTarget with workflowRelease (number or intended) or both automationRevision and dashboardRevision commit IDs. No Action needed. Use command_finalize for combined operations. For general releases with exclusions use command_finalize. Follow the receipt with command_status.',
   command_preview_cleanup: 'Preview which of your work can be safely cleaned up. This is read-only and gives no consent to clean up.',
   command_safe_cleanup: 'Safely clean up your exclusively owned, integrated worktree now, under "Allow Safe Cleanup by Agents". Runs at once with no approval.',
   command_status: 'Read your latest scoped command report, or one by receipt id. Set wait to follow a running one until it ends or the call must answer.',
@@ -338,6 +338,13 @@ export function startHelperWithRoles(roles: readonly ToolRole[]): McpTool {
 }
 
 /** The tools this agent is given, in the order of `MCP_TOOLS`. */
+const workflowFields = {
+  automationRevision: { type: 'string', pattern: '^[0-9a-f]{40}$' },
+  dashboardRevision: { type: 'string', pattern: '^[0-9a-f]{40}$' },
+  workflowTarget: { type: 'string', enum: ['dev', 'us', 'au'] },
+  workflowRelease: { type: 'string', description: 'Requested release number or intended.' },
+};
+
 export function toolsFor(access: ToolAccess): McpTool[] {
   const roles = access.roles ?? [];
   const tools: McpTool[] = MCP_TOOLS.filter((t) =>
@@ -352,12 +359,12 @@ export function toolsFor(access: ToolAccess): McpTool[] {
   }, ...RELEASE_TOOLS.map((name) => ({
     name, description: releaseDescriptions[name],
     inputSchema: { type: 'object', additionalProperties: false, properties:
-      name === 'command_finalize' ? { scope: { type: 'string', enum: ['job', 'project'] }, preview: { type: 'boolean' },
+      name === 'command_finalize' ? { ...workflowFields, scope: { type: 'string', enum: ['job', 'project'] }, preview: { type: 'boolean' },
         projects: { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1, uniqueItems: true },
         exclude: { type: 'array', items: { type: 'string', enum: ['commit', 'merge', 'push', 'deploy', 'cleanup'] }, uniqueItems: true },
         steps: { type: 'array', items: { type: 'string', enum: ['commit', 'merge', 'push', 'deploy', 'cleanup'] }, minItems: 1, uniqueItems: true },
         push: { type: 'boolean' }, deploy: { type: 'boolean' }, cleanup: { type: 'boolean' } }
-        : name === 'command_deploy' ? { workflowDevRelease: { type: 'string', pattern: '^(?:[0-9]{2}|intended)$' } }
+        : name === 'command_deploy' ? { ...workflowFields, workflowDevRelease: { type: 'string' } }
         : name === 'command_status' ? { id: { type: 'string' }, wait: { type: 'boolean' } } : {} },
   }))] : tools;
 }

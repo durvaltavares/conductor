@@ -861,13 +861,24 @@ snapshots or on either default branch stops publication.
 Publishing tags does not update the release inventory, run a deployment or
 dispatch GitHub Actions. Request tag publication separately from a branch release.
 
-**Deploying to workflow.dev.** Ask the Automation lead in chat. No active
-Action or special wording is needed. Name a release to select it, or leave
-out the number to use the release marked `intended` in Automation’s DEV
-inventory. Conductor checks deployment permission and both repositories’
-annotated tags, then verifies the deployment. A retry of the same message
-returns the original receipt. US and AU still require an active Action and
-the numbered deployment request.
+**Workflow deployments.** Ask the Automation lead to deploy to DEV, US or AU
+in ordinary chat. The lead needs deployment permission. No Action or separate
+environment grant is needed. You can include Git operations in the same request.
+Conductor checks the permissions for each requested step and honors exclusions.
+
+Name a release, ask for the release marked `intended` in the selected inventory,
+or supply both Automation and Dashboard commit IDs. Conductor never fills in
+a missing commit from the latest branch. The SSH launcher fetches the selected
+commits into separate temporary checkouts. Matching tags, deployment checksums,
+automatic backups and recovery of earlier attempts are no longer required.
+Existing backups and separately requested recovery remain available.
+
+Each deployment request gets a new receipt, even for the same release. Requests
+to the same host wait in order. Status checks only read the receipt. After a
+restart Conductor follows an existing process and verifies its outcome without
+repeating the deployment. The report lists requested and observed destinations,
+both commits, worker and queue coverage, database clients, HTTPS and canary
+results. A failed verification is shown separately from a failed deployment.
 
 For **Claude**, the switches below control individual tools.
 

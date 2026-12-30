@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { type CommandRun } from '@conductor/shared';
+import { workflowStatus, type CommandRun } from '@conductor/shared';
 import { api } from '../lib/feed.js';
 import { CommandScope } from './AgentCommands.js';
 
@@ -11,6 +11,7 @@ export interface ProjectCommand {
   id: string; agentId: string; jobId: string; name: string | null;
   stage: string | null; state: CommandRun['state']; check?: CommandRun['check'];
   steps?: string[]; createdAt?: number | null; actionNumber?: number | null;
+  deployment?: string; destination?: string | null;
   output?: string; tested?: string; verified?: string; target?: string;
 }
 
@@ -47,7 +48,10 @@ export function ReleaseDetails({ run, linked, refresh }: { run:CommandRun; linke
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
   const { plan, progress } = run;
-  const agent = plan.requester!;
+  const agent = plan.requester;
+  const deployment = workflowStatus(run);
+  if (!agent) return <section><strong>Release {run.id} · {run.state}</strong>
+    <ol>{run.report.map((line,i) => <li key={i}>{line}</li>)}</ol></section>;
   const failed = run.state === 'failed' || run.state === 'interrupted';
   const retry = async () => {
     setBusy(true);
@@ -70,10 +74,10 @@ export function ReleaseDetails({ run, linked, refresh }: { run:CommandRun; linke
       {progress && <p>Integration revision · <code>{progress.target}</code></p>}
       {plan.request?.steps.includes('cleanup') && <p>Cleaned jobs · {progress?.cleaned.join(', ') || 'None'}</p>}
       {progress?.tested && <p>Checks passed at {progress.tested}</p>}
-      {run.deployStarted && <p>Deployment · {run.reservation?.settled === 'completed' ? 'verified' : run.deployed ? 'verification pending' : 'started, check outcome'}</p>}
+      {deployment ? <p>{plan.destination} · {deployment}</p> : run.deployStarted && <p>Deployment · {run.reservation?.settled === 'completed' ? 'verified' : run.deployed ? 'verification pending' : 'started, check outcome'}</p>}
       <ol id={'output-'+run.id}>{run.report.map((line,i) => <li key={i}>{line}</li>)}</ol>
       {failed && <div>
-        {run.deployStarted ? <a href="#attention">Check deployment in Needs You</a> :
+        {run.deployStarted && !deployment ? <a href="#attention">Check deployment in Needs You</a> :
          /branch|conflict|origin|worktree/i.test(output) ? <a href={'#branches?projectId='+encodeURIComponent(agent.projectId)}>Review branches</a> :
          /permission|allow |denied|grant/i.test(output) ? <a href="#release-guardrails" onClick={e => {
            e.preventDefault();
@@ -81,7 +85,7 @@ export function ReleaseDetails({ run, linked, refresh }: { run:CommandRun; linke
          }}>Review Guardrails</a> : <a href={'#output-'+run.id} onClick={e=>{
            e.preventDefault(); document.getElementById('output-'+run.id)?.lastElementChild?.scrollIntoView();
          }}>Review step output</a>}
-        {!run.deployStarted && progress && !progress.cleaned.length && progress.retries < 2 &&
+        {!deployment && !run.deployStarted && progress && !progress.cleaned.length && progress.retries < 2 &&
           <button className="ag-pill" type="button" disabled={busy} onClick={() => void retry()}>Retry this release</button>}
       </div>}
       {error && <p role="alert">{error}</p>}

@@ -99,9 +99,9 @@ export function readyAction(db: Db, agentId: string) {
 }
 
 export function assignedScope(db: Db, agent: Agent, scope: DeploymentScope, workflow = false): boolean {
-  const item = readyAction(db, agent.id);
   if (scope.agentId !== agent.id || scope.jobId !== agent.jobId || scope.projectId !== agent.projectId) return false;
-  if (scope.actionId === null) return workflow && item?.status !== 'active';
+  if (workflow) return true;
+  const item = readyAction(db, agent.id);
   return item?.id === scope.actionId && item.number === scope.actionNumber &&
     (item.updatedAt === scope.actionUpdatedAt || (item.status === 'active' &&
       db.prepare('SELECT claimed_at FROM environment_grants WHERE agent_id = ? AND action_id = ?').get(agent.id, item.id)?.claimed_at === item.updatedAt));

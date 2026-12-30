@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { getAgent } from '../session/store.js';
 import { workflowRoute } from '../session/workflow.js';
 import { assignedScope } from '../session/environment.js';
-import { NO_ENVIRONMENT_GRANT, AGENT_COMMANDS, type AgentCommand, type CommandRun } from '@conductor/shared';
+import { workflowStatus, NO_ENVIRONMENT_GRANT, AGENT_COMMANDS, type AgentCommand, type CommandRun } from '@conductor/shared';
 import { openDb } from '../db/index.js';
 import { inspectDeploy, isExecuting, latestCommand, prepareAgentCommand, readCommand, recoverAgentCommands, startAgentCommand, type PreparedCommand } from '../session/agent-commands.js';
 import { followDeployments, releaseReservation, verifyReservation } from '../session/deploy-reservation.js';
@@ -117,7 +117,7 @@ export default async function agentCommandRoutes(app: FastifyInstance): Promise<
         const run = JSON.parse(String(result)) as CommandRun;
         const { progress, plan } = run;
         return {
-          ...entry, state: run.state, stage: run.current, check: run.check,
+          ...entry, state: run.state, deployment: workflowStatus(run), destination: plan.destination, stage: run.current, check: run.check,
           steps: plan.request?.steps ?? [plan.command], output: run.report.at(-1)?.slice(-500),
           tested: progress?.tested, verified: progress?.verified, target: plan.target,
         };
