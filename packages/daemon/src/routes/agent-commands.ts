@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { getAgent } from '../session/store.js';
 import { workflowRoute } from '../session/workflow.js';
 import { assignedScope } from '../session/environment.js';
-import { NO_ENVIRONMENT_GRANT, AGENT_COMMANDS, type AgentCommand } from '@conductor/shared';
+import { NO_ENVIRONMENT_GRANT, AGENT_COMMANDS, type AgentCommand, type CommandRun } from '@conductor/shared';
 import { openDb } from '../db/index.js';
 import { inspectDeploy, isExecuting, latestCommand, prepareAgentCommand, readCommand, recoverAgentCommands, startAgentCommand, type PreparedCommand } from '../session/agent-commands.js';
 import { followDeployments, releaseReservation, verifyReservation } from '../session/deploy-reservation.js';
@@ -97,10 +97,32 @@ export default async function agentCommandRoutes(app: FastifyInstance): Promise<
     try { return await retryRelease(db, req.params.agentId, req.params.id); }
     catch (error) { return reply.code(409).send({ error: error instanceof BranchError ? error.message : 'Check the saved release scope.' }); }
   });
-  app.get<{ Params: { projectId: string } }>('/api/projects/:projectId/release-reports', async (req) =>
-    db.prepare(`SELECT r.id, r.agent_id AS agentId, r.job_id AS jobId, r.state, json_extract(c.result,'$.current') AS stage,
-      json_extract(c.result,'$.plan.requester.name') AS name FROM release_requests r JOIN agent_commands c ON c.id=r.id
-      WHERE r.project_id=? ORDER BY r.created_at DESC LIMIT 12`).all(req.params.projectId));
+  app.get<{ Params: { projectId: string }; Querystring: { dashboard?: string } }>(
+    '/api/projects/:projectId/release-reports', async (req) => {
+      if (req.query.dashboard !== '1') {
+        return db.prepare(`SELECT r.id, r.agent_id AS agentId, r.job_id AS jobId, r.state, json_extract(c.result,'$.current') AS stage,
+          json_extract(c.result,'$.plan.requester.name') AS name FROM release_requests r JOIN agent_commands c ON c.id=r.id
+          WHERE r.project_id=? ORDER BY r.created_at DESC LIMIT 12`).all(req.params.projectId);
+      }
+      // One read for the whole dashboard. Include standalone commands and every outstanding
+      // receipt, even if other agents have filled the recent releases list since it started.
+      const rows = db.prepare(`SELECT c.id, c.agent_id AS agentId, a.job_id AS jobId, a.name,
+          r.created_at AS createdAt, r.action_number AS actionNumber, c.result
+        FROM agent_commands c JOIN agents a ON a.id=c.agent_id AND a.project_id=c.project_id
+        LEFT JOIN release_requests r ON r.id=c.id
+        WHERE c.project_id=? AND (c.running=1 OR r.state IN ('queued','awaiting_approval')
+          OR c.rowid IN (SELECT MAX(rowid) FROM agent_commands WHERE project_id=? GROUP BY agent_id))
+        ORDER BY c.rowid DESC`).all(req.params.projectId, req.params.projectId);
+      return rows.map(({ result, ...entry }) => {
+        const run = JSON.parse(String(result)) as CommandRun;
+        const { progress, plan } = run;
+        return {
+          ...entry, state: run.state, stage: run.current, check: run.check,
+          steps: plan.request?.steps ?? [plan.command], output: run.report.at(-1)?.slice(-500),
+          tested: progress?.tested, verified: progress?.verified, target: plan.target,
+        };
+      });
+    });
 
   // Accounting for a deployment whose outcome is unknown (Amendment 252): yours, from Needs You, never an agent's.
   app.post<{ Params: { id: string }; Body: { action?: unknown } }>('/api/deployments/:id/reconcile', async (req, reply) => {

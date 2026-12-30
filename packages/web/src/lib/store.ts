@@ -483,6 +483,17 @@ export function useAgentEvents(agentId: string | null): Event[] {
   );
 }
 
+/** One subscription for a project's rows, including folded helpers. Reuse the normal history cache. */
+export function useProjectEvents(projectId: string, agents: readonly Agent[]): ReadonlyMap<string, Event[]> {
+  const generation = useSelect('generation', (s) => s.generation);
+  useEffect(() => {
+    for (const a of agents) store.backfill('agent', a.id);
+  }, [agents, generation]);
+  return useSelect(`events:project:${projectId}`, (s) =>
+    new Map(s.agents.filter(a => a.projectId === projectId).map(a => [a.id, s.eventsByAgent.get(a.id) ?? []])),
+  );
+}
+
 export function useJobEvents(jobId: string | null): Event[] {
   useBackfill('job', jobId);
   return useSelect(`events:job:${jobId}`, (s) =>

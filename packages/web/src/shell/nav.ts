@@ -28,6 +28,8 @@
 
 import type { Agent, DevServer, Job, Project } from '@conductor/shared';
 import { navigate, type NavParams } from '../lib/nav.js';
+import { writeSetting } from '../lib/settings.js';
+import { PROJECTS_ALL_KEY } from './navorder.js';
 import { setScope } from './scope.js';
 
 /**
@@ -111,6 +113,7 @@ export function selectProject(
     openActionGroups(projectId);
     return;
   }
+  if (here.id === SCREEN.project && projectId) return openProject(projectId);
   if (PROJECT_PARAM_SCREENS.includes(here.id)) {
     navigate(here.id, projectId ? { projectId } : {});
     return;
@@ -123,6 +126,7 @@ export function selectProject(
 // ── destinations ────────────────────────────────────────────────────────────
 
 export function openProject(projectId: string): void {
+  writeSetting(PROJECTS_ALL_KEY, null);
   remember({ projectId });
   navigate(SCREEN.project, { projectId });
 }

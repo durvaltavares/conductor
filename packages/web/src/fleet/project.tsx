@@ -33,7 +33,8 @@ import {
   useServers,
 } from '../lib/store.js';
 import { projectPairWords, projectSpendOf } from '../shell/spend.js';
-import { useNavParams } from '../lib/nav.js';
+import { Dashboard } from './Dashboard.js';
+import { navigate, useNavParams } from '../lib/nav.js';
 import { isFinished, markJobsSeen, useTabVisible, useUnseenJobs } from '../lib/seen.js';
 import {
   SCREEN,
@@ -288,9 +289,7 @@ function AllProjectsPage({
     <div className="fl-screen">
       <div className="fl-pane">
         <div className="fl-panehead">
-          <span className="ui-crumb">
-            <b>all projects</b>
-          </span>
+          <b className="pj-colname">All projects</b>
           <span className="pj-headspend">{projects.length} projects</span>
           <div className="fl-panehead-r">{allSwitch}</div>
         </div>
@@ -341,7 +340,8 @@ function AllProjectsPage({
 
 export function ProjectScreen() {
   const projects = useProjects();
-  const routed = useNavParams(SCREEN.project)['projectId'];
+  const params = useNavParams(SCREEN.project);
+  const routed = params['projectId'];
 
   /*
    * The hash wins. Arriving by hotkey it says nothing, so fall back to the last
@@ -477,8 +477,14 @@ export function ProjectScreen() {
     );
   }
 
+  if (params.view !== 'tools') {
+    return <Dashboard key={project.id} project={project} agents={agents} jobs={jobs} pending={pending}
+      color={projClass(projectColors(projects).get(project.id))} allSwitch={allSwitch}
+      openTools={() => navigate(SCREEN.project, { projectId: project.id, view: 'tools' })} />;
+  }
+
   return (
-    <div className="fl-screen">
+    <div className="fl-screen pj-tools">
       {/* ── project column: this project's name, facts, actions and notes ── */}
       <div className="pj-col" style={{ width: `${column.size}px` }}>
         <div className="pj-colhead">
@@ -588,6 +594,7 @@ export function ProjectScreen() {
           </span>
 
           <div className="fl-panehead-r">
+            <button type="button" className="fl-btn" onClick={() => openProject(project.id)}>Dashboard</button>
             {allSwitch}
             <button
               type="button"

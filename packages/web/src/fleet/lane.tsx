@@ -15,12 +15,14 @@ import { marksOrchestrator } from '@conductor/shared';
 import { useAgentEvents } from '../lib/store.js';
 import { useActivity, useElapsedMs } from '../shell/clock.js';
 import { budgetOf } from '../shell/autonomy.js';
-import { currentAction, shownStatus, startedMs, tailLines } from '../shell/describe.js';
-import { openAgent } from '../shell/nav.js';
+import { firstLine, currentAction, shownStatus, startedMs, tailLines } from '../shell/describe.js';
+import { hrefFor } from '../lib/nav.js';
+import { SCREEN, openActions, openAgent } from '../shell/nav.js';
 import { HandOffChip } from './HandOffChip.js';
 import { shortModel } from '../lib/models.js';
 import { capabilitiesOf, tokenWords, useProviders } from '../lib/providers.js';
 import {
+  Chevron,
   Dot,
   OrchestratorMark,
   ProviderBadge,
@@ -28,6 +30,7 @@ import {
   STATUS_KEY,
   STATUS_WORD,
   Tag,
+  fmtAge,
   fmtElapsed,
   fmtMoney,
   fmtTokens,
@@ -35,6 +38,8 @@ import {
 import { SourceMark } from '../shell/SourceMark.js';
 import { useAgentLabel, useAgentLabels } from '../agent/label.js';
 import { agentPairWords } from '../shell/spend.js';
+import type { Row, Work } from './dashboardRows.js';
+import { reportHref } from '../agent/ReleaseDetails.js';
 
 export function Lane({
   agent,
@@ -207,4 +212,50 @@ export function Lane({
       </div>
     </div>
   );
+}
+
+export function WorkLink({ work, short, context = 'work' }: { work: Work; short?: boolean; context?: string }) {
+  const { item, group } = work;
+  return <button type="button" className="pd-link" data-focus={context + item.id} title={group.name + ' · ' + item.name}
+    aria-label={`#${item.number} ${item.name}`}
+    onClick={() => openActions(group.projectId, group.id, item.id)}>
+    #{item.number}{!short && ' ' + item.name}
+  </button>;
+}
+
+export function DashboardLane({ row, helpers, open, toggle, now }: {
+  row: Row; helpers: Row[]; open: boolean; toggle: () => void; now: number;
+}) {
+  const { agent, name, status, idle, ended, active, last, ask, step, events, lastAt, command } = row;
+  const request = row.request;
+  const start = startedMs(agent, events);
+  const end = ended ? agent.endedAt ?? lastAt : null;
+  const elapsed = !start || idle || status === 'queued' || (ended && !end) ? '—' :
+    fmtElapsed((end ? Date.parse(end) : now) - start);
+  const badge = <Tag tone={idle ? 'idle' : STATUS_KEY[status]}>{idle || status === 'done' ? 'idle' : STATUS_WORD[status]}</Tag>;
+  return <div className="pd-row">
+    <div>
+      <button className="pd-link pd-name" data-focus={agent.id} onClick={() => openAgent(agent)}>{name}</button>
+      <div className="pd-meta" title={agent.model}>{shortModel(agent.model)}</div>
+      {helpers.length > 0 && <button className="pd-link" onClick={toggle} aria-expanded={open}>
+        <Chevron open={open} /> Helpers · {helpers.length}
+      </button>}
+    </div>
+    <div>
+      {request ? <a data-focus={'request-' + request.requestId} href={hrefFor(SCREEN.attention, { requestId: request.requestId })}>{badge}</a> : badge}
+      <div className="pd-meta">{elapsed === '—' ? '—' : (ended ? 'Last run ' : 'Elapsed ') + elapsed}</div>
+    </div>
+    <div>
+      <div className="ui-lab">{row.stalled ? 'Stalled Action' : active ? 'Active Action' : ended && last ? 'Last closed' : ended ? 'Last instruction' : 'Instruction'}</div>
+      {active ? <WorkLink work={active} /> : ended && last ? <WorkLink work={last} /> :
+        <span title={ask}>{firstLine(ask) || '—'}</span>}
+    </div>
+    <div>
+      <div className="ui-lab">{command ? 'Command' : 'Step'}</div>
+      {command ? <a data-focus={command.id} className="pd-link" href={reportHref(agent.id, command.id)}>{step}</a>
+        : row.tool && status === 'working' ? <button className="pd-link" data-focus={'tool-' + agent.id} onClick={() => openAgent(agent)}>{firstLine(step)}</button>
+        : firstLine(step)}
+      <div className="pd-meta" title={lastAt ?? ''}>Last activity · {lastAt ? fmtAge(now - Date.parse(lastAt)) : '—'}</div>
+    </div>
+  </div>;
 }
