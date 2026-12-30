@@ -7,21 +7,34 @@ export function reportHref(agentId: string, id: string) {
   return '#agent?agentId=' + encodeURIComponent(agentId) + '&commandId=' + encodeURIComponent(id);
 }
 
-interface Entry { id:string; agentId:string; jobId:string; name:string; stage:string | null; state:string }
-export function ProjectReleases({ projectId }: { projectId:string }) {
-  const [rows, setRows] = useState<Entry[]>([]);
+export interface ProjectCommand {
+  id: string; agentId: string; jobId: string; name: string | null;
+  stage: string | null; state: CommandRun['state']; check?: CommandRun['check'];
+  steps?: string[]; createdAt?: number | null; actionNumber?: number | null;
+  output?: string; tested?: string; verified?: string; target?: string;
+}
+
+export function useProjectCommands(projectId: string, dashboard = false) {
+  const [rows, setRows] = useState<ProjectCommand[]>([]);
+  const [stale, setStale] = useState(false);
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
-      const result = await api<Entry[]>('/api/projects/' + encodeURIComponent(projectId) + '/release-reports').catch(() => undefined);
+      const result = await api<ProjectCommand[]>('/api/projects/' + encodeURIComponent(projectId) + '/release-reports' + (dashboard ? '?dashboard=1' : '')).catch(() => undefined);
       if (stopped) return;
+      setStale(!result);
       if (result) setRows(result);
       timer = setTimeout(refresh, result?.some(r => r.state === 'running' || r.state === 'queued') ? 2000 : 8000);
     };
     void refresh();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [projectId]);
+  }, [projectId, dashboard]);
+  return { rows, stale };
+}
+
+export function ProjectReleases({ projectId }: { projectId:string }) {
+  const { rows } = useProjectCommands(projectId);
   return rows.length ? <details className="pj-facts ag-releases">
     <summary>Releases · {rows[0]?.stage ?? rows[0]?.state}</summary>
     {rows.map(row => <p key={row.id}><a href={reportHref(row.agentId,row.id)}>

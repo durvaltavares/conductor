@@ -23,6 +23,7 @@ import {
   actionGroupDeleteRefusal,
   actionGroupStatus,
   actionMoveRefusal,
+  actionSequence,
   type ActionDependencies,
   type ActionGroup,
   type ActionItem,
@@ -514,9 +515,7 @@ export function nextAction(db: Db, agentId: string, number?: number, claim = tru
   ).sort((a, b) => byName.compare(a.group_name, b.group_name) || a.position - b.position);
   const open = mine.filter((i) => i.group_held === 0);
   const project = open.some((i) => i.dependencies) ? projectItems(db, open[0]!.project_id) : [];
-  const available = open.filter((i) => waitingOn(i, project).length === 0);
-  const active = available.find((i) => i.status === 'active');
-  const ready = available.filter((i) => i.status === 'assigned');
+  const { active, ready } = actionSequence(mine, i => i.group_held !== 0, i => waitingOn(i, project).length > 0);
   const pick = number === undefined ? active ?? ready[0] : active ?? ready.find((i) => i.number === number);
   if (number !== undefined && pick?.number !== number) throw new ActionError('That Action is not ready for this agent.', 409);
   if (!pick) return { kind: 'none', held: [...new Set(mine.filter((i) => i.group_held === 1).map((i) => i.group_name))], waiting: [...new Set(open.flatMap((i) => waitingOn(i, project)))] };

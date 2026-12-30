@@ -83,6 +83,18 @@ export function actionAgentIdle(status: AgentStatus): boolean {
   return status === 'done' || status === 'failed' || status === 'stopped' || status === 'paused';
 }
 
+/** Read the current Action and the remaining queue in scheduler order, without claiming work.
+ * The caller supplies one owner's items in group/position order and the daemon's dependency results. */
+export function actionSequence<T extends { status: ActionStatus }>(
+  ordered: readonly T[], held: (item: T) => boolean, waiting: (item: T) => boolean,
+) {
+  const available = ordered.filter(item => !held(item) && !waiting(item));
+  return {
+    active: available.find(item => item.status === 'active'),
+    ready: available.filter(item => item.status === 'assigned'),
+  };
+}
+
 export type ActionDependencies = number[] | 'group';
 
 /** One thing to do (Amendment 224). */
