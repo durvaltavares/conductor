@@ -4,7 +4,7 @@ import type { Db } from '../db/index.js';
 import { eventLog } from '../eventlog.js';
 import { hub } from '../hub.js';
 import { BranchError } from '../workspace/branches.js';
-import { bindWorkflow, intent, workflowRoute } from './workflow.js';
+import { bindWorkflow, intent, pinDevChat, workflowMessage, workflowRoute } from './workflow.js';
 import { attested, savedEnvironment } from './environment.js';
 import { reserveProjectCommand } from './command-lock.js';
 import { getActionGroup, getActionItem, nextAction } from './actions.js';
@@ -134,7 +134,11 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   const workflow = requested.command.endsWith('deploy') && workflowRoute(db, agentId);
   if (workflow) {
     if (trustedMessage || requested.request || requested.command !== 'deploy') return fail('Use command_deploy for an explicit owner request.');
-    trustedMessage = intent(db, agentId).message;
+    const pinned = intent(db, agentId);
+    if (pinned.message.startsWith('dev-chat:') && pinned.message !== 'dev-chat:' + latestInstruction(db, agentId).seq) {
+      return fail('The deployment instruction changed.');
+    }
+    trustedMessage = pinned.message;
   }
   const replayedMessage = () => trustedMessage
     ? db.prepare('SELECT receipt FROM release_messages WHERE agent_id = ? AND message_id = ?').get(agentId, trustedMessage)
@@ -167,7 +171,8 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   if (denied) return fail(denied);
   const current = nextAction(db, agentId, undefined, false);
   const action = current.kind === 'item' && current.again ? getActionItem(db, current.item.id) : undefined;
-  if (direct?.prepared?.environment && (!action || action.id !== direct.prepared.environment.actionId || requested.cleanupAfter || requested.push)) {
+  if (direct?.prepared?.environment && ((action?.id ?? null) !== direct.prepared.environment.actionId ||
+      (!workflow && !action) || requested.cleanupAfter || requested.push)) {
     return fail('Only a direct deployment during the approved active Action is permitted.');
   }
   const revision = action && actionRevision(action);
@@ -560,6 +565,7 @@ export async function callReleaseTool(db: Db, agentId: string, tool: ReleaseTool
     return releaseReport(agentId, await settledRun(db, agentId, run.id) ?? run);
   }
   const allowed: Record<string, 'string' | 'boolean'> = tool === 'command_status' ? { id: 'string', wait: 'boolean' }
+    : tool === 'command_deploy' ? { workflowDevRelease: 'string' }
     : tool === 'command_finalize' ? { push: 'boolean', deploy: 'boolean', cleanup: 'boolean' } : {};
   if (Object.entries(args).some(([key, value]) => !Object.hasOwn(allowed, key) || typeof value !== allowed[key])) {
     return fail('Use only the arguments in this command tool’s schema. Conductor supplies the branch, destination and scripts.');
@@ -582,7 +588,18 @@ export async function callReleaseTool(db: Db, agentId: string, tool: ReleaseTool
     : tool === 'command_deploy' ? 'deploy' : 'cleanup';
   const request: ReleaseRequest = { command, cleanupAfter: args.cleanup === true, push: args.push === true };
   const latest = latestInstruction(db, agentId);
-  if (latest.seq && !(tool === 'command_deploy' && workflowRoute(db, agentId))) {
+  const workflow = tool === 'command_deploy' && workflowRoute(db, agentId);
+  if (args.workflowDevRelease !== undefined && !workflow) return fail('Workflow DEV requires the registered Automation and Dashboard project.');
+  if (workflow) {
+    const exact = workflowMessage.exec(latest.text);
+    const release = args.workflowDevRelease ?? (exact?.[2]?.toLowerCase() === 'dev' ? exact[1] : undefined);
+    if (typeof release === 'string') {
+      const prior = await pinDevChat(db, agentId, latest, release);
+      if (prior) return releaseReport(agentId, readCommand(db, agentId, prior)!);
+      if (latestInstruction(db, agentId).seq !== latest.seq) return fail('The initiating instruction changed.');
+    }
+  }
+  if (latest.seq && !workflow) {
     // Legacy flags cannot express exclusions. Reject a conflicting flag only.
     if (tool === 'command_finalize' && args.push === true && /\b(?:do not|don't|don’t|never|without|skip)\s+push(?:ing)?\b/i.test(latest.text)) {
       return fail('A restricted release instruction excludes push.');

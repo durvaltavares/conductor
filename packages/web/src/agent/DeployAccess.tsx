@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { DEPLOY_SOURCES, NO_ENVIRONMENT_GRANT, RELEASE_PERMISSIONS, type Agent, type DeployEligibility, type EnvironmentGrant } from '@conductor/shared';
+import { DEPLOY_SOURCES, NO_ENVIRONMENT_GRANT, RELEASE_PERMISSIONS, type Agent, type DeployEligibility, type DeploymentScope, type EnvironmentGrant } from '@conductor/shared';
 import { api } from '../lib/feed.js';
 import { errorText } from '../lib/errors.js';
 import { useAgentLabel } from './label.js';
@@ -8,9 +8,9 @@ export function matchesJob(agent: Pick<Agent, 'id' | 'jobId' | 'projectId'>, acc
   return access.agentId === agent.id && access.jobId === agent.jobId && access.projectId === agent.projectId;
 }
 
-export function ScopeDetails({ scope }: { scope: EnvironmentGrant }) {
+export function ScopeDetails({ scope }: { scope: DeploymentScope }) {
   return <>
-    <div>Action #{scope.actionNumber} · {scope.host} · {scope.instance} · {scope.region}</div>
+    <div>{scope.actionId === null ? 'Direct chat' : 'Action #' + scope.actionNumber} · {scope.host} · {scope.instance} · {scope.region}</div>
     <div>Identity · {scope.identity}</div>
     {scope.repositories.map((r) => <div key={r.directory}>{r.directory} · {r.branch} · <code>{r.revision}</code></div>)}
     <div>Deploy SHA-256 · <code>{scope.deployDigest}</code></div>
@@ -51,9 +51,9 @@ export function DeployAccess({ agent, manage = false }: { agent: Agent; manage?:
       {scope ? <ScopeDetails scope={scope} /> : <div>{access.target ?? 'No target'} · {access.revision ?? 'No confirmed revision'}</div>}
       {access.reasons.map((r, i) => <div key={i}>{r}</div>)}
       {access.denials.map((d) => <div key={d.seq}>Denied or failed deployment · {d.agentId} · {d.jobId} · event {d.seq} · {d.ts}</div>)}
-      {manage && access.approved && <button type="button" className="st-pill" onClick={() => void load(null)}>Revoke environment grant</button>}
-      {manage && !access.approved && access.candidate && access.reasons.length === 1 && access.reasons[0] === NO_ENVIRONMENT_GRANT &&
-        <button type="button" className="st-pill" onClick={() => void load(access.candidate)}>Grant only this environment and these revisions</button>}
+      {manage && access.approved?.actionId && <button type="button" className="st-pill" onClick={() => void load(null)}>Revoke environment grant</button>}
+      {manage && !access.approved && scope?.actionId && access.reasons.length === 1 && access.reasons[0] === NO_ENVIRONMENT_GRANT &&
+        <button type="button" className="st-pill" onClick={() => void load(scope)}>Grant only this environment and these revisions</button>}
     </div>}
   </div>;
 }

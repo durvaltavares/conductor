@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { checkpoint } from './checkpoint.js';
 import { intent, reservedWorkflowTarget, workflowRoute } from './workflow.js';
 import { readyAction, assignedScope, attested, revisionProblems, savedEnvironment } from './environment.js';
-import type { ScopedRelease, ReleaseStep, DeployEligibility, EnvironmentGrant, Agent, AgentCommand, BranchInfo, CommandBranch, CommandPlan, CommandRun, Job } from '@conductor/shared';
+import type { ScopedRelease, ReleaseStep, DeployEligibility, DeploymentScope, Agent, AgentCommand, BranchInfo, CommandBranch, CommandPlan, CommandRun, Job } from '@conductor/shared';
 import { releaseLead, RELEASE_STEPS, jobWhenDone, stepsOn, NO_ENVIRONMENT_GRANT, DEFAULT_DEPLOY_MINUTES, commandDeployment, deploymentKey, deployOutcome, isReadOnlyRole, PERSONAS_KEY, personaFor, personasFrom, PUSH_PERMISSION, RELEASE_PERMISSIONS, renamedPersona, reservationHolds, supportsAgentRelease, WRITE_TOOLS } from '@conductor/shared';
 import type { Db } from '../db/index.js';
 import { hub } from '../hub.js';
@@ -228,7 +228,7 @@ export interface PreparedCommand {
   indexes: Record<string, string>;
   /** Run for the agent that asked, at once, under its grants (Amendment 251). Absent for a user's command. */
   direct?: true;
-  environment?: EnvironmentGrant;
+  environment?: DeploymentScope;
 }
 
 async function sameRepository(repo: BranchRepo, path: string): Promise<boolean> {
@@ -378,7 +378,7 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string, re
   const available = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'environment_grants'").get();
   const workflow = workflowRoute(db, agentId, except);
   if (!workflow && reservedWorkflowTarget(project.id)) throw new BranchError(409, 'Workflow requires its registered project.');
-  let approved = available ? savedEnvironment(db, agentId) : null;
+  let approved: DeploymentScope | null = available ? savedEnvironment(db, agentId) : null;
   if (workflow) {
     try { approved = intent(db, agentId, except).scope; } catch { approved = null; }
   }
@@ -429,13 +429,13 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string, re
   eligibility.target = scope?.host ?? config?.destination ?? null;
   eligibility.revision = scope?.repositories[0]?.revision ?? null;
   if (!workflow && general) reasons.push('General production deployment must be off for an environment grant.');
-  if (!approved) reasons.push(workflow ? 'An explicit Workflow release message from the user is required.' : NO_ENVIRONMENT_GRANT);
+  if (!approved) reasons.push(workflow ? 'No release selected. You can ask this agent to deploy to workflow.dev in chat.' : NO_ENVIRONMENT_GRANT);
   if (!workflow && !scope && !config) reasons.push('No deployment and verification configuration is saved for this project.');
   if (!candidate && !workflow) reasons.push('No verified restricted service, deployment identity, target or deploy/verify configuration.');
-  if (!current) reasons.push('An assigned, ready Action is required.');
+  if (!current && !workflow) reasons.push('An assigned, ready Action is required.');
   if (approved && !isDeepStrictEqual(approved, candidate)) reasons.push('The approved target, identity, operations or revisions cannot be confirmed.');
   if (scope) {
-    if (!assignedScope(db, agent, scope)) reasons.push('The project, agent, job or Action assignment changed.');
+    if (!assignedScope(db, agent, scope, workflow)) reasons.push('The project, agent, job or Action assignment changed.');
     reasons.push(...await revisionProblems(project, scope, workflow));
   }
   const why = permitted(db, agent, 'deploy', false, { release: true, environment: true });
@@ -461,14 +461,14 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string, re
   } };
 }
 
-async function runEnvironment(db: Db, scope: EnvironmentGrant, run: CommandRun, validate: () => void, save: () => void): Promise<void> {
+async function runEnvironment(db: Db, scope: DeploymentScope, run: CommandRun, validate: () => void, save: () => void): Promise<void> {
   for (const operation of ['deploy', 'verify'] as const) {
     const { eligibility } = await inspectDeploy(db, scope.agentId, run.id);
     validate();
     const agent = getAgent(db, scope.agentId);
     const workflow = workflowRoute(db, scope.agentId, run.id);
     if (eligibility.reasons.length || !isDeepStrictEqual(eligibility.approved, scope) || !agent ||
-        !assignedScope(db, agent, scope) || !isDeepStrictEqual(workflow ? intent(db, agent.id, run.id).scope : savedEnvironment(db, agent.id), scope) ||
+        !assignedScope(db, agent, scope, workflow) || !isDeepStrictEqual(workflow ? intent(db, agent.id, run.id).scope : savedEnvironment(db, agent.id), scope) ||
         (!workflow && agent.autonomy.release?.deploy) || permitted(db, agent, 'deploy', false, { release: true, environment: true }) ||
         deploymentHeld(db, scope.projectId, run.id)) refuse('Environment grant, assignment, target or revisions changed. Stopped.');
     run.current = (operation === 'deploy' ? 'Deploying to ' : 'Verifying ') + scope.host + ' · ' + scope.instance + ' · ' + scope.region;

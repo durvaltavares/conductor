@@ -193,6 +193,12 @@ export interface EnvironmentGrant {
   repositories: { directory: string; branch: string; revision: string }[];
 }
 
+// A direct Workflow DEV deployment can belong to the chat alone. A stored
+// environment grant always retains its required Action identity.
+export type DeploymentScope = EnvironmentGrant | (Omit<EnvironmentGrant, 'actionId' | 'actionNumber' | 'actionUpdatedAt'> & {
+  actionId: null; actionNumber: null; actionUpdatedAt: null;
+});
+
 export const NO_ENVIRONMENT_GRANT = 'No environment grant for this agent and job.';
 export interface DeployEligibility {
   agentId: string;
@@ -205,8 +211,8 @@ export interface DeployEligibility {
   source: 'environment' | 'general' | 'none';
   target: string | null;
   revision: string | null;
-  approved: EnvironmentGrant | null;
-  candidate: EnvironmentGrant | null;
+  approved: DeploymentScope | null;
+  candidate: DeploymentScope | null;
   reasons: string[];
   denials: { seq: number; ts: string; agentId: string; jobId: string }[];
 }

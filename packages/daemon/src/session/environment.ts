@@ -5,7 +5,7 @@ import { realpath } from 'node:fs/promises';
 import { request } from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
 import { isAbsolute } from 'node:path';
-import type { Agent, EnvironmentGrant, Project } from '@conductor/shared';
+import type { Agent, DeploymentScope, EnvironmentGrant, Project } from '@conductor/shared';
 import type { Db } from '../db/index.js';
 import { BranchError } from '../workspace/branches.js';
 import { git } from '../workspace/git.js';
@@ -71,11 +71,12 @@ export const environmentService = {
   },
 };
 
-export async function attested(operation: Operation, agentId: string, scope?: EnvironmentGrant, receipt?: string,
-  db?: Db, report?: string[]): Promise<EnvironmentGrant> {
+export async function attested(operation: Operation, agentId: string, scope?: DeploymentScope, receipt?: string,
+  db?: Db, report?: string[]): Promise<DeploymentScope> {
   if (db && workflowRoute(db, agentId, receipt)) {
     return workflowOperation(db, agentId, operation, scope, receipt, report);
   }
+  if (scope?.actionId === null) throw unavailable();
   const reply = await environmentService.call(operation, agentId, scope, receipt).catch(() => null) as
     { restricted?: boolean; targetVerified?: boolean; scope?: unknown; receipt?: string; completed?: boolean } | null;
   const g = manifest(reply?.scope);
@@ -97,16 +98,17 @@ export function readyAction(db: Db, agentId: string) {
   return current.kind === 'item' ? current.item : undefined;
 }
 
-export function assignedScope(db: Db, agent: Agent, scope: EnvironmentGrant): boolean {
+export function assignedScope(db: Db, agent: Agent, scope: DeploymentScope, workflow = false): boolean {
   const item = readyAction(db, agent.id);
-  return scope.agentId === agent.id && scope.jobId === agent.jobId && scope.projectId === agent.projectId &&
-    item?.id === scope.actionId && item.number === scope.actionNumber &&
+  if (scope.agentId !== agent.id || scope.jobId !== agent.jobId || scope.projectId !== agent.projectId) return false;
+  if (scope.actionId === null) return workflow && item?.status !== 'active';
+  return item?.id === scope.actionId && item.number === scope.actionNumber &&
     (item.updatedAt === scope.actionUpdatedAt || (item.status === 'active' &&
       db.prepare('SELECT claimed_at FROM environment_grants WHERE agent_id = ? AND action_id = ?').get(agent.id, item.id)?.claimed_at === item.updatedAt));
 }
 
 /** Resolve local branches or the exact paired annotated tags for owner requests. No pulls, provider commands, paths outside the project or lazy fetches. */
-export async function revisionProblems(project: Project, scope: EnvironmentGrant, tags = false): Promise<string[]> {
+export async function revisionProblems(project: Project, scope: DeploymentScope, tags = false): Promise<string[]> {
   const allowed = new Set([project.path, ...project.extraDirs ?? []]);
   const seen = new Set<string>();
   const problems: string[] = [];

@@ -1461,14 +1461,18 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
     if (!agent) return fail(reply, 404, 'no such agent');
     try {
       const message = body.text.trim();
-      if (workflowMessage.test(message)) {
+      const workflow = workflowMessage.exec(message);
+      if (workflow) {
         // The normal message hooks already checked host, origin and any configured token.
         if (body.synthetic || req.headers[RELEASE_SCOPE_HEADER] !== undefined) {
           return fail(reply, 403, 'Send the Workflow release request from the Conductor message box.');
         }
-        return reply.send(await ownerMessage(db, agent.id, message, body.releaseRequestId,
-          () => attested('inspect', agent.id, undefined, undefined, db),
-          text => sup.sendMessage(agent.id, text, false)));
+        // DEV uses ordinary chat. Keep numbered requests from older clients idempotent.
+        if (workflow[2]!.toLowerCase() !== 'dev' || body.releaseRequestId !== undefined) {
+          return reply.send(await ownerMessage(db, agent.id, message, body.releaseRequestId,
+            () => attested('inspect', agent.id, undefined, undefined, db),
+            text => sup.sendMessage(agent.id, text, false)));
+        }
       }
       if (workflowRoute(db, agent.id)) cancelPendingWorkflow(db, agent.id);
       const release = body.synthetic !== true && directRelease(message);
