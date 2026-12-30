@@ -60,7 +60,7 @@ const releaseTools = new Set<string>(RELEASE_TOOLS);
 
 const releaseDescriptions: Record<ReleaseTool, string> = {
   command_finalize: 'Interpret the user’s natural language, including exclusions. For multiple named projects supply projects together. Follow each pending result with command_status by id. Set steps to exactly the requested operations. Default scope job means my branch. Use project for a request covering all branches. Put explicit exclusions in exclude, including any automatic steps to omit. Preview lists the target, included and skipped branches without running. No second approval. Follow running or queued receipts with command_status.',
-  command_deploy: 'For explicit exclusions use command_finalize with steps and exclude. Otherwise deploy and verify the authorized revision now. Restricted targets use their scoped policy and exact release. General deployments require "Allow Production Deployments by Agents". Follow the receipt with command_status.',
+  command_deploy: 'Deploy and verify on explicit user instruction. For Workflow DEV chat use workflowDevRelease with the requested two-digit release or intended for the current DEV inventory selection. No Action needed. Omit this field for other deployments. For general releases with exclusions use command_finalize. Follow the receipt with command_status.',
   command_preview_cleanup: 'Preview which of your work can be safely cleaned up. This is read-only and gives no consent to clean up.',
   command_safe_cleanup: 'Safely clean up your exclusively owned, integrated worktree now, under "Allow Safe Cleanup by Agents". Runs at once with no approval.',
   command_status: 'Read your latest scoped command report, or one by receipt id. Set wait to follow a running one until it ends or the call must answer.',
@@ -357,6 +357,7 @@ export function toolsFor(access: ToolAccess): McpTool[] {
         exclude: { type: 'array', items: { type: 'string', enum: ['commit', 'merge', 'push', 'deploy', 'cleanup'] }, uniqueItems: true },
         steps: { type: 'array', items: { type: 'string', enum: ['commit', 'merge', 'push', 'deploy', 'cleanup'] }, minItems: 1, uniqueItems: true },
         push: { type: 'boolean' }, deploy: { type: 'boolean' }, cleanup: { type: 'boolean' } }
+        : name === 'command_deploy' ? { workflowDevRelease: { type: 'string', pattern: '^(?:[0-9]{2}|intended)$' } }
         : name === 'command_status' ? { id: { type: 'string' }, wait: { type: 'boolean' } } : {} },
   }))] : tools;
 }

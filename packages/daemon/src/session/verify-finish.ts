@@ -1754,6 +1754,26 @@ async function main(): Promise<void> {
         check(region + ' cannot consume an old receipt twice', (duplicate.body as {receipt: string}).receipt === result.id &&
           !!(await requestTool(id, 'command_deploy')).isError && ops() === prefix + ',' + region + '-verify-07');
       }
+      db.prepare("UPDATE action_items SET status = 'closed' WHERE id = ?").run(activeId);
+      const beforeChat = ops();
+      check('Production still requires its assignment', (await ask('Deploy release 07 to workflow.us')).status === 409);
+      const direct = await request('07');
+      check('DEV numbered shortcut works without an Action', direct.state === 'done' &&
+        ops() === beforeChat + ',apply-07,verify-07' &&
+        db.prepare('SELECT action_id FROM release_requests WHERE id = ?').get(direct.id)?.action_id === null);
+      const chat = (text: string) => eventLog().append({ projectId: commandProject, jobId: id, agentId: agent,
+        payload: { kind: 'user_text', text } });
+      chat('Please deploy release 06 to workflow.dev and check the workers.');
+      const selected = { workflowDevRelease: '06' };
+      const chatRun = await terminal(id, await submitRelease(id, 'command_deploy', selected));
+      const replay = await submitRelease(id, 'command_deploy', selected);
+      check('Ordinary DEV chat pins and verifies once with no Action or special message key',
+        chatRun.state === 'done' && replay.id === chatRun.id && ops() === beforeChat + ',apply-07,verify-07,apply-06,verify-06');
+      check('The same request cannot be retargeted', !!(await requestTool(id, 'command_deploy', { workflowDevRelease: '07' })).isError);
+      chat('Please deploy release 07 to workflow.dev');
+      grant(id, 'codex', {});
+      check('Direct DEV chat still requires deployment permission', !!(await requestTool(id, 'command_deploy',
+        { workflowDevRelease: '07' })).isError && ops() === beforeChat + ',apply-07,verify-07,apply-06,verify-06');
       check('Workflow never ran a generic deployment or verification', !existsSync(marker) && generic.mock.callCount() === 0);
     } finally {
       git(commandRoot, 'remote', 'set-url', 'origin', commandBare);

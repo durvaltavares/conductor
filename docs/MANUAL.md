@@ -861,6 +861,14 @@ snapshots or on either default branch stops publication.
 Publishing tags does not update the release inventory, run a deployment or
 dispatch GitHub Actions. Request tag publication separately from a branch release.
 
+**Deploying to workflow.dev.** Ask the Automation lead in chat. No active
+Action or special wording is needed. Name a release to select it, or leave
+out the number to use the release marked `intended` in Automation’s DEV
+inventory. Conductor checks deployment permission and both repositories’
+annotated tags, then verifies the deployment. A retry of the same message
+returns the original receipt. US and AU still require an active Action and
+the numbered deployment request.
+
 For **Claude**, the switches below control individual tools.
 
 **What Bash covers.** Claude Code double-checks some shell commands
