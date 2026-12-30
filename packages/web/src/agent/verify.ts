@@ -21,6 +21,7 @@
  */
 
 import { SyncLabel, SyncDetails } from './InstructionSync.js';
+import { helperSummary } from './AgentSetup.js';
 import type { InstructionStatus } from '@conductor/shared';
 import { matchesJob, ScopeDetails } from './DeployAccess.js';
 import type { DeployEligibility, EnvironmentGrant } from '@conductor/shared';
@@ -1553,6 +1554,18 @@ console.log('\n· Edit Agent keeps one draft for one agent and job');
     !readingAgent('developer', 'developer', BUILT_IN_PERSONAS));
   const writer: Autonomy = { mode: 'bypassPermissions', allowedTools: ['Bash'], disallowedTools: ['WebFetch'],
     release: { deploy: true, finalize: true }, whenDone: { push: true }, effort: 'high', budgetUsd: 75 };
+  const plain = { helpers: 4, helperModel: null, helperRoles: [] };
+  check('the former Setup tab falls back to Reply and helper controls live in Edit Agent',
+    header.includes("savedTab === 'terminal' ? 'terminal' : 'reply'") && !header.includes("bottomTab === 'setup'") &&
+    editor.includes('<legend>Subagents (helpers)</legend>') && editor.includes('<AgentSetup') && editor.includes('Existing helpers'));
+  check('the header shows the saved cap with a default or inherited model, and distinguishes zero',
+    helperSummary({ ...plain, helpers: 0 }, 'agent') === 'Subagents disabled' &&
+    helperSummary({ ...plain, helperModel: 'gpt-6.2-sol' }, 'agent') === 'Subagents enabled · up to 4 × Sol' &&
+    helperSummary(plain, 'claude-sonnet-5') === 'Subagents enabled · up to 4 × sonnet-5');
+  const roles = [{ id: 'developer', model: 'gpt-6.2-sol', autonomy: writer }, { id: 'architect', model: 'gpt-6.2-astra', autonomy: writer }];
+  check('role models determine the summary independently of the number of roles',
+    helperSummary({ ...plain, helperRoles: roles }, 'agent') === 'Subagents enabled · up to 4 · mixed models' &&
+    helperSummary({ ...plain, helperRoles: roles.slice(0, 1) }, 'agent') === 'Subagents enabled · up to 4 × Sol');
   const claude = readingAutonomy(writer, 'claude');
   check('Claude drops writing, unattended shell, push and release and keeps unrelated settings',
     claude.mode === 'default' && !claude.allowedTools.length && !claude.release && !claude.whenDone &&
