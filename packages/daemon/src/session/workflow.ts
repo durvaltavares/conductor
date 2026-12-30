@@ -49,7 +49,7 @@ const names = ['Automation', 'Dashboard'] as const;
 
 // Use only the registered checkout roots. Read local origin metadata without
 // contacting GitHub, resolving SSH aliases or accepting a path from the message.
-function workflowProject(db: Db, projectId: string) {
+export function workflowProject(db: Db, projectId: string) {
   const project = getProject(db, projectId);
   if (!project || project.extraDirs?.length !== 1) return null;
   const dirs = [project.path, project.extraDirs[0]!];
@@ -180,7 +180,7 @@ function timeoutMinutes(projectId: string, code?: Destination): number {
       !Number.isInteger(minutes) || minutes < 1 || minutes > MAX_DEPLOY_MINUTES) throw denied();
   return minutes;
 }
-const runner = ['pull_branch_and_deploy_release.sh', 'release.py', 'activation.py', 'health.py', 'probe.py',
+export const workflowRunner = ['pull_branch_and_deploy_release.sh', 'release.py', 'activation.py', 'health.py', 'probe.py',
   'probe.js', 'temporal_check.py', 'aws_profile.py', 'pilot.py', 'rds_ca.py'];
 type Pins = Record<typeof names[number], string>;
 type Pair = Pins & { tag: string; objects: Pins };
@@ -213,7 +213,7 @@ async function resolve(db: Db, selection: Selection) {
         (await read(directory, 'rev-parse', '--verify', branch + '^{commit}')).trim() !== revision) throw denied();
     return { directory, branch, revision };
   }));
-  const files = await Promise.all(runner.map(name => blob('workflow-ec2-ubuntu/' + name)));
+  const files = await Promise.all(workflowRunner.map(name => blob('workflow-ec2-ubuntu/' + name)));
   const launcher = sha(files.join(''));
   const inventory = sha(raw);
   const expected = sha(launcher + inventory);

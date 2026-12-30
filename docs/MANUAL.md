@@ -829,6 +829,35 @@ and push or deploy outside Conductor’s release controls. Conductor still check
 The GitHub switch also enables reads. Without a writable job branch in its own worktree, only
 reads are available through those GitHub tools.
 
+**Workflow DEV release tags.** On a Codex job with RailPod/Automation as its project
+and RailPod/Dashboard as its only additional folder, the lead can use
+`github_publish_workflow_tags`. The GitHub switch, Allow Commit, Allow GitHub Push
+and Allow Project-Wide Releases must be on. Conductor uses the Automation GitHub
+CLI identity for both repositories. It checks the pinned master and development
+heads, write access and active GitHub tag rules restricting updates and deletion.
+It leaves rules and permissions unchanged. GitHub enforces creation rights.
+
+Supply the reviewed tag, the SHA-256 of `build-manifest.json` as `manifestSha256`,
+and a mode. For `WF-DEV-20261230-RELEASE-08`, the manifest is in
+`~/Downloads/workflow-dev-08/`. Its bundle digest selects the frozen directory
+under `~/.local/share/workflow-release/review/`. The publisher accepts the
+reviewed manual-dispatch workflow only. A new or changed workflow in the
+snapshots or on either default branch stops publication.
+
+- `preview` checks the inputs and available tag names and reports both trees
+  without changing either repository.
+- `publish` creates a parentless commit per frozen file index, including executable
+  modes, and pushes one new annotated tag per repository. It verifies both remote
+  tag objects and peeled commits, installs the verified tags locally without
+  changing branches, and returns both pairs of IDs.
+- `verify` checks an existing pair against the review and installs missing local
+  tags without pushing. No mode replaces a tag. The two pushes are separate.
+  If one fails, inspect both origins before proceeding. A single published tag
+  stays in place and blocks a repeat publication.
+
+Publishing tags does not update the release inventory, run a deployment or
+dispatch GitHub Actions. Request tag publication separately from a branch release.
+
 For **Claude**, the switches below control individual tools.
 
 **What Bash covers.** Claude Code double-checks some shell commands
