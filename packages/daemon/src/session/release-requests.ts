@@ -4,7 +4,7 @@ import type { Db } from '../db/index.js';
 import { eventLog } from '../eventlog.js';
 import { hub } from '../hub.js';
 import { BranchError } from '../workspace/branches.js';
-import { bindWorkflow, intent, managed } from './workflow.js';
+import { bindWorkflow, intent, workflowRoute } from './workflow.js';
 import { attested, savedEnvironment } from './environment.js';
 import { reserveProjectCommand } from './command-lock.js';
 import { getActionGroup, getActionItem, nextAction } from './actions.js';
@@ -131,9 +131,9 @@ function ready(prepared: PreparedCommand): void {
 export async function requestRelease(db: Db, agentId: string, requested: ReleaseRequest, trustedMessage?: string, preview = false): Promise<CommandRun> {
   const agent = getAgent(db, agentId);
   if (!agent) return fail('No such agent.');
-  const workflow = managed(agentId) && requested.command.endsWith('deploy');
+  const workflow = requested.command.endsWith('deploy') && workflowRoute(db, agentId);
   if (workflow) {
-    if (trustedMessage || requested.command !== 'deploy') return fail('Use command_deploy for an explicit owner request.');
+    if (trustedMessage || requested.request || requested.command !== 'deploy') return fail('Use command_deploy for an explicit owner request.');
     trustedMessage = intent(db, agentId).message;
   }
   const replayedMessage = () => trustedMessage
@@ -162,7 +162,7 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
     const e = direct.eligibility;
     return fail(`${e.agentName} (${e.agentId}) · ${e.projectName} (${e.projectId}) · ${e.jobId} · ${e.target ?? 'no target'} · ${e.revision ?? 'no revision'} · permission: ${DEPLOY_SOURCES[e.source]}. ${e.reasons.join(' ')}`);
   }
-  if (workflow && !direct?.prepared?.environment) return fail('Verified workflow.dev SSH configuration required.');
+  if (workflow && !direct?.prepared?.environment) return fail('A verified workflow.dev request is required.');
   const denied = spec || direct?.prepared?.environment ? null : releasePermitted(agent, requested.command, requested.cleanupAfter, pushes);
   if (denied) return fail(denied);
   const current = nextAction(db, agentId, undefined, false);
@@ -582,7 +582,7 @@ export async function callReleaseTool(db: Db, agentId: string, tool: ReleaseTool
     : tool === 'command_deploy' ? 'deploy' : 'cleanup';
   const request: ReleaseRequest = { command, cleanupAfter: args.cleanup === true, push: args.push === true };
   const latest = latestInstruction(db, agentId);
-  if (!managed(agentId) && latest.seq) {
+  if (latest.seq && !(tool === 'command_deploy' && workflowRoute(db, agentId))) {
     // Legacy flags cannot express exclusions. Reject a conflicting flag only.
     if (tool === 'command_finalize' && args.push === true && /\b(?:do not|don't|don’t|never|without|skip)\s+push(?:ing)?\b/i.test(latest.text)) {
       return fail('A restricted release instruction excludes push.');
@@ -633,7 +633,7 @@ async function coordinateProjects(db: Db, agentId: string, args: Record<string, 
           ...spec, coordinator: { agentId, sequence, project: project.name, ownerSequence: latestInstruction(db, owner.id).seq },
         } };
         try {
-          if (!local && spec.steps.includes('deploy') && (managed(owner.id) || savedEnvironment(db, owner.id))) fail('This deployment is bound to its original owner and assignment.');
+          if (!local && spec.steps.includes('deploy') && (workflowRoute(db, owner.id) || savedEnvironment(db, owner.id))) fail('This deployment is bound to its original owner and assignment.');
           const { plan } = await requestRelease(db, owner.id, request, undefined, true);
           if (plan.reason) blockers.add(plan.reason);
           else eligible.push({ owner: owner.id, request, plan });

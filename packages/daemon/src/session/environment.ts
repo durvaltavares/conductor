@@ -9,7 +9,7 @@ import type { Agent, EnvironmentGrant, Project } from '@conductor/shared';
 import type { Db } from '../db/index.js';
 import { BranchError } from '../workspace/branches.js';
 import { git } from '../workspace/git.js';
-import { managed, workflowOperation } from './workflow.js';
+import { workflowRoute, workflowOperation } from './workflow.js';
 import { nextAction } from './actions.js';
 
 const unavailable = () => new BranchError(409, 'Cannot verify the restricted deployment service, identity and target.');
@@ -73,7 +73,7 @@ export const environmentService = {
 
 export async function attested(operation: Operation, agentId: string, scope?: EnvironmentGrant, receipt?: string,
   db?: Db, report?: string[]): Promise<EnvironmentGrant> {
-  if (db && (managed(agentId) || (receipt && db.prepare('SELECT 1 FROM workflow_requests WHERE receipt = ?').get(receipt)))) {
+  if (db && workflowRoute(db, agentId, receipt)) {
     return workflowOperation(db, agentId, operation, scope, receipt, report);
   }
   const reply = await environmentService.call(operation, agentId, scope, receipt).catch(() => null) as

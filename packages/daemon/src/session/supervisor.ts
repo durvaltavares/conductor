@@ -106,6 +106,7 @@ import { rerunNote, rerunStatusNote } from './rerun.js';
 import { recordRunEnd } from './metrics.js';
 import type { AgentBackend } from './backend.js';
 import { createBackend } from './backends/index.js';
+import { manageActions, readyItems } from './action-management.js';
 import { actionAgentIdle } from '@conductor/shared';
 import { ACTION_DECISION_INSTRUCTIONS, ActionError, actionsText, agentAddAction, agentDeleteActions, agentDeleteGroup, agentUpdateAction, blockAction, closeAction, getActionGroup, nextAction, projectActions, type NextAction } from './actions.js';
 import { decideRetry, modelWaitNote, onRetryDue, retryBook, retryNote, type ApiFailure } from './retry.js';
@@ -1534,7 +1535,7 @@ export class Supervisor implements AgentControl {
       }
       if (successful && (turn?.closedAction || setAside) && agent.sdkSessionId && !this.#resumeWanted.has(agentId) && !this.#halting.has(agent.jobId)) {
         const next = nextAction(this.#db, agentId, undefined, false);
-        if (next.kind === 'item' && (turn?.closedAction || !next.again)) {
+        if (next.kind === 'item' && (turn?.closedAction || !next.again) && !this.#actionQueued(agentId)) {
           insertScheduled(this.#db, agentId, null, CONTINUE_ACTIONS +
             'Call action_next for the next ready Action, finish it, and call action_close.\n\n' + ACTION_DECISION_INSTRUCTIONS, 'slot', true);
           broadcastScheduled(this.#db);
@@ -1591,6 +1592,12 @@ export class Supervisor implements AgentControl {
     if (nextForSlot(this.#db, agent.id)) return;
     const m = nextWhenDone(this.#db, agent.id);
     if (!m) return;
+    if (m.synthetic && m.text.startsWith(CONTINUE_ACTIONS) && nextAction(this.#db, agent.id, undefined, false).kind === 'none') {
+      deleteScheduled(this.#db, m.id);
+      broadcastScheduled(this.#db);
+      this.#sendWhenDone(agent);
+      return;
+    }
     if (this.#hold) {
       this.#owedWhenDone.add(agent.id);
       return;
@@ -2105,6 +2112,7 @@ export class Supervisor implements AgentControl {
   actionClose(agentId: string, ref: unknown, summary: unknown): ReturnType<typeof closeAction> {
     if (openRelease(this.#db, agentId, true)) throw new ActionError('This Action’s release is still running. Follow it with command_status and wait, then close it with the result.', 409);
     const release = actionReleaseReport(this.#db, agentId, ref);
+    const project = getAgent(this.#db, agentId)?.projectId;
     const closed = closeAction(this.#db, agentId, ref, release && typeof summary === 'string' ? summary + release : summary);
     const turn = this.#turns.get(agentId);
     if (turn) {
@@ -2112,7 +2120,92 @@ export class Supervisor implements AgentControl {
       this.#turnActions.set(agentId, closed.item.number);
     }
     this.#pushActions(agentId);
+    if (project && this.#db.prepare('SELECT 1 FROM action_wakeups LIMIT 1').get()) {
+      const owners = new Set<string>();
+      for (const item of readyItems(projectActions(this.#db, project))) {
+        if (this.#takeWakeup(item) && item.agentId !== agentId) owners.add(item.agentId!);
+      }
+      for (const owner of owners) this.#queueActions(owner);
+    }
     return closed;
+  }
+
+  #takeWakeup(item: ActionItem): boolean {
+    return !!this.#db.prepare('DELETE FROM action_wakeups WHERE action_id = ? AND agent_id = ?')
+      .run(item.id, item.agentId!).changes;
+  }
+
+  #actionQueued(id: string): boolean {
+    return !!this.#db.prepare(`SELECT 1 FROM scheduled_messages WHERE agent_id = ? AND synthetic = 1
+      AND error IS NULL AND (text LIKE ? OR text LIKE 'Start Action #%')`).get(id, CONTINUE_ACTIONS + '%');
+  }
+
+  #queueActions(id: string, number?: number): string {
+    const agent = getAgent(this.#db, id);
+    if (!agent || (agent.status === 'stopped' && number === undefined)) return 'owner unavailable';
+    if (this.#actionQueued(id)) return 'already queued';
+    const busy = this.#active.has(id) || !actionAgentIdle(agent.status);
+    const next = nextAction(this.#db, id, undefined, false);
+    if (next.kind === 'none') return 'no ready work';
+    if (next.again && busy && next.item.number === number) return 'already active';
+    if (number !== undefined && busy && !next.again && agent.sdkSessionId) {
+      insertScheduled(this.#db, id, null, `Start Action #${number}\n\nCall action_next for this Action, finish it and call action_close. ` +
+        ACTION_DECISION_INSTRUCTIONS, 'slot', true);
+      broadcastScheduled(this.#db);
+      return 'queued after current work';
+    }
+    if (number !== undefined && !busy && (!next.again || next.item.number === number)) {
+      this.startAction(id, number);
+      return 'start requested';
+    }
+    const prompt = CONTINUE_ACTIONS + 'Call action_next for your currently assigned work. Finish each ready Action and call action_close. ' +
+      'Check prior progress first and do not repeat completed work.\n\n' + ACTION_DECISION_INSTRUCTIONS;
+    insertScheduled(this.#db, id, null, prompt, busy && !agent.sdkSessionId ? 'done' : 'slot', true);
+    broadcastScheduled(this.#db);
+    if (!busy) {
+      this.#waitForSlot(agent);
+      this.pump();
+    }
+    return busy ? 'queued after current work' : 'queued';
+  }
+
+  actionsManage(agentId: string, args: Record<string, unknown>) {
+    const { before, after, starts, report } = manageActions(this.#db, agentId, args);
+    if (args.operation === 'list') return report;
+    const old = readyItems(before), ready = readyItems(after);
+    const stopped = new Map<string, number[]>();
+    for (const i of old) {
+      if (i.status !== 'active' || ready.some(r => r.id === i.id && r.agentId === i.agentId)) continue;
+      stopped.set(i.agentId!, [...(stopped.get(i.agentId!) ?? []), i.number]);
+    }
+    this.#pushActions(agentId);
+    for (const [id, numbers] of stopped) {
+      if (id !== agentId) this.tellActions([id], 'Stop work on ' + numbers.map(n => '#' + n).join(', ') +
+        '. Preserve progress. Call action_next to check your remaining assignments.');
+      else report.skipped.push('Stop working on ' + numbers.map(n => '#' + n).join(', ') + ' and preserve progress.');
+    }
+    const wake = new Set(starts.keys());
+    for (const i of ready) {
+      const newlyReady = !old.some(o => o.id === i.id && o.agentId === i.agentId);
+      const requested = newlyReady && (this.#takeWakeup(i) || report.items.some(item => item.id === i.id));
+      if (requested || stopped.has(i.agentId!)) {
+        wake.add(i.agentId!);
+      }
+    }
+    const notifications = [...wake].map(id => {
+      try {
+        return { agentId: id, result: this.#queueActions(id, starts.get(id)) };
+      } catch (err) {
+        return { agentId: id, result: 'Saved but could not queue: ' + thrown(err) };
+      }
+    });
+    // Starting an idle owner may already have claimed the requested item in pump().
+    for (const item of report.items) {
+      if (item.agentId && starts.get(item.agentId) === item.number) {
+        item.status = this.#ownedAction(getAgent(this.#db, item.agentId)!, item.number)?.status ?? item.status;
+      }
+    }
+    return { ...report, notifications };
   }
 
   /** `actions_list` (Amendment 225): the agent's project's Actions in words. */

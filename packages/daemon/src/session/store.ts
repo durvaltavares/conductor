@@ -936,8 +936,14 @@ export function setRecoveredClaudeSession(db: Db, id: string, sdkSessionId: stri
   db.prepare('UPDATE agents SET sdk_session_id = ?, claude_session_cost_base = ? WHERE id = ?').run(sdkSessionId, costBase, id);
 }
 
+export function cancelPendingWorkflow(db: Db, agentId: string) {
+  db.prepare("UPDATE workflow_requests SET boot = '' WHERE agent_id = ? AND receipt IS NULL AND boot != ''").run(agentId);
+}
+
 export function setAgentAutonomy(db: Db, id: string, autonomy: Autonomy): void {
   db.prepare('UPDATE agents SET autonomy = ? WHERE id = ?').run(JSON.stringify(normaliseAutonomy(autonomy)), id);
+  // Restoring a revoked grant must not revive a pending message.
+  if (!autonomy.release?.deploy) cancelPendingWorkflow(db, id);
 }
 
 export function setAgentModel(db: Db, id: string, model: string): void {

@@ -2,6 +2,8 @@ import type { Alert } from '@conductor/shared';
 import { row, rows, type Db } from '../db/index.js';
 
 export const TURN_OUTCOME_INSTRUCTIONS =
+  'Use actions_manage for the user’s project Action and group instructions, including assignment to agents and stack leads. ' +
+  'Access alone never directs delegation. Respect exclusions, resolve names, check saved state before retrying, and report owners, queued versus started work and skips. ' +
   'Before ending a turn, call conductor turn_outcome. Use complete when you need nothing from the user, with a short detail ' +
   'only for a completed deliverable or milestone. Optional offers belong in your reply. For a required decision, ' +
   'prefer the native question tool, or report waiting_for_answer with the exact question and any choices. For approval, ' +

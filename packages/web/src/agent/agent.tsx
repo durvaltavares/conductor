@@ -18,10 +18,11 @@ import { agentTabs } from './tabs.js';
 import { useReplyAcks, useToRead } from '../lib/replies.js';
 import { TermPanel } from './TermPanel.js';
 import { useElapsedMs } from '../shell/clock.js';
+import { useNow } from '../attention/useNow.js';
+import { formatWait } from '../attention/aging.js';
 import { currentAction, dependencyNames, isOutage, shownStatus, startedMs } from '../shell/describe.js';
 import { fullStamp } from '../lib/when.js';
-import { budgetOf, budgetWords } from '../shell/autonomy.js';
-import { Chevron, Dot, OrchestratorMark, ProviderBadge, STATUS_KEY, STATUS_WORD, Tag, fmtElapsed } from '../shell/ui.js';
+import { Chevron, Dot, OrchestratorMark, STATUS_KEY, STATUS_WORD, Tag, fmtElapsed } from '../shell/ui.js';
 import { Splitter } from '../shell/Splitter.js';
 import { SourceMark } from '../shell/SourceMark.js';
 import { useFallbackPaths, useFileTree } from '../files/useWorkspace.js';
@@ -452,7 +453,7 @@ function RerunControl({
  *  the transcript stops being readable, which defeats the point of the screen. */
 const COMPOSER_MIN = 150;
 const COMPOSER_MAX = 620;
-const COMPOSER_DEFAULT = 260;
+const COMPOSER_DEFAULT = 158;
 const COMPOSER_KEY = 'conductor.composerH';
 
 const clampH = (h: number): number => Math.min(COMPOSER_MAX, Math.max(COMPOSER_MIN, h));
@@ -601,11 +602,15 @@ export function AgentScreen() {
   const toRead = useToRead();
   // Switching to an agent with nothing waiting closes the panel; answering the last one doesn't.
   // The same count its tab shows (agent/tabs.ts): its requests, and the alerts that name it.
-  const needsHere =
-    active === null
-      ? 0
-      : allPending.filter((p) => p.agentId === active).length +
-        allAlerts.filter((a) => a.agentIds.includes(active)).length;
+  const pending = allPending.filter(p => p.agentId === active);
+  const alertsHere = active === null ? [] : allAlerts.filter(a => a.agentIds.includes(active));
+  const needsHere = pending.length + alertsHere.length;
+  const now = useNow(needsHere > 0);
+  const oldest = Math.min(...pending.map(p => Date.parse(p.createdAt)), ...alertsHere.map(a => Date.parse(a.since)));
+  // A missing time means we cannot establish how long the oldest item has waited.
+  const waited = Number.isFinite(oldest) ? Math.max(0, now - oldest) : null;
+  const waitLabel = waited === null ? null : waited >= 60_000 && waited < 3_600_000
+    ? Math.floor(waited / 60_000) + 'm' : formatWait(waited);
   useEffect(() => {
     if (needsHere === 0) setNeedsOpen(false);
   }, [active]);
@@ -767,7 +772,6 @@ export function AgentScreen() {
 
   const project = projects.find((p) => p.id === agent.projectId);
   const siblings = agents.filter((a) => a.jobId === agent.jobId);
-  const pending = allPending.filter((p) => p.agentId === agent.id);
   const shown = shownStatus(agent, pending);
   /*
    * Paused by you, or by anything but the model (Amendment 205): filled in --idle, with the time
@@ -779,12 +783,7 @@ export function AgentScreen() {
   const action = currentAction(agent, events, pending, dependencyNames(agent, siblings, labels));
 
   const elapsed = elapsedMs === null ? null : fmtElapsed(elapsedMs);
-  /*
-   * Over its daily budget (Amendments 124, 129): a warning, and only that (Amendment 180), so
-   * it works on however far past it goes. Not once stopped: nothing is coming back to spend.
-   */
-  const budgetNow = budgetOf(agent);
-  const overBudget = budgetNow?.state === 'over' && agent.status !== 'stopped';
+  const headerName = agent.name || label;
   // A helper's message box is shut, pointing at its orchestrator, until you unlock it (Amendment 209).
   const lockOf = lockedBy(agent, agents, unlocked);
 
@@ -869,48 +868,32 @@ export function AgentScreen() {
           <button
             type="button"
             className="ui-crumb ag-crumb is-agent"
-            title={`${project?.name ?? agent.projectId} / ${label}`}
+            title={`${project?.name ?? agent.projectId} / ${headerName}`}
             onClick={() => openProject(agent.projectId)}
           >
             {project?.name ?? agent.projectId}
             <i>/</i>
-            <b title={label !== agent.role ? `${label} · ${agent.role}` : undefined}>{label}</b>
+            <b title={headerName !== agent.role ? `${headerName} · ${agent.role}` : undefined}>{headerName}</b>
           </button>
-          <div className="ag-header-settings">
-            {(!agent.provider || agent.provider === 'claude' || agent.provider === 'codex') &&
-              <InstructionSync key={'sync-' + agent.id} agent={agent} project={project?.name ?? agent.projectId} data={sync} />}
-            <EditAgent key={agent.id} agent={agent} status={instructionStatus} />
-          </div>
+          {needsHere > 0 && (
+            <button
+              type="button"
+              className="ui-tag t-need atn-needs-btn"
+              aria-pressed={needsOpen}
+              title={needsOpen ? 'Close the needs you panel' : 'Answer it here, beside the transcript'}
+              onClick={() => setNeedsOpen(!needsOpen)}
+            >
+              needs you · {needsHere}{waitLabel && <span> · Waiting {waitLabel}</span>}
+            </button>
+          )}
           <div className="ag-header-tools" role="group" aria-label="Agent status and actions">
-            <Dot status={shown} />
-            <Tag tone={key}>
-              {asleep && agent.resumeAt ? pausedPill(agent) : STATUS_WORD[shown]}
-              {elapsed && agent.status !== 'queued' && !(asleep && agent.resumeAt) ? ` · ${elapsed}` : ''}
-            </Tag>
-            {agent.blockMode && <Tag tone="need">{agent.blockMode}</Tag>}
-            {needsHere > 0 && (
-              <button
-                type="button"
-                className="ui-tag t-need atn-needs-btn"
-                aria-pressed={needsOpen}
-                title={needsOpen ? 'Close the needs you panel' : 'Answer it here, beside the transcript'}
-                onClick={() => setNeedsOpen(!needsOpen)}
-              >
-                needs you · {needsHere}
-              </button>
-            )}
-            {overBudget && (
-              <Tag tone="need">
-                <span title="A warning only: nothing stops it">over today's budget</span>
+            {(shown !== 'blocked' || needsHere === 0) && <>
+              <Dot status={shown} />
+              <Tag tone={key}>
+                {asleep && agent.resumeAt ? pausedPill(agent) : STATUS_WORD[shown]}
+                {elapsed && agent.status !== 'queued' && !(asleep && agent.resumeAt) ? ` · ${elapsed}` : ''}
               </Tag>
-            )}
-            {/* Who made its model, as its tab and its navigator row show it (Amendment 208). */}
-            <SourceMark agent={agent} />
-            <span className="ag-model" title={agent.model}>
-              {agent.model.replace(/^claude-/, '')}
-            </span>
-            <ProviderBadge provider={agent.provider} />
-
+            </>}
             <div className="fl-panehead-r">
               <button
                 type="button"
@@ -1039,22 +1022,29 @@ export function AgentScreen() {
         />
 
         {/* Reply, or a terminal in this agent's folder (Amendments 58, 112). */}
-        <div className="ag-bottom-tabs" role="tablist">
-          <button type="button" role="tab" className="ag-bottom-tab" aria-selected={bottomTab === 'reply'} onClick={() => setBottomTab('reply')}>
-            reply
-          </button>
-          <button type="button" role="tab" className="ag-bottom-tab" aria-selected={bottomTab === 'terminal'} onClick={() => setBottomTab('terminal')}>
-            ›_ terminal
-          </button>
-          <button type="button" role="tab" className="ag-bottom-tab" aria-selected={bottomTab === 'setup'} onClick={() => setBottomTab('setup')}>
-            setup
-          </button>
+        <div className="ag-panel-bar">
+          <div className="ag-bottom-tabs" role="tablist">
+            <button type="button" role="tab" className="ag-bottom-tab" aria-selected={bottomTab === 'reply'} onClick={() => setBottomTab('reply')}>
+              reply
+            </button>
+            <button type="button" role="tab" className="ag-bottom-tab" aria-selected={bottomTab === 'terminal'} onClick={() => setBottomTab('terminal')}>
+              ›_ terminal
+            </button>
+            <button type="button" role="tab" className="ag-bottom-tab" aria-selected={bottomTab === 'setup'} onClick={() => setBottomTab('setup')}>
+              setup
+            </button>
+          </div>
+          <div className="ag-panel-settings">
+            {(!agent.provider || agent.provider === 'claude' || agent.provider === 'codex') &&
+              <InstructionSync key={'sync-' + agent.id} agent={agent} project={project?.name ?? agent.projectId} data={sync} />}
+            <EditAgent key={agent.id} agent={agent} status={instructionStatus} />
+          </div>
         </div>
         <div className="ag-composer-wrap" style={{ height: `${composerH}px` }}>
           {bottomTab === 'terminal' ? <TermPanel agent={agent} /> : bottomTab === 'setup' ? <AgentSetup key={agent.id} agent={agent} /> : lockOf ? (
             <HelperLock orchestrator={lockOf} onOpen={() => openAgent(lockOf)} onUnlock={() => setUnlocked(agent.id)} />
           ) : (
-            <Composer key={agent.id} agent={agent} status={instructionStatus} />
+            <Composer key={agent.id} agent={agent} />
           )}
         </div>
       </div>

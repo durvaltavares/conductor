@@ -76,7 +76,7 @@ import { build } from '../index.js';
 import { MCP_TOOLS, callTool, toolsFor } from '../routes/helpers.js';
 import { COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE, RELEASE_TOOLS } from '@conductor/shared';
 /** Every agent's Actions tools (Amendment 225), after its own. */
-const ACTS = ['turn_outcome', 'actions_list', 'action_add', 'action_update', 'action_next', 'action_close', 'action_blocked', 'action_delete', 'action_group_delete'];
+const ACTS = ['turn_outcome', 'actions_list', 'action_add', 'action_update', 'action_next', 'action_close', 'action_blocked', 'action_delete', 'action_group_delete', 'actions_manage'];
 const CLAUDE_CONDUCTOR = [...ACTS, 'get_current_permissions', ...RELEASE_TOOLS];
 const COMMAND_PREAMBLE = `${COMMAND_SAFETY}\n\nCommand guidance within those rules: ${DEFAULT_COMMAND_GUIDANCE}`;
 /** A tool list's names with the general Conductor tools removed. */

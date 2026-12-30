@@ -1647,8 +1647,10 @@ console.log("\n· an agent's budget is coloured as it fills, like the daily budg
   const card = src('../fleet/card.tsx');
   const screen = src('../agent/agent.tsx');
   check("the details panel's bar and figure carry the tone", /<div className="ag-bar" data-tone=\{budget\.tone\}>/.test(insp) && /className="ag-bar-pct" data-tone=\{budget\.tone\}/.test(insp));
-  check("the composer's box, figure and meter carry it, and so does the folded line", /<label className="ag-budget-box" data-tone=\{spend\?\.tone\}>/.test(comp) && /className="ag-budget-spent" data-tone=\{spend\?\.tone\}/.test(comp) && /className="ag-meter"/.test(comp) && /className=\{`ag-summary\$\{summaryAlarm \? ' is-alarm' : ''\}`\} data-tone=\{spend\?\.tone\}/.test(comp));
-  check('an unsafe mode is still the alarm, and the budget no longer is', /const summaryAlarm = current\?\.danger === true;/.test(comp));
+  const editor = src('../agent/EditAgent.tsx');
+  check('the editor shows the daily meter, tone and spend, with no duplicate fold in Reply',
+    editor.includes('className="ag-budget-spent" data-tone={spend?.tone}') && editor.includes('<meter min={0} max={spend.cap}') && !comp.includes('ag-summary'));
+  check('unsafe mode is a warning independent of the budget', comp.includes('m.danger') && comp.includes('{warning && <div className="ag-modesays is-danger">'));
   check("the agent's tab draws its bar", /className="ag-tab-bar" data-tone=\{t\.budget\.tone\}/.test(screen));
   check("the Project lane's meter and figure carry the tone, and say over", (lane.match(/data-tone=\{budget\.tone\}/g) ?? []).length === 4 && /budget\.over \? ' · over' : ''/.test(lane));
   check("the Fleet card's agent row draws its meter", /className="fl-arow-bud" data-tone=\{budget\.tone\}/.test(card));
@@ -1765,13 +1767,13 @@ console.log("\n· a budget counts what was spent today, and goes back to zero at
   check('the card of an agent the old ceiling paused says nothing about renewing', /continue carries on/.test(oldCard.subject) && !/renewed/.test(oldCard.subject), oldCard.subject);
 
   // The screens say daily, and read today's figures.
-  const comp = src('../agent/composer.tsx');
+  const comp = src('../agent/EditAgent.tsx');
   const insp = src('../agent/inspector.tsx');
   const card = src('../attention/AlertCard.tsx');
   const spawn = src('../spawn/route.tsx');
   // Amendment 146: today's figure and the lifetime one side by side, from `agentPairWords`.
-  check('the composer counts today: its spent figure and its folded line are today\'s, and the lifetime one is beside it', /spentOn\(agent\)/.test(comp) && /agentPairWords\(agent, caps\.costUsd\)/.test(comp) && /\{pair\.today\}/.test(comp) && /· \{pair\.total\}/.test(comp) && !/agent\.costUsd >= /.test(comp));
-  check('the composer\'s budget fields say per day', /Budget in dollars per day/.test(comp) && /Budget in tokens per day/.test(comp));
+  check('Edit Agent counts today and lifetime separately', comp.includes('agentPairWords(agent, caps.costUsd)') && comp.includes('{pair.today}') && comp.includes('· {pair.total}') && !comp.includes('agent.costUsd >='));
+  check('the budget field names the day and unit', comp.includes("Daily budget ({caps.costUsd ? 'USD' : 'tokens'})"));
   check('the details panel shows today against the budget, and today and the lifetime spend as a plain line', /`today \$\{fmtMoney\(budget\.spent\)\} of \$\{fmtMoney\(budget\.cap\)\}`/.test(insp) && />spent</.test(insp) && /\{pair\.today\} · \{pair\.total\}/.test(insp));
   check('Needs You says daily on the warning, and an old pause says continue carries on with no raise and nothing continues by itself', /label: 'Paused by its budget'/.test(card) && /label: 'Over its daily budget'/.test(card) && /continue carries it on as it is, with\s+no raise first/.test(card) && /Nothing continues it by itself/.test(card) && !/renewed/.test(card));
   check('Spawn\'s pill says per agent per day, with a tooltip that says it starts again at midnight', /⏱ budget per agent per day \$/.test(spawn) && /starts again at midnight/.test(spawn));
@@ -1921,11 +1923,11 @@ console.log('\n· today and all-time totals for each agent, project and the flee
   check('an agent from before 129, with no stamp, has spent nothing today', agentPairWords(mk('old', { costUsd: 7 }), true).today === 'today $0.00');
   const lane = src('../fleet/lane.tsx');
   check(
-    'the lane, the details panel and the composer show the pair where each showed one figure, in the unit capabilitiesOf says',
+    'the lane, details and Edit Agent use provider units for daily and lifetime spend',
     /agentPairWords\(agent, dollars\)/.test(lane) && /\{pair\.today\} · \{pair\.total\}/.test(lane) && !/Spent over its whole life">/.test(lane) &&
-      /agentPairWords\(agent, dollars\)/.test(src('../agent/inspector.tsx')) && /agentPairWords\(agent, caps\.costUsd\)/.test(src('../agent/composer.tsx')),
+      /agentPairWords\(agent, dollars\)/.test(src('../agent/inspector.tsx')) && /agentPairWords\(agent, caps\.costUsd\)/.test(src('../agent/EditAgent.tsx')),
   );
-  check('the budget meter still reads today', /budgetOf\(agent\)/.test(lane) && /budgetOf\(\{ \.\.\.agent, autonomy \}\)/.test(src('../agent/composer.tsx')));
+  check('the budget meter still reads today', lane.includes('budgetOf(agent)') && src('../agent/EditAgent.tsx').includes('budgetOf({ ...agent, autonomy: a })'));
   check(
     'the new classes are drawn with tokens only',
     ['../fleet/fleet.css', '../shell/shell.css', '../agent/agent.css'].every((f) => {
@@ -3140,7 +3142,7 @@ await (async () => {
     "the Agent screen's tabs, beside each dot",
     /<Dot status=\{t\.status\} \/>\s*\{\/\*[^*]*\*\/\}\s*<SourceMark agent=\{agents\.find\(\(a\) => a\.id === t\.id\)\} \/>\s*\{t\.label\}/.test(agentScreen),
   );
-  check("…and its header, beside the model", /<SourceMark agent=\{agent\} \/>\s*<span className="ag-model" title=\{agent\.model\}>/.test(agentScreen));
+  check("the Agent header omits the separate source mark and model", !agentScreen.slice(agentScreen.indexOf('fl-panehead has-proj')).includes('<SourceMark') && !agentScreen.includes('className="ag-model"'));
   check(
     "a Fleet card's agent rows",
     /<Dot status=\{shown\} \/>\s*\{\/\*[^*]*\*\/\}\s*<SourceMark agent=\{agent\} \/>\s*<span className="fl-arow-nm">/.test(src('../fleet/card.tsx')),
@@ -3196,7 +3198,7 @@ await (async () => {
   check(
     "the Agent screen shuts the box for a helper, with no Commands row (Amendment 251), and keeps the composer for anyone else",
     /const lockOf = lockedBy\(agent, agents, unlocked\);/.test(screen) &&
-      /<TermPanel agent=\{agent\} \/> : bottomTab === 'setup' \? <AgentSetup key=\{agent\.id\} agent=\{agent\} \/> : lockOf \? \(\s*<HelperLock orchestrator=\{lockOf\} onOpen=\{\(\) => openAgent\(lockOf\)\} onUnlock=\{\(\) => setUnlocked\(agent\.id\)\} \/>\s*\) : \(\s*<Composer key=\{agent\.id\} agent=\{agent\} status=\{instructionStatus\} \/>/.test(screen) &&
+      /<TermPanel agent=\{agent\} \/> : bottomTab === 'setup' \? <AgentSetup key=\{agent\.id\} agent=\{agent\} \/> : lockOf \? \(\s*<HelperLock orchestrator=\{lockOf\} onOpen=\{\(\) => openAgent\(lockOf\)\} onUnlock=\{\(\) => setUnlocked\(agent\.id\)\} \/>\s*\) : \(\s*<Composer key=\{agent\.id\} agent=\{agent\} \/>/.test(screen) &&
       /sync\.rows\.find\(r => r\.agentId === agent\?\.id && r\.jobId === agent\?\.jobId\)/.test(screen),
   );
   check('…open goes to the orchestrator, unlock to this helper', /onOpen=\{\(\) => openAgent\(lockOf\)\}/.test(screen) && /onUnlock=\{\(\) => setUnlocked\(agent\.id\)\}/.test(screen));
@@ -4008,14 +4010,13 @@ console.log('\n65 · when done: commit, test, merge, push and clean up, per agen
   check('each hint says what it never does, and that it is for worktree jobs only',
     WHEN_DONE_STEPS.every((st) => /never/.test(WHEN_DONE_HINTS[st]) && WHEN_DONE_HINTS[st].endsWith('Worktree jobs only.')) &&
       /never force-pushes/.test(WHEN_DONE_HINTS.push) && /never pushes commits of yours/.test(WHEN_DONE_HINTS.push) && /never removes an unmerged branch, and never removes the agent/.test(WHEN_DONE_HINTS.cleanup));
-  check('the composer: a "WHEN DONE, CONDUCTOR WILL →" label and the five pills after the guardrails',
-    /<span className="ui-lab">WHEN DONE, CONDUCTOR WILL →<\/span>\s*\{WHEN_DONE_PILLS\.map\(/.test(composer) && composer.indexOf('CONDUCTOR WILL →</span>') > composer.indexOf('PILLS.map('));
-  check('…Test shut with no test command, saying where to set one; any step shut on a job without a worktree of its own, a branch of the project\'s folder too',
+  const edit = src('../agent/EditAgent.tsx');
+  check('Edit Agent renders the five steps after Guardrails', edit.includes('WHEN_DONE_PILLS.map(') &&
+    edit.indexOf('<legend>When Done') > edit.indexOf('<legend>GUARDRAILS') && !composer.includes('WHEN_DONE_PILLS.map('));
+  check('Test requires its command and steps require a worktree, with unavailable steps still removable',
     NO_TEST_COMMAND_TITLE === "set a test command on the project's Edit first" &&
-      /const ownsFolder = job\?\.isolation === 'worktree';/.test(composer) && !/isolation === 'in_place'/.test(composer) &&
-      /a folder of its own/.test(WHEN_DONE_NEEDS_WORKTREE) &&
-      /const why = !ownsFolder \? WHEN_DONE_NEEDS_WORKTREE : p\.step === 'test' && noTestCommand \? NO_TEST_COMMAND_TITLE : null;/.test(composer) &&
-      /disabled=\{policy\.busy \|\| \(why !== null && !on\)\}/.test(composer) && /title=\{why \?\? p\.hint\}/.test(composer));
+    /a folder of its own/.test(WHEN_DONE_NEEDS_WORKTREE) && edit.includes("!p.on(a) && (!base.worktree || (p.step === 'test' && !base.test))") &&
+    edit.includes('!base.worktree ? <p>{WHEN_DONE_NEEDS_WORKTREE}</p> : !base.test && <p>{NO_TEST_COMMAND_TITLE}</p>'));
   check('Spawn: the same five, shut with that title for a method that makes no folder of its own, and nothing sent for it',
     /const ownsFolder = isolationOf\(method\) === 'worktree';/.test(spawn) && /ownsFolder \? pills : withoutWhenDone\(pills\)/.test(spawn) &&
       /const why = !ownsFolder \? WHEN_DONE_NEEDS_WORKTREE : noCommand \? NO_TEST_COMMAND_TITLE : p\.hint;/.test(spawn) &&

@@ -1,13 +1,4 @@
-/**
- * The agent's settings under the message box, folded or open (Amendment 96).
- *
- * Folded hides the guardrails pills and the interaction, effort, model and budget rows,
- * so the transcript gets the room. What they're set to stays in sight as one line, and a
- * budget that's passed (Amendment 124) or an unsafe mode still says so. Send and the message box don't
- * fold. Each agent has its own setting, kept in Settings like the details panel
- * (`conductor.agentDetails`), so it's the same in every browser.
- */
-
+/** Legacy fold preferences are retained for existing profiles. Reply no longer uses a settings fold. */
 export const SETTINGS_KEY = 'conductor.agentSettings';
 export const agentSettingsKey = (id: string) => SETTINGS_KEY + '.' + id;
 

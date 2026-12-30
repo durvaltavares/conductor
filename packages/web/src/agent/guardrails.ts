@@ -1,6 +1,6 @@
 /**
- * The composer's "enable all" (Amendment 249): every guardrail on in one change. Pure, so
- * agent/verify.ts checks it; the composer passes its own pills and says which of the rest apply.
+ * Edit Agent's "enable all" (Amendment 249): every guardrail on in one change. Pure, so
+ * agent/verify.ts checks it; the editor passes its own pills and says which of the rest apply.
  *
  * On a Claude agent that is its tool pills (bash, write, web, MCP tools, git push); on Codex,
  * whose tool rules are refused, its GitHub push grant and Allow network instead. Where an agent may

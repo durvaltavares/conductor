@@ -440,7 +440,7 @@ export function assignActions(db: Db, agentId: string, target: { groupId?: strin
     if (agentThere(db, g.agent_id) && g.agent_id !== agentId) {
       throw new ActionError(`${g.name} is already given to another agent: unassign it first`, 409);
     }
-    db.prepare('UPDATE action_groups SET agent_id = ?, updated_at = ? WHERE id = ?').run(agentId, at, g.id);
+    setGroupOwner(db, g.id, agentId);
     db.prepare("UPDATE action_items SET status = 'assigned', agent_id = ?, updated_at = ? WHERE group_id = ? AND status = 'new'").run(agentId, at, g.id);
     db.prepare(
       "UPDATE action_items SET agent_id = ?, held_from = 'assigned', updated_at = ? WHERE group_id = ? AND status = 'hold' AND (held_from IS NULL OR held_from = 'new')",
@@ -452,7 +452,7 @@ export function assignActions(db: Db, agentId: string, target: { groupId?: strin
   const owner = r.agent_id ? row<{ status: AgentStatus }>(db.prepare('SELECT status FROM agents WHERE id = ?').get(r.agent_id)) : undefined;
   const stalled = r.status === 'active' && (!owner || actionAgentIdle(owner.status));
   if (!actionEditable(r.status) && !stalled) throw new ActionError(`#${r.number} is ${r.status}: only a new or assigned one is given to an agent`, 409);
-  db.prepare("UPDATE action_items SET status = 'assigned', agent_id = ?, updated_at = ? WHERE id = ?").run(agentId, at, r.id);
+  setActionOwner(db, r.id, agentId);
 }
 
 /**
@@ -465,7 +465,7 @@ export function unassignActions(db: Db, target: { groupId?: string; itemId?: str
     const g = groupRow(db, target.groupId);
     if (!g) throw new ActionError('no such group', 404);
     const told = agentThere(db, g.agent_id) ? [g.agent_id] : [];
-    db.prepare('UPDATE action_groups SET agent_id = NULL, updated_at = ? WHERE id = ?').run(at, g.id);
+    setGroupOwner(db, g.id, null);
     if (g.agent_id) {
       db.prepare("UPDATE action_items SET status = 'new', agent_id = NULL, updated_at = ? WHERE group_id = ? AND agent_id = ? AND status IN ('assigned', 'active')")
         .run(at, g.id, g.agent_id);
@@ -478,10 +478,21 @@ export function unassignActions(db: Db, target: { groupId?: string; itemId?: str
   if (!r) throw new ActionError('no such action', 404);
   if (r.status === 'closed') throw new ActionError(`#${r.number} is closed`, 409);
   const told = r.status === 'active' && agentThere(db, r.agent_id) ? [r.agent_id] : [];
-  const status = r.status === 'hold' ? 'hold' : 'new';
-  db.prepare('UPDATE action_items SET status = ?, agent_id = NULL, held_from = ?, updated_at = ? WHERE id = ?')
-    .run(status, r.status === 'hold' ? 'new' : null, at, r.id);
+  setActionOwner(db, r.id, null);
   return told;
+}
+
+/** Transfer work without discarding a hold, its reason, dependencies or completed history. */
+export function setActionOwner(db: Db, id: string, owner: string | null): void {
+  const status = owner ? 'assigned' : 'new';
+  db.prepare(`UPDATE action_items SET agent_id = ?, held_from = CASE WHEN status = 'hold' THEN ? END,
+    status = CASE WHEN status = 'hold' THEN 'hold' ELSE ? END, updated_at = ?
+    WHERE id = ? AND status != 'closed' AND agent_id IS NOT ?`).run(owner, status, status, nowIso(), id, owner);
+}
+
+export function setGroupOwner(db: Db, id: string, owner: string | null): void {
+  db.prepare('UPDATE action_groups SET agent_id = ?, updated_at = ? WHERE id = ? AND agent_id IS NOT ?')
+    .run(owner, nowIso(), id, owner);
 }
 
 // ── what the agent's tools do ───────────────────────────────────────────────
@@ -532,6 +543,11 @@ export function closeAction(db: Db, agentId: string, ref: unknown, summary: unkn
         : undefined;
   if (!r) throw new ActionError(`there is no action ${String(ref)} in your project`, 404);
   if (r.agent_id !== agentId) throw new ActionError(`#${r.number} is not given to you: leave it`, 409);
+  return finishItem(db, r.id, summary);
+}
+
+export function finishItem(db: Db, id: string, summary: unknown) {
+  const r = itemRow(db, id)!;
   if (r.status === 'hold') throw new ActionError(`#${r.number} was put on hold: stop working on it`, 409);
   if (r.status === 'closed') throw new ActionError(`#${r.number} is already closed`, 409);
   if (r.dependencies && waitingOn(r, projectItems(db, r.project_id)).length) throw new ActionError(`#${r.number} is still waiting for its dependencies`, 409);
@@ -548,7 +564,7 @@ export function closeAction(db: Db, agentId: string, ref: unknown, summary: unkn
 /*
  * Every agent can read its project's Actions, add to them and change them, as you can on the screen,
  * with the same rules: a name, description or priority only while New or Assigned, and deletion
- * only when work is neither active nor assigned. Giving work to an agent stays yours.
+ * only when work is neither active nor assigned. Agents may also manage ownership on the user's instruction.
  */
 
 function projectOf(db: Db, agentId: string): string {
@@ -616,11 +632,16 @@ export function agentUpdateAction(db: Db, agentId: string, args: Record<string, 
 export function blockAction(db: Db, agentId: string, ref: unknown, reason: unknown): { item: ActionItem; group: string } {
   const r = itemByNumber(db, agentId, ref);
   if (r.agent_id !== agentId) throw new ActionError(`#${r.number} is not given to you: leave it`, 409);
+  return blockItem(db, r.id, reason);
+}
+
+export function blockItem(db: Db, id: string, reason: unknown) {
+  const r = itemRow(db, id)!;
   if (r.status === 'closed') throw new ActionError(`#${r.number} is closed`, 409);
   if (r.status === 'hold') throw new ActionError(`#${r.number} is already on hold: call action_next for your next one`, 409);
   const why = typeof reason === 'string' ? reason.trim().slice(0, ACTION_DESCRIPTION_MAX) : '';
   if (!why) throw new ActionError('a reason is needed: exactly what you need from the user to finish it');
-  db.prepare("UPDATE action_items SET status = 'hold', held_from = 'assigned', blocked_reason = ?, updated_at = ? WHERE id = ?").run(why, nowIso(), r.id);
+  db.prepare("UPDATE action_items SET status = 'hold', held_from = CASE WHEN agent_id IS NULL THEN 'new' ELSE 'assigned' END, blocked_reason = ?, updated_at = ? WHERE id = ?").run(why, nowIso(), r.id);
   return { item: getActionItem(db, r.id)!, group: groupRow(db, r.group_id)!.name };
 }
 

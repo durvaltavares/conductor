@@ -1399,7 +1399,15 @@ a.ag-tool-subj:focus-visible {
   gap: 6px;
 }
 
-/* Keep the settings outside the scrolling actions, even with both side panels open. */
+/* Keep the waiting count available outside the scrolling action strip. */
+.ag-command-screen .atn-needs-btn {
+  max-width: 100%;
+  white-space: normal;
+  line-height: 1.45;
+}
+.ag-command-screen .atn-needs-btn span { text-transform: none; letter-spacing: normal; }
+.ag-command-screen .atn-needs-btn:focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }
+
 .ag-command-screen .fl-panehead {
   container-type: inline-size;
   position: relative;
@@ -1410,7 +1418,19 @@ a.ag-tool-subj:focus-visible {
   flex-wrap: wrap;
 }
 
-.ag-header-settings {
+.ag-command-screen > .fl-pane { container-type: inline-size; }
+.ag-panel-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 4px 10px;
+  border-top: 1px solid var(--line);
+}
+
+.ag-panel-settings {
+  margin-left: auto;
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
@@ -1445,9 +1465,11 @@ a.ag-tool-subj:focus-visible {
 
 /* ── crumb as a button ─────────────────────────────────────────────────────── */
 
-/* A button back to the project, drawn as the label (.ui-crumb): its backdrop (--here-agent, from
-   `.is-agent`, Amendment 127), border and size. */
-.ag-crumb {
+/* Use the selected project's existing palette, retaining the agent fallback while loading. */
+.ag-command-screen .fl-panehead.has-proj > .ag-crumb {
+  --crumb: var(--proj, var(--here-agent));
+  box-shadow: none;
+  padding-inline: 10px;
   cursor: pointer;
   font-family: var(--mono);
   max-width: 100%;
@@ -1455,18 +1477,27 @@ a.ag-tool-subj:focus-visible {
   text-overflow: ellipsis;
 }
 
-.ag-crumb:hover {
-  border-color: var(--ink3);
+.ag-command-screen .fl-panehead[class*="pc-"] > .ag-crumb {
+  color: #000;
 }
 
-.ag-crumb:hover b {
-  color: var(--live);
+/* These four light-theme swatches have better contrast with white. */
+[data-theme='light'] .ag-command-screen .fl-panehead:is(.pc-blue, .pc-indigo, .pc-plum, .pc-magenta) > .ag-crumb {
+  color: #fff;
 }
 
-.ag-model {
-  font-family: var(--mono);
-  font-size: var(--fs-sm);
-  color: var(--ink3);
+.ag-command-screen .ag-crumb :is(b, i) {
+  color: inherit;
+}
+
+.ag-command-screen .ag-crumb:hover {
+  border-color: currentColor;
+  text-decoration: underline;
+}
+
+.ag-command-screen .ag-crumb:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 
 /* ── composer ──────────────────────────────────────────────────────────────── */
@@ -1935,6 +1966,7 @@ a.ag-files-p:focus-visible {
  * need more room than the height allows.
  */
 .ag-composer-wrap {
+  container-type: inline-size;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -1991,6 +2023,7 @@ a.ag-files-p:focus-visible {
  * the flex minimums hold and the wrap above scrolls.
  */
 .ag-composer-wrap > .ag-composer {
+  padding: 5px 10px 7px;
   flex: 1;
   border-top: none;
   display: flex;
@@ -1999,11 +2032,37 @@ a.ag-files-p:focus-visible {
 
 .ag-composer-wrap .ag-cbox {
   flex: 1;
+  gap: 5px;
+  padding: 5px 9px;
+  min-width: 0;
 }
 
 .ag-composer-wrap .ag-input {
   flex: 1;
   min-height: 3em; /* two lines at line-height 1.5 */
+}
+
+.ag-message-options { display: contents; }
+
+.ag-composer-wrap .ag-crow-r {
+  gap: 4px 8px;
+  justify-content: flex-end;
+}
+
+.ag-composer-wrap .ag-cbar { margin: -5px -9px 0; padding: 3px 9px; }
+
+@container (width < 460px) {
+  .ag-composer-wrap > .ag-composer { padding: 3px 5px; }
+  .ag-composer-wrap .ag-crow-r { gap: 3px 5px; }
+  .ag-composer-wrap .ag-cbox { padding: 4px 6px; gap: 3px; }
+  .ag-composer-wrap .ag-cbar { margin: -4px -6px 0; }
+  .ag-composer-wrap .ag-input { min-height: 2.5em; }
+}
+
+@container (width < 255px) {
+  .ag-composer-wrap .ag-crow-r { flex-wrap: nowrap; min-width: 0; width: 100%; }
+  .ag-message-options { display: flex; gap: 5px; overflow-x: auto; scrollbar-width: thin; }
+  .ag-message-options > *, .ag-composer-wrap .fl-btn { flex: none; }
 }
 
 .ag-composer-wrap .ag-cbox > :not(.ag-input) {
@@ -2120,8 +2179,7 @@ a.ag-files-p:focus-visible {
 .ag-bottom-tabs {
   display: flex;
   gap: 2px;
-  padding: 4px 10px 0;
-  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
 }
 
 .ag-bottom-tab {
@@ -2140,6 +2198,14 @@ a.ag-files-p:focus-visible {
   color: var(--ink);
   background: var(--surf2);
   border-color: var(--line);
+}
+
+@container (width < 440px) {
+  .ag-panel-bar { gap: 3px; padding: 3px 5px; }
+  .ag-bottom-tab { padding: 3px 5px; }
+  .ag-panel-settings { gap: 3px; }
+  .ag-panel-settings > button { padding-inline: 5px; }
+  .ag-panel-settings .ag-sync { white-space: normal; }
 }
 
 .ag-term {
@@ -2777,7 +2843,17 @@ a.ag-files-p:focus-visible {
 .ag-edit textarea { resize: vertical; }
 .ag-edit a { color: var(--live); }
 .ag-edit p { color: var(--ink3); margin: 6px 0; }
-.ag-edit footer p { color: var(--need); }
+.ag-edit footer p { color: var(--ink2); }
+.ag-edit footer p[role="alert"] { color: var(--fail); }
+.ag-edit footer { flex: none; }
+.ag-edit footer > div { justify-content: flex-end; }
+.ag-edit footer [role="alert"] { max-height: 15dvh; overflow: auto; }
+@media (max-width: 520px), (max-height: 600px) {
+  .ag-edit header, .ag-edit footer { padding: 6px 10px; }
+  .ag-edit form { padding: 0 10px 10px; }
+  .ag-edit footer p, .ag-edit footer span { font-size: var(--fs-sm); }
+  .ag-edit header span { text-align: left; }
+}
 .ag-edit-review > div { margin-top: 10px; }
 .ag-edit-review > div > div { white-space: pre-wrap; color: var(--ink3); }
 .ag-edit-review > div > div:last-child { color: var(--ink); }
@@ -2833,9 +2909,20 @@ a.ag-files-p:focus-visible {
 
 /* Stack the inspector below the message pane when they cannot both fit across. */
 @media (max-width: 700px) {
-  .ag-command-screen { flex-direction: column; }
+  .ag-command-screen { flex-direction: column; overflow-y: auto; }
+  .ag-command-screen > .fl-pane { flex: 1 0 auto; }
+  .ag-command-screen > .fl-pane > .fl-panebody { flex-basis: 60px; min-height: 0; }
+  @container (width < 255px) {
+    .ag-command-screen > .fl-pane > .fl-panebody { flex-basis: 32px; }
+    .ag-command-screen .fl-panehead { padding: 3px 5px; gap: 3px; }
+    .ag-command-screen .atn-needs-btn { letter-spacing: normal; }
+    .ag-bottom-tabs { flex-wrap: nowrap; max-width: 100%; overflow: auto; scrollbar-width: thin; }
+    .ag-bottom-tab { font-size: var(--fs-2xs); padding: 3px 1px; white-space: nowrap; }
+    .ag-panel-bar { padding-inline: 3px; }
+    .ag-panel-settings > button { font-size: var(--fs-sm); }
+  }
   .ag-command-screen > .ui-split.is-vertical { display: none; }
-  .ag-command-screen > :is(.ag-insp, .atn-side) { width: 100% !important; max-height: 23vh; flex: none; }
+  .ag-command-screen > :is(.ag-insp, .atn-side) { width: 100% !important; max-height: 23vh; flex: 0 1 23vh; min-height: 66px; }
   .ag-command-report button { max-width: 100%; white-space: normal; }
 }
 
@@ -2864,7 +2951,7 @@ a.ag-files-p:focus-visible {
   color: var(--ink3);
 }
 
-.ag-sync { font-size: .85em; font-weight: 600; white-space: nowrap; color: var(--need); }
+.ag-sync { font-size: .85em; font-weight: 600; white-space: nowrap; color: var(--ink2); }
 .ag-sync.is-synced { color: var(--done); }
 .ag-sync.is-failed, .ag-sync-body [role=alert] { color: var(--fail); }
 .ag-sync-body { min-height: 0; overflow: auto; padding: 8px 20px 20px; overflow-wrap: anywhere; }

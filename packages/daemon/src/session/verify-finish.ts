@@ -2,14 +2,15 @@ import { environmentService } from './environment.js';
 import { addProjectDir, removeProjectDir, setAgentName } from './store.js';
 import type { DeployEligibility, EnvironmentGrant } from '@conductor/shared';
 import { mock } from 'node:test';
-import { workflowSSH, workflowPolicy } from './workflow.js';
+import { workflowRoute, workflowSSH } from './workflow.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { DEFAULT_DEPLOY_MINUTES, commandDeployment, deploymentKey, type AgentCommand, type CommandPlan, type CommandRun, type WorkerIdentity } from '@conductor/shared';
 import { WorkspaceStore } from '../workspace/store.js';
 import { commandPause, failedStep, recoverAgentCommands, readCommand, saveCommand } from './agent-commands.js';
 import { recoverReleaseRequests, releaseToolWait } from './release-requests.js';
 import { deployConfigPrint, followDeployments, unaccountedDeployment, workerIdentity } from './deploy-reservation.js';
-import { readSettings } from '../settings.js';
+import { onSettingsChanged, readSettings } from '../settings.js';
+import { resolveInstructions } from './instructions.js';
 import { releaseScopeHeaders } from './release-scope.js';
 import { addActionGroup, addActionItem, assignActions, getActionItem, nextAction } from './actions.js';
 /**
@@ -33,7 +34,6 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import type { Options, Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Alert, Autonomy, BranchActionResult, BranchMergePreview, WhenDone } from '@conductor/shared';
-import { build } from '../index.js';
 import { migrate, openDb } from '../db/index.js';
 import { eventLog } from '../eventlog.js';
 import { modelSources } from './models.js';
@@ -48,6 +48,7 @@ import { codexRuntime } from './backends/codex-client.js';
 modelSources.gateway = () => Promise.reject(new Error('verify asked the real model API'));
 modelSources.claudeCode = () => Promise.reject(new Error('verify started a real Claude Code'));
 
+const apiToken = randomBytes(32).toString('hex');
 const PORT = 7817;
 const BASE = `http://127.0.0.1:${PORT}`;
 const ROOT = join(realpathSync(tmpdir()), `conductor-finish-verify-${Date.now()}`);
@@ -71,7 +72,7 @@ function check(label: string, cond: boolean, detail = ''): void {
 async function send<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: T }> {
   const res = await fetch(`${BASE}${path}`, {
     method,
-    headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
+    headers: { authorization: 'Bearer ' + apiToken, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -165,6 +166,8 @@ async function main(): Promise<void> {
     rejectRequest: () => {},
     close: () => {},
   });
+  process.env.CONDUCTOR_TOKEN = apiToken;
+  const { build } = await import('../index.js');
   const app = await build();
   await app.listen({ host: '127.0.0.1', port: PORT });
   const db = openDb();
@@ -1488,43 +1491,86 @@ async function main(): Promise<void> {
       const revision = git(folder, 'commit-tree', 'main^{tree}', '-p', 'main', '-m', 'fixture 06');
       git(folder, 'tag', '-a', older, '-m', 'approved 06', revision);
     }
-    const owner = 'd'.repeat(64);
-    const policy = { project: commandProject, agent, owner, generation: 'e'.repeat(32) };
-    let enabled = true;
-    const access = mock.method(workflowPolicy, 'read', () => enabled ? policy : null);
     const fixtureCall = (...args: string[]) => execFileSync('/usr/bin/python3', ['-I', '-B', fixture, ...args],
       { encoding: 'utf8', stdio: 'pipe', timeout: 20_000 });
     fixtureCall('init', dir, commandRoot, dashboard);
-    const ssh = mock.method(workflowSSH, 'run', async (args: string[]) => fixtureCall(dir, ...args));
+    const setting = deploymentKey(commandProject);
+    const absent = () => !Object.hasOwn(readSettings(), setting);
+    const ssh = mock.method(workflowSSH, 'run', async (args: string[], timeout: number) => {
+      if (!absent() || timeout !== DEFAULT_DEPLOY_MINUTES * 60000) throw Error('Unexpected Workflow settings or timeout');
+      return fixtureCall(dir, ...args);
+    });
+    const generic = mock.method(environmentService, 'call', async () => { throw Error('Unexpected generic service'); });
     const destination = 'workflow.dev.rail-pod.com';
     const script = 'ssh ubuntu@' + destination + ' /opt/railpod/ssh-launcher/pull_branch_and_deploy_release.sh';
-    const configure = (host: string) => send('PATCH', '/api/settings', { settings: { [deploymentKey(commandProject)]:
-      JSON.stringify({ destination: host, command: script + ' --apply', verify: script + ' --verify' }) } });
+    const marker = join(dir, 'generic-command');
+    const legacy = { destination, command: script + ' --apply', verify: script + ' --verify' };
+    const settings = async (values: Partial<typeof legacy> | null) => {
+      const result = await send('PATCH', '/api/settings', { settings: {
+        [setting]: values ? JSON.stringify({ ...legacy, ...values }) : null,
+      } });
+      if (result.status !== 200) throw Error('Fixture settings update failed');
+    };
+    const automationOrigin = 'git@railpod.github.com:RailPod/Automation.git';
+    const dashboardOrigin = 'git@github.com:RailPod/Dashboard.git';
+    // Only the disposable repos use these local metadata fixtures. Never contact a remote.
+    for (const folder of [commandRoot, dashboard]) git(folder, 'config', 'protocol.allow', 'never');
+    git(dashboard, 'remote', 'add', 'origin', dashboardOrigin);
     const delivered: string[] = [];
     const transport = mock.method(sup, 'sendMessage', (_id: string, text: string) => { delivered.push(text); return 'sent'; });
     const ops = () => readFileSync(join(dir, 'operations'), 'utf8').trim().split('\n').filter(Boolean).join(',');
     const keyOf = (time = Date.now()) => time + '-' + randomBytes(16).toString('hex');
-    const ask = (text: string, key = keyOf(), auth = owner, synthetic = false, extra = {}) =>
-      send('POST', '/api/agents/' + agent + '/message', { text, releaseRequestId: key, synthetic }, { 'x-workflow-owner': auth, ...extra });
+    const ask = (text: string, key = keyOf(), synthetic = false, headers = {}) =>
+      send('POST', '/api/agents/' + agent + '/message', { text, releaseRequestId: key, synthetic }, headers);
     const deploy = 'Deploy release 07 to workflow.dev';
     const blocked = async () => (await requestTool(id, 'command_deploy')).isError === true && ops() === '';
     try {
-      await configure(destination);
+      check('Workflow fixture starts without Destination, Deployment or Verification', absent());
+      grant(id, 'codex', { deploy: true });
+      git(commandRoot, 'remote', 'set-url', 'origin', 'git@github.com:Other/Automation.git');
+      check('Another Automation project cannot authorize Workflow', !workflowRoute(db, agent) &&
+        (await ask(deploy)).status === 409 && ops() === '');
+      await settings({ command: 'touch ' + marker, verify: 'touch ' + marker });
+      check('The reserved host cannot run as a generic command in another project', await blocked() && !existsSync(marker));
+      await settings(null);
+      git(commandRoot, 'remote', 'set-url', 'origin', automationOrigin);
+      git(dashboard, 'remote', 'set-url', 'origin', 'git@github.com:Other/Dashboard.git');
+      check('An unrelated Dashboard cannot authorize Workflow', (await ask(deploy)).status === 409 && ops() === '');
+      git(dashboard, 'remote', 'set-url', 'origin', dashboardOrigin);
+      grant(id, 'codex', {});
+      check('Workflow is scoped before the first request without deployment settings', workflowRoute(db, agent) &&
+        !db.prepare('SELECT 1 FROM workflow_requests WHERE agent_id = ?').get(agent) && absent());
+      const denied = resolveInstructions(db, agent).status;
+      check('Before a request, normal deployment permission is required and no manual setup is advertised',
+        denied.capabilities.deploy?.permission === 'denied' && denied.deployment.includes('workflow.dev'));
+      check('Owner text without deployment permission is denied', (await ask(deploy)).status === 409 && await blocked());
+      grant(id, 'codex', { deploy: true });
+      check('Permission alone cannot deploy', resolveInstructions(db, agent).status.capabilities.deploy?.permission === 'allowed' && await blocked());
+      check('Generic release shortcut cannot run the Workflow launcher', (await ask('/release deploy', 'a'.repeat(32))).status === 409 && await blocked());
+      const grantResponse = await send('POST', '/api/agents/' + agent + '/commands/environment', { jobId: id, scope: {} });
+      check('A separate environment grant cannot replace the owner request', grantResponse.status === 409 && await blocked());
+      db.prepare("INSERT INTO release_review(agent_id,job_id,operations) VALUES (?,?,?)").run(agent, id, JSON.stringify(['deploy']));
+      check('Pending deployment permission review is denied', (await ask(deploy)).status === 409 && await blocked());
+      db.prepare('DELETE FROM release_review WHERE agent_id = ?').run(agent);
       for (const text of ['Is workflow.dev ready?', 'Deploy release 07 to workflow.dev?', 'Deploy to workflow.dev',
         'Deploy release 07 or 08 to workflow.dev', 'Deploy release 07 to workflow.au', 'Deploy release 09 to workflow.dev']) {
         await ask(text);
         check('No apply for ' + text, await blocked());
       }
-      for (const response of [await ask(deploy, keyOf(), 'f'.repeat(64)), await ask(deploy, keyOf(Date.now() - 90000)),
-        await ask(deploy, keyOf(), owner, true), await ask(deploy, keyOf(), owner, false, releaseScopeHeaders(agent))]) {
+      for (const response of [await ask(deploy, keyOf(), false, { authorization: 'Bearer invalid' }), await ask(deploy, keyOf(Date.now() - 90000)),
+        await ask(deploy, keyOf(), true), await ask(deploy, keyOf(), false, releaseScopeHeaders(agent))]) {
         check('Forged, stale, synthetic or agent request refused', response.status >= 400 && await blocked());
       }
       db.prepare('UPDATE action_groups SET held = 1 WHERE id = ?').run(group.id);
       check('Held workflow action denied', (await ask(deploy)).status === 409 && await blocked());
       db.prepare('UPDATE action_groups SET held = 0 WHERE id = ?').run(group.id);
-      await configure('workflow.rail-pod.com');
+      await settings({ destination: 'workflow.rail-pod.com' });
       check('Wrong workflow target denied', (await ask(deploy)).status === 409 && await blocked());
-      await configure(destination);
+      for (const field of ['command', 'verify']) {
+        await settings({ [field]: 'touch ' + marker });
+        check('Conflicting ' + field + ' denied without a generic command', (await ask(deploy)).status === 409 && await blocked() && !existsSync(marker));
+      }
+      await settings(null);
       const original = git(dashboard, 'rev-parse', 'refs/tags/' + tag);
       git(dashboard, 'update-ref', '-d', 'refs/tags/' + tag);
       check('Missing paired tag refused', (await ask(deploy)).status === 409 && await blocked());
@@ -1536,11 +1582,29 @@ async function main(): Promise<void> {
         return key;
       };
       await authorized();
-      enabled = false;
+      grant(id, 'codex', {});
       check('Revocation before command stops execution', await blocked());
-      policy.generation = 'a'.repeat(32);
-      enabled = true;
-      check('Reprovisioning cannot revive a stale request', await blocked());
+      grant(id, 'codex', { deploy: true });
+      check('Restoring permission cannot revive a stale request', await blocked());
+      const abandoned = await authorized();
+      db.prepare("UPDATE workflow_requests SET boot = 'previous' WHERE message = ?").run(abandoned);
+      await ask(deploy, abandoned);
+      check('Restart and replay cannot revive an unclaimed message', await blocked());
+      const expired = await authorized();
+      db.prepare('UPDATE workflow_requests SET started = started - 301 WHERE message = ?').run(expired);
+      check('Expired deployment request refused', await blocked());
+      await authorized();
+      await settings({ destination: 'elsewhere.example', command: 'touch ' + marker, verify: 'touch ' + marker });
+      check('Changed settings cannot fall through to a general deployment', await blocked() && !existsSync(marker));
+      await settings({});
+      await authorized();
+      await settings({ verify: 'touch ' + marker });
+      check('A changed verification operation invalidates the request', await blocked() && !existsSync(marker));
+      await settings(null);
+      await authorized();
+      git(dashboard, 'remote', 'set-url', 'origin', 'git@github.com:Other/Dashboard.git');
+      check('Project drift keeps the pending request out of generic deployment', workflowRoute(db, agent) && await blocked());
+      git(dashboard, 'remote', 'set-url', 'origin', dashboardOrigin);
       await authorized();
       await ask('What is the status?');
       check('Later status cancels pending request', await blocked());
@@ -1558,7 +1622,12 @@ async function main(): Promise<void> {
       git(commandRoot, 'update-ref', 'refs/remotes/origin/master', 'main');
       check('Lost trusted inventory refuses SSH', await blocked());
       git(commandRoot, 'update-ref', 'refs/remotes/origin/master', modified);
+      let writes = 0;
+      onSettingsChanged(keys => { if (keys.includes(setting)) writes++; });
+      check('First successful request starts with no deployment settings', absent());
       const key = await authorized();
+      check('The agent cannot override the owner tag, host or command', !!(await requestTool(id, 'command_deploy',
+        { tag: older, destination: 'elsewhere.example', command: 'touch ' + marker })).isError && ops() === '');
       const count = delivered.length;
       await ask(deploy, key);
       check('Duplicate owner message delivered once, no implicit deploy', count === delivered.length && ops() === '');
@@ -1566,10 +1635,16 @@ async function main(): Promise<void> {
       const receipt = await submitRelease(id, 'command_status', { id: first.id, wait: true });
       check('One 07 apply and verification with exact paired revisions and sanitized receipt', first.state === 'done' &&
         [commandRoot, dashboard].every(p => [tag, tag + '^{commit}'].every(ref => receipt.report.join().includes(git(p, 'rev-parse', ref)))) &&
-        !JSON.stringify(receipt).includes(owner) && receipt.report.join().includes('canary') && ops() === 'apply-07,verify-07', JSON.stringify(first));
+        !JSON.stringify(receipt).includes(apiToken) && receipt.report.join().includes('canary') && ops() === 'apply-07,verify-07', JSON.stringify(first));
       const duplicate = await ask(deploy, key);
       check('Consumed message identifies its original receipt', (duplicate.body as {receipt: string}).receipt === first.id && (duplicate.body as {state: string}).state === 'done');
       check('Replaying a consumed message or tool cannot deploy again', !!(await requestTool(id, 'command_deploy')).isError && ops() === 'apply-07,verify-07');
+      db.prepare("UPDATE workflow_requests SET generation = ? WHERE receipt = ?").run('b'.repeat(32), first.id);
+      grant(id, 'codex', {});
+      const historical = await submitRelease(id, 'command_status', { id: first.id });
+      check('Historical receipts remain readable after revocation without SSH', historical.id === first.id &&
+        historical.report.join() === receipt.report.join() && ops() === 'apply-07,verify-07');
+      grant(id, 'codex', { deploy: true });
       const installed = (run: CommandRun) => /installed ([a-f0-9]{64})/.exec(run.report.join())?.[1];
       const request = async (n: string) => {
         const response = await ask('Deploy release ' + n + ' to workflow.dev');
@@ -1596,6 +1671,11 @@ async function main(): Promise<void> {
       check('Later eligible release without reconfiguration, failed verification stays held', laterRun.state === 'failed' &&
         laterRun.reservation?.phase === 'uncertain' && !JSON.stringify(laterRun).includes('PRIVATE_MARKER') && ops() === sequence + ',apply-06,verify-06', JSON.stringify(laterRun));
       rmSync(join(dir, 'fail-verify'));
+      const pinned = git(dashboard, 'rev-parse', 'refs/tags/' + older);
+      git(dashboard, 'update-ref', 'refs/tags/' + older, original);
+      check('Verification refuses a changed tag without another apply or SSH call',
+        (await account(laterRun.id, 'verify')).status === 409 && ops() === sequence + ',apply-06,verify-06');
+      git(dashboard, 'update-ref', 'refs/tags/' + older, pinned);
       // Simulate a daemon loss with a persisted reservation and exercise the startup follower.
       laterRun.state = 'running';
       laterRun.reservation!.phase = 'verifying';
@@ -1607,11 +1687,15 @@ async function main(): Promise<void> {
       const settled = await until(() => readCommand(db, agent, laterRun.id)?.state === 'done');
       stopFollow();
       check('Interrupted deployment followed by verification only', settled && ops() === sequence + ',apply-06,verify-06,verify-06', ops());
+      check('No saved or transient deployment settings across apply, repeat, reinstall, return and recovery',
+        absent() && writes === 0 && ssh.mock.callCount() === 11);
+      check('Workflow never ran a generic deployment or verification', !existsSync(marker) && generic.mock.callCount() === 0);
     } finally {
+      git(commandRoot, 'remote', 'set-url', 'origin', commandBare);
+      for (const folder of [commandRoot, dashboard]) git(folder, 'config', '--unset', 'protocol.allow');
+      generic.mock.restore();
       ssh.mock.restore();
       transport.mock.restore();
-      access.mock.restore();
-
       removeProjectDir(db, commandProject, dashboard);
     }
   }
