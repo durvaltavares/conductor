@@ -2,6 +2,7 @@ import { GRANT_HINTS, PUSH_PERMISSION, RELEASE_PERMISSIONS, type Autonomy, type 
 import { workspaceNetwork } from './guardrails.js';
 
 interface Props {
+  section?: 'tools' | 'release' | 'effective';
   status?: import('@conductor/shared').InstructionStatus;
   pill: 'ag-pill' | 'sp-pill';
   busy?: boolean;
@@ -36,7 +37,7 @@ export function GrantControls(p: Props) {
   }
   return (
     <>
-      {p.codex && <>
+      {(!p.section || p.section === 'tools') && p.codex && <>
         {button('Bash → Interaction mode', 'Interaction mode manages shell commands.', p.focusMode)}
         {button('Write → Interaction mode', 'Interaction mode manages file edits.', p.focusMode)}
         {button('Web', 'Codex does not offer a separate web search switch here.')}
@@ -44,8 +45,9 @@ export function GrantControls(p: Props) {
         {button('Shell network', workspace ? 'Allow outbound connections from workspace commands. This does not control web search.'
           : full ? 'Full access always allows shell network access.' : 'Read-only mode has no shell network switch.',
           workspace ? p.toggleNetwork : undefined, full || (workspace && p.networkOn))}
-        {button(PUSH_PERMISSION, githubHint, p.github ? p.toggleGithub : undefined, p.githubOn)}
       </>}
+      {(!p.section || p.section === 'release') && <>
+      {p.codex && button(PUSH_PERMISSION, githubHint, p.github ? p.toggleGithub : undefined, p.githubOn)}
       {(Object.keys(RELEASE_PERMISSIONS) as ReleasePermission[]).map((key) =>
         button(RELEASE_PERMISSIONS[key], p.restriction ?? GRANT_HINTS[key],
           p.restriction ? undefined : () => p.toggleRelease(key), p.release?.[key] === true))}
@@ -53,6 +55,8 @@ export function GrantControls(p: Props) {
         {p.release?.project ? 'All eligible project branches only on explicit request.' : 'This job only.'}
         {' '}Enable all leaves production deployment and project-wide access unchanged. When Done runs separately. A lead waits for its helpers before releasing.
       </span>
+      </>}
+      {(!p.section || p.section === 'effective') && <>
       {p.status ? <details className="ag-effective">
         <summary>Effective now · {p.status.agentId} · {p.status.jobId}</summary>
         <p>Permission changes are checked immediately. Provider tools refresh next turn.</p>
@@ -67,6 +71,7 @@ export function GrantControls(p: Props) {
           {(!p.github || !p.ownsFolder || p.mode === 'plan') && ' ' + githubHint} </>}
         {p.restriction}
       </span>}
+      </>}
     </>
   );
 }

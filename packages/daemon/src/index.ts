@@ -95,6 +95,10 @@ async function registerRoutes(app: FastifyInstance): Promise<void> {
 
 import { migrateReleaseGrants } from './session/agent-commands.js';
 
+declare module 'fastify' {
+  interface FastifyRequest { authenticated: boolean }
+}
+
 export async function build(): Promise<FastifyInstance> {
   const app = Fastify({
     logger: { level: process.env.LOG_LEVEL ?? 'info' },
@@ -127,6 +131,8 @@ export async function build(): Promise<FastifyInstance> {
     await reply.code(403).send({ error: `refused: ${refused} is not local` });
   });
 
+  // Local development may disable authentication. A local connection alone is not a signed-in request.
+  app.decorateRequest('authenticated', false);
   if (TOKEN) {
     app.addHook('onRequest', async (req, reply) => {
       // The proxy path is loaded by an iframe, which cannot set headers.
@@ -142,8 +148,9 @@ export async function build(): Promise<FastifyInstance> {
       }
       const header = req.headers.authorization;
       if (!isToken(header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : null)) {
-        await reply.code(401).send({ error: 'unauthorized' });
+        return reply.code(401).send({ error: 'unauthorized' });
       }
+      req.authenticated = true;
     });
   }
 

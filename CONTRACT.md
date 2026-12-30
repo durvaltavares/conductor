@@ -200,6 +200,19 @@ path; and precedence is `deny` > `defer` > `ask` > `allow`.
 because Amendment 148 was published first from another session. Their commit messages keep the
 old numbers.*
 
+### Agent screen and message controls
+
+The top link uses the selected project's colour and preserves the full given name.
+The Needs You badge counts this agent’s outstanding requests and alerts, using the oldest
+recorded timestamp for the live wait. Details keeps the block mode and total elapsed time.
+The bottom tab bar keeps instruction sync and Edit Agent available across Reply,
+Terminal and Setup. Reply owns messaging, scheduling, drafts, warnings and feedback.
+Edit Agent replaces the old settings fold. It separates tool permissions, release
+permissions, automatic job steps and effective access. Save and Cancel stay outside
+the scrolling form. During work it uses the live settings endpoints for supported
+changes. Identity and instruction edits retain the versioned save and busy checks.
+Enable all leaves production, project-wide access, mode and automatic steps unchanged.
+
 ### One-request project releases (Actions #48–53)
 
 - Claude and Codex use the same release policy. Commit, merge, push, deploy and safe cleanup
@@ -604,12 +617,19 @@ alerts are raised and dismissed as before.
 
 ### Amendment 233 — **Agents manage Actions, deleting included**
 
-Asked 1 Dec, after an agent said it could not delete 12 closed Actions in a project: *"allow agents to manage
-ACTIONS, including deleting"*. Two more of every agent's Actions tools: `action_delete {numbers}`, items of its
-project by their #s at any status, every # checked before any goes (`agentDeleteActions`); and `action_group_delete
-{group}`, a group by name with its items (`agentDeleteGroup`). Another agent working on one is told to stop, as when
-you delete one. Claude allows both outright. Giving work to an agent is still only yours. Amendment 225's
-"deleting is the user's" is withdrawn.
+An agent with Actions access can manage its project's work on a clear user instruction.
+Claude and Codex expose `actions_manage` alongside the original tools, including on resumed
+runs. This applies to Architects and stack leads. Capability alone gives no instruction
+to delegate. Resolve names within the caller's project and direct stack assignments to
+the lead. Check the full selection and commit changes together before notifying owners.
+Group assignment sets the default and updates unfinished items except explicit exclusions.
+An item assignment leaves the default alone. Preserve individual holds, dependencies,
+progress and completed work. Notify a displaced worker before queuing the replacement.
+Report saved ownership, skipped items and reasons, and distinguish queueing from starting.
+
+`action_delete` and `action_group_delete` retain the screen's protections for assigned
+and active work. A failed selection deletes nothing. Moving or transferring ownership
+never closes or deletes work.
 
 ### Amendment 232 — **An agent reads by its name everywhere**
 
@@ -718,15 +738,12 @@ Files `6`, Preview `7`, Branches `8`, **Metrics `m`**, Notes `n`, Repeating `r`,
 and Needs You's own `a`, `e`, `o`, `j`, `k` are untouched. Amendment 224's `t` for Actions is gone. The navigator's
 sections, as asked the turn before, are alphabetical: Actions, Agents, Files, Needs you.
 
-The "skill" is a set of tools, the same on every engine, rather than a Claude Code skill, which only Claude reads.
-Every agent's run has five Actions tools from its `/mcp/agents/:agentId` endpoint (Claude, allowed outright; Codex,
-its `conductor` MCP server, always on; in-process for Copilot and OpenRouter): `actions_list` (every group, or one
-in full), `action_add` (to a group by name, made if not there), `action_update` (name, description and priority
-while New or Assigned, as on the screen, and Hold), with Amendment 224's `action_next` and `action_close`. An agent
-neither deletes nor gives work to an agent: those stay the user's. So every agent's tool list has these five after
-its own, and an agent with no helpers and no hand-off, which had no Conductor tools before, has these. As every run
-has them, work given to a working agent is told it at once, mid-turn; only an agent that has not run yet is told
-after its first turn. `hasActionWork` is gone.
+The original Actions tools are available even to agents without helpers or a hand-off.
+Claude and Codex use the same scoped endpoint. Copilot and OpenRouter use in-process tools.
+`actions_list`, `action_add`, `action_update`, `action_next` and `action_close` remain available
+alongside the deletion, blocking and management tools. See Amendment 233 for assignments.
+An agent assignment made in chat waits for the owner to be available. A dependency that
+clears wakes that owner once. Direct screen assignments retain their existing Start offer.
 
 ### Amendment 224 — **Actions: a project's groups of things to do, given to an agent**
 

@@ -25,7 +25,7 @@ export interface Stack {
 }
 const validId = (id: unknown) => typeof id === 'string' && /^[a-z0-9-]{16,64}$/i.test(id);
 const hash = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex');
-function saved(): Stack[] {
+export function savedStacks(): Stack[] {
   const parsed = JSON.parse(readSettings()[SETUPS] ?? '[]');
   if (!Array.isArray(parsed)) throw new Error('Invalid saved stacks.');
   return parsed;
@@ -35,7 +35,7 @@ function saved(): Stack[] {
 export function identifyLegacyStacks() {
   if (!readSettings()[SETUPS]) return;
   try {
-    const stacks = saved();
+    const stacks = savedStacks();
     let changed = false;
     for (const stack of stacks) {
       if (!stack?.name || !Array.isArray(stack.roles) || !stack.roles.every(r => typeof r?.role === 'string')) continue;
@@ -68,7 +68,7 @@ function fingerprints(db: Db, agent: Agent) {
 export function linkMember(db: Db, agent: Agent, link: NonNullable<AgentSpec['stackLink']>) {
   if (agent.parentId) return;
   let matches: Stack[];
-  try { matches = saved().filter(s => s?.stackId === link.stackId && Array.isArray(s.roles)); }
+  try { matches = savedStacks().filter(s => s?.stackId === link.stackId && Array.isArray(s.roles)); }
   catch { return; }
   const rows = matches[0]?.roles.filter(r => r.rowId === link.rowId);
   // A repeated launch may outlive the saved stack. Never attach it to a replacement.
@@ -87,7 +87,7 @@ export function linkMember(db: Db, agent: Agent, link: NonNullable<AgentSpec['st
 
 export function validateStack(db: Db, next: Stack, original: string | null) {
   if ((readSettings()[SETUPS] ?? null) !== original) throw new Error('Saved stacks changed. Reload the stack before saving.');
-  const all = saved();
+  const all = savedStacks();
   const modelsValid = (map: unknown) => !!map && typeof map === 'object' && !Array.isArray(map) &&
     Object.values(map).every(value => typeof value === 'string' && value.length <= 256);
   if (!next || !modelsValid(next.models) || next.codexModels !== undefined && !modelsValid(next.codexModels) || !validId(next.stackId) || typeof next.name !== 'string' || !next.name.trim() || next.name.length > 60 ||

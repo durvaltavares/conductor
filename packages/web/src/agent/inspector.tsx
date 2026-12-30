@@ -81,6 +81,10 @@ export function Inspector({
               <span>{providerLabel(agent.provider)}</span>
             </div>
           )}
+          {agent.blockMode && <div className="pj-kv">
+            <span>request</span>
+            <span>{agent.blockMode === 'parked' ? 'Parked' : 'Held'}</span>
+          </div>}
           <div className="pj-kv">
             <span>elapsed</span>
             <span>{elapsedMs === null ? '—' : fmtElapsed(elapsedMs)}</span>

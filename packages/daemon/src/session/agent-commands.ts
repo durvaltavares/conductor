@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { checkpoint } from './checkpoint.js';
-import { intent, managed, workflowDestination } from './workflow.js';
+import { intent, reservedWorkflowTarget, workflowRoute } from './workflow.js';
 import { readyAction, assignedScope, attested, revisionProblems, savedEnvironment } from './environment.js';
 import type { ScopedRelease, ReleaseStep, DeployEligibility, EnvironmentGrant, Agent, AgentCommand, BranchInfo, CommandBranch, CommandPlan, CommandRun, Job } from '@conductor/shared';
 import { releaseLead, RELEASE_STEPS, jobWhenDone, stepsOn, NO_ENVIRONMENT_GRANT, DEFAULT_DEPLOY_MINUTES, commandDeployment, deploymentKey, deployOutcome, isReadOnlyRole, PERSONAS_KEY, personaFor, personasFrom, PUSH_PERMISSION, RELEASE_PERMISSIONS, renamedPersona, reservationHolds, supportsAgentRelease, WRITE_TOOLS } from '@conductor/shared';
@@ -143,11 +143,12 @@ export function releasePermitted(a: Agent, command: AgentCommand, cleanupAfter =
 }
 
 export function permitted(db: Db, a: Agent, command: AgentCommand, shell: boolean, options: CommandOptions = {}): string | null {
-  if (!options.environment && deploys(command) && (managed(a.id) || workflowDestination(a.projectId))) {
+  const workflow = deploys(command) && workflowRoute(db, a.id);
+  if (deploys(command) && !options.environment && (workflow || reservedWorkflowTarget(a.projectId))) {
     return 'Use the authenticated workflow.dev deployment request.';
   }
   if (options.release) {
-    const denied = options.environment ? (!supportsAgentRelease(a.provider) || a.parentId ? 'Only a Claude or Codex job owner may deploy.' : null)
+    const denied = options.environment && !workflow ? (!supportsAgentRelease(a.provider) || a.parentId ? 'Only a Claude or Codex job owner may deploy.' : null)
       : command === 'preview-cleanup' ? null : capabilityDenial(a, options.request?.steps ?? options.steps ?? requestedSteps(command, options.cleanupAfter, options.push), options.request ? options.request.scope === 'project' : options.project ?? isProjectWide(command), db);
     if (denied) return denied;
     if (!options.environment && deploys(command)) {
@@ -172,7 +173,7 @@ export function permitted(db: Db, a: Agent, command: AgentCommand, shell: boolea
       listScheduled(db).some((m) => m.agentId === a.id && m.error === null)) return 'Wait for this agent to finish its current or scheduled work.';
   if (!options.release && command.startsWith('finalize') && a.provider === 'codex' && autonomy.allowGithub !== true) return 'This agent needs permission to push the integration ref.';
   // The push guardrail off is only "no git push" (Amendment 251), not "no shell": it never stops a deploy's checks.
-  if (shell && (config && config.tools.bash === false || autonomy.disallowedTools.some((rule) => rule !== PUSH_RULE && /^Bash(?:\(|$)/i.test(rule)))) {
+  if ((shell || workflow) && (config && config.tools.bash === false || autonomy.disallowedTools.some((rule) => rule !== PUSH_RULE && /^Bash(?:\(|$)/i.test(rule)))) {
     return 'This agent cannot run configured shell checks.';
   }
   return null;
@@ -375,7 +376,8 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string, re
   const general = agent.autonomy.release?.deploy === true;
   // A read-only inspection of a pre-upgrade database must neither migrate it nor grant access.
   const available = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'environment_grants'").get();
-  const workflow = managed(agentId);
+  const workflow = workflowRoute(db, agentId, except);
+  if (!workflow && reservedWorkflowTarget(project.id)) throw new BranchError(409, 'Workflow requires its registered project.');
   let approved = available ? savedEnvironment(db, agentId) : null;
   if (workflow) {
     try { approved = intent(db, agentId, except).scope; } catch { approved = null; }
@@ -403,8 +405,8 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string, re
   const held = unaccountedDeployment(db, project.id, except);
   if (held) reasons.push(`A previous deployment (receipt ${held.id}) is not accounted for.`);
   if (jobsForProject(db, project.id).some((j) => hasQueuedFinish(j.id))) reasons.push('An automatic When done workflow is running.');
-  // The standard grant is the usual path (Action #38); an environment grant applies only once one is saved
-  // or offered, and then only to an agent without the standard grant. Every unmet condition is listed.
+  // Workflow needs both the normal deployment grant and a pinned request. Other
+  // projects still use either the standard grant or a separate environment grant.
   if (!workflow && !approved && !other && (general || !candidate)) {
     eligibility.source = general ? 'general' : 'none';
     const missing = releasePermitted(agent, 'deploy');
@@ -422,14 +424,14 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string, re
       return { eligibility };
     }
   }
-  const config = commandDeployment(readSettings()[deploymentKey(project.id)]);
+  const config = workflow ? null : commandDeployment(readSettings()[deploymentKey(project.id)]);
   const scope = approved ?? candidate;
   eligibility.target = scope?.host ?? config?.destination ?? null;
   eligibility.revision = scope?.repositories[0]?.revision ?? null;
-  if (general) reasons.push('General production deployment must be off for an environment grant.');
-  if (!approved) reasons.push(NO_ENVIRONMENT_GRANT);
-  if (!scope && !config) reasons.push('No deployment and verification configuration is saved for this project.');
-  if (!candidate) reasons.push('No verified restricted service, deployment identity, target or deploy/verify configuration.');
+  if (!workflow && general) reasons.push('General production deployment must be off for an environment grant.');
+  if (!approved) reasons.push(workflow ? 'An authenticated workflow.dev request is required.' : NO_ENVIRONMENT_GRANT);
+  if (!workflow && !scope && !config) reasons.push('No deployment and verification configuration is saved for this project.');
+  if (!candidate && !workflow) reasons.push('No verified restricted service, deployment identity, target or deploy/verify configuration.');
   if (!current) reasons.push('An assigned, ready Action is required.');
   if (approved && !isDeepStrictEqual(approved, candidate)) reasons.push('The approved target, identity, operations or revisions cannot be confirmed.');
   if (scope) {
@@ -464,9 +466,10 @@ async function runEnvironment(db: Db, scope: EnvironmentGrant, run: CommandRun, 
     const { eligibility } = await inspectDeploy(db, scope.agentId, run.id);
     validate();
     const agent = getAgent(db, scope.agentId);
+    const workflow = workflowRoute(db, scope.agentId, run.id);
     if (eligibility.reasons.length || !isDeepStrictEqual(eligibility.approved, scope) || !agent ||
-        !assignedScope(db, agent, scope) || !isDeepStrictEqual(managed(agent.id) ? intent(db, agent.id, run.id).scope : savedEnvironment(db, agent.id), scope) ||
-        agent.autonomy.release?.deploy || permitted(db, agent, 'deploy', false, { release: true, environment: true }) ||
+        !assignedScope(db, agent, scope) || !isDeepStrictEqual(workflow ? intent(db, agent.id, run.id).scope : savedEnvironment(db, agent.id), scope) ||
+        (!workflow && agent.autonomy.release?.deploy) || permitted(db, agent, 'deploy', false, { release: true, environment: true }) ||
         deploymentHeld(db, scope.projectId, run.id)) refuse('Environment grant, assignment, target or revisions changed. Stopped.');
     run.current = (operation === 'deploy' ? 'Deploying to ' : 'Verifying ') + scope.host + ' · ' + scope.instance + ' · ' + scope.region;
     if (operation === 'deploy') {

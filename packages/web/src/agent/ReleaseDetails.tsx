@@ -64,9 +64,7 @@ export function ReleaseDetails({ run, linked, refresh }: { run:CommandRun; linke
          /branch|conflict|origin|worktree/i.test(output) ? <a href={'#branches?projectId='+encodeURIComponent(agent.projectId)}>Review branches</a> :
          /permission|allow |denied|grant/i.test(output) ? <a href="#release-guardrails" onClick={e => {
            e.preventDefault();
-           const fold = document.querySelector<HTMLButtonElement>('#release-guardrails');
-           if (fold?.getAttribute('aria-expanded') === 'false') fold.click();
-           fold?.focus();
+           document.dispatchEvent(new CustomEvent('conductor:guardrails', { detail: agent.agentId }));
          }}>Review Guardrails</a> : <a href={'#output-'+run.id} onClick={e=>{
            e.preventDefault(); document.getElementById('output-'+run.id)?.lastElementChild?.scrollIntoView();
          }}>Review step output</a>}

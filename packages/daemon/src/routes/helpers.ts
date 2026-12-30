@@ -51,7 +51,8 @@ export const ACTION_BLOCKED = 'action_blocked';
 /** Amendment 233: an agent manages its project's Actions, deleting included. */
 export const ACTION_DELETE = 'action_delete';
 export const ACTION_GROUP_DELETE = 'action_group_delete';
-const ACTION_TOOLS = new Set([ACTIONS_LIST, ACTION_ADD, ACTION_UPDATE, ACTION_NEXT, ACTION_CLOSE, ACTION_BLOCKED, ACTION_DELETE, ACTION_GROUP_DELETE]);
+export const ACTIONS_MANAGE = 'actions_manage';
+const ACTION_TOOLS = new Set([ACTIONS_MANAGE, ACTIONS_LIST, ACTION_ADD, ACTION_UPDATE, ACTION_NEXT, ACTION_CLOSE, ACTION_BLOCKED, ACTION_DELETE, ACTION_GROUP_DELETE]);
 
 const TURN_OUTCOME = 'turn_outcome';
 const PERMISSIONS = 'get_current_permissions';
@@ -148,7 +149,7 @@ export const MCP_TOOLS = [
     name: ACTION_ADD,
     description:
       "Add a to-do to this project's Actions, at the end of a group, by the group's name; a group that is not there yet is " +
-      'made. Use it for work you find that should be done but is not yours to do now, or when the user asks you to add one. ' +
+      'made. Add work on the user’s instruction. Check for an existing item before retrying. ' +
       'If the group is given to an agent, the item is given to it too.',
     inputSchema: {
       type: 'object',
@@ -165,8 +166,7 @@ export const MCP_TOOLS = [
     name: ACTION_UPDATE,
     description:
       "Change one of this project's Actions by its #: its name, description or priority (only while it is new or assigned), " +
-      'or put it on hold and take it off. Closing is action_close, for your own; deleting is action_delete; giving work ' +
-      'to an agent is the user\'s.',
+      'or put it on hold and take it off. Use actions_manage to manage assignments on user instruction.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -222,7 +222,7 @@ export const MCP_TOOLS = [
     name: ACTION_DELETE,
     description:
       "Delete Actions of this project by their #s to tidy up closed ones or remove unassigned, inactive ones " +
-      'when the user asks or it is plainly right. An active, assigned, or missing Action prevents the whole deletion.',
+      'when the user asks. An active, assigned, or missing Action prevents the whole deletion.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -238,6 +238,29 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: { group: { type: 'string', description: 'The group, by name.' } },
       required: ['group'],
+    },
+  },
+  {
+    name: ACTIONS_MANAGE,
+    description: 'Manage this project’s Actions on the user’s instruction. Select numbers, inclusive ranges or named groups. ' +
+      'Group assignment also changes the default. For item-only changes omit groups. Hold/unhold on a group preserves individual holds. ' +
+      'Create an item in destination, rename_group with name, move to destination, order one group with every number in order. ' +
+      'Use edit for fields and dependencies. Close with summary, block with reason. Report saved owners, skipped reasons and queue state.',
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['operation'],
+      properties: {
+        operation: { type: 'string', enum: ['list', 'create_group', 'create', 'rename_group', 'edit', 'order', 'move',
+          'assign', 'reassign', 'unassign', 'hold', 'unhold', 'start', 'resume', 'block', 'close', 'reopen', 'delete'] },
+        numbers: { type: 'array', items: { type: 'integer' } },
+        ranges: { type: 'array', items: { type: 'array', minItems: 2, maxItems: 2, items: { type: 'integer' } } },
+        groups: { type: 'array', items: { type: 'string' } },
+        exclude: { type: 'array', items: { type: 'integer' }, description: 'Action numbers to leave unchanged.' },
+        agent: { type: 'string', description: 'Agent or stack name or ID. Stacks route to their lead.' },
+        destination: { type: 'string' }, name: { type: 'string' }, description: { type: 'string' },
+        priority: { type: 'integer', minimum: 1, maximum: 5 },
+        dependencies: { anyOf: [{ type: 'array', items: { type: 'integer' } }, { type: 'string', enum: ['group'] }] },
+        reason: { type: 'string' }, summary: { type: 'string' },
+      },
     },
   },
 ];
@@ -393,6 +416,7 @@ export function callTool(agentId: string, name: string, args: Record<string, unk
           'End your turn now if you have nothing else to do.',
       );
     }
+    if (name === ACTIONS_MANAGE) return text(JSON.stringify(supervisor().actionsManage(agentId, args)));
     if (name === ACTIONS_LIST) return text(supervisor().actionsList(agentId, args['group']));
     if (name === ACTION_ADD) {
       const { item, group, made } = supervisor().actionAdd(agentId, args);

@@ -783,20 +783,20 @@ console.log('\nEngines · a non-Claude agent shows only the controls its engine 
   check("a model its engine doesn't list is flagged; an empty list proves nothing", providerModelProblem(list, 'x/y') !== null && providerModelProblem(list, 'anthropic/claude-sonnet-4.5') === null && providerModelProblem({ ...list, models: [] }, 'x/y') === null);
 
   const comp = readFileSync(new URL('./composer.tsx', import.meta.url), 'utf8');
-  check('existing Codex workspace agents can change modes, while read-only stays locked',
-    /CODEX_MODES\.filter\(\(m\) => codexReadOnly \? m\.id === 'plan' : m\.id !== 'plan'\)/.test(comp) &&
-      /!codexReadOnly && modes\.map/.test(comp) &&
-      /setAutonomy\(agent\.id, \{ autonomy: \{ mode \} \}\)/.test(comp));
-  check('the composer asks the engine before it shows a control', /const caps = capabilitiesOf\(agent, useProviders\(\)\);/.test(comp) && /MODES\.filter\(\(m\) => offersMode\(m\.id, caps, autonomy\.mode\)\)/.test(comp) && /\{has\.effort && \(\s*<div className="ag-modes">\s*<span className="ui-lab">effort/.test(comp));
-  check(
-    "the composer offers its model's efforts, and a model switched to that doesn't take the effort moves it, saying so (Amendment 190)",
-    /const effortsOn = \(id: string\) => effortsFor\(claude \? undefined : theirs\.list\?\.models\.find\(\(m\) => m\.id === id\)\?\.efforts\);/.test(comp) &&
-      /\{effortsOn\(model\)\.map\(\(e\) => \(/.test(comp) && !/\{EFFORTS\.map\(/.test(comp) &&
-      /const to = nearestEffort\(from, effortsOn\(next\)\);\s*if \(!has\.effort \|\| to === from\) return;/.test(comp) &&
-      /setAutonomy\(agent\.id, \{ autonomy: \{ effort: to \} \}\),\s*`\$\{said\} \$\{effortMovedLine\(next, from, to\)\}`/.test(comp),
-  );
-  check('its budget is tokens where the engine has no dollars, and the patch is { budgetTokens }', /has\.budget === 'tokens' \?/.test(comp) && /setAutonomy\(agent\.id, \{ autonomy: \{ budgetTokens: cap \} \}\)/.test(comp) && /setAutonomy\(agent\.id, \{ autonomy: \{ budgetUsd: cap \} \}\)/.test(comp));
-  check("its model comes from the engine's visible list, and Claude keeps the catalog picker", /\{claude \? \(\s*<ModelSelect\s*catalog=\{models\.catalog\}/.test(comp) && /useProviderModels\(claude \? null : providerOf\(agent\)\)/.test(comp) && /<ProviderModelSelect/.test(comp) && /providerModelProblem\(theirs\.list, model\)/.test(comp));
+  const edit = readFileSync(new URL('./EditAgent.tsx', import.meta.url), 'utf8');
+  check('Codex workspace modes stay editable and read-only remains locked',
+    edit.includes('CODEX_MODES.filter') && edit.includes('disabled={readingRole || base.readOnly}') &&
+    edit.includes('change({ mode: next })') && edit.includes('setAutonomy(agent.id, { autonomy: patch })'));
+  check('the editor checks engine capabilities', edit.includes('capabilitiesOf(provider, useProviders())') &&
+    edit.includes('offersMode(m.id, caps, a.mode)') && edit.includes('disabled={!caps.effort}'));
+  check('the editor adjusts effort to the selected model and explains the change',
+    edit.includes('levels.map') && edit.includes('nearestEffort(from, effortsFor(list))') &&
+    edit.includes('autonomy: { ...a, effort: to }') && edit.includes('effortMovedLine(model, from, to)'));
+  check('the editor saves the appropriate daily budget unit', edit.includes('caps.costUsd ? a.budgetUsd : a.budgetTokens') &&
+    edit.includes('change({ budgetTokens: parsed.cap })') && edit.includes('change({ budgetUsd:'));
+  check('the model picker uses the provider catalog and Reply still warns about missing models',
+    edit.includes('claude ? models.catalog?.models : other.list?.models') && edit.includes('list={modelList}') &&
+    comp.includes('providerModelProblem(theirs.list, agent.model)'));
   const insp = readFileSync(new URL('./inspector.tsx', import.meta.url), 'utf8');
   // Since Amendment 146 the panel's spend is today and the lifetime side by side, in tokens where
   // the engine reports no dollars (`agentPairWords(agent, dollars)`), not "not reported".
@@ -804,7 +804,7 @@ console.log('\nEngines · a non-Claude agent shows only the controls its engine 
   const ui = readFileSync(new URL('../shell/ui.tsx', import.meta.url), 'utf8');
   const head = readFileSync(new URL('./agent.tsx', import.meta.url), 'utf8');
   const card = readFileSync(new URL('../fleet/card.tsx', import.meta.url), 'utf8');
-  check('the engine badge is nothing for Claude, and sits by the model and on the card', /if \(!provider \|\| provider === CLAUDE\) return null;/.test(ui) && /<ProviderBadge provider=\{agent\.provider\} \/>/.test(head) && /<ProviderBadge provider=\{agent\.provider\} \/>/.test(card));
+  check('the engine badge stays on the card, never in the Agent header, and is empty for Claude', /if \(!provider \|\| provider === CLAUDE\) return null;/.test(ui) && !head.includes('<ProviderBadge') && /<ProviderBadge provider=\{agent\.provider\} \/>/.test(card));
 }
 
 console.log('\n9 · the settings under the message box fold away (Amendment 96)');
@@ -816,13 +816,13 @@ console.log('\n9 · the settings under the message box fold away (Amendment 96)'
   check('no cap says what was spent, not "of nothing"', dollarsLine('$4.10', null) === '$4.10 spent today' && tokensLine('950', null) === '950 tokens used today');
 
   const comp = readFileSync(new URL('./composer.tsx', import.meta.url), 'utf8');
-  check('one setting for every agent, read the same way', /const open = settingsShown\(useSetting\(SETTINGS_KEY\)\);/.test(comp) && SETTINGS_KEY === 'conductor.agentSettings');
-  check('folded hides the guardrails pills and shows the line instead', /\{open && \(\s*<>\s*<span className="ui-lab">GUARDRAILS<\/span>/.test(comp) && /\{!open && \(\s*<span className=\{`ag-summary\$\{summaryAlarm \? ' is-alarm' : ''\}`\}/.test(comp));
-  check('folded hides interaction, effort, model and budget', /\{open && \(\s*<>\s*\{\/\*[\s\S]*?\*\/\}\s*<div className="ag-modes" ref={modeRow} tabIndex={-1}>\s*<span className="ui-lab">Interaction mode/.test(comp));
-  check('send stays, and the fold says whether it is open', /aria-expanded=\{open\}/.test(comp) && /\{send\.busy \? 'sending…' : 'send'\}/.test(comp));
-  // Amendment 110: a header with the shared chevron, like every other fold, not a "settings" button.
-  check('the fold is a header with the shared chevron, first in the row', /<div className="ag-crow">[\s\S]{0,600}?<button[^>]*?className=\{`ag-fold\$\{open \? ' is-open' : ''\}`\}[\s\S]{0,400}?<Chevron open=\{open\} \/>\s*<span className="ag-fold-lab">agent<\/span>/.test(comp));
-  check('and the folded line is inside it, so the summary is what you click', /<span className="ag-fold-lab">agent<\/span>\s*\{!open && spend && <BudgetMeter spend=\{spend\} \/>\}\s*\{!open && \(\s*<span className=\{`ag-summary/.test(comp));
+  const edit = readFileSync(new URL('./EditAgent.tsx', import.meta.url), 'utf8');
+  check('old fold preferences cannot hide settings', SETTINGS_KEY === 'conductor.agentSettings' && !comp.includes('settingsShown') && !edit.includes('settingsShown'));
+  check('Guardrails appears only in the editor', edit.includes('<legend>GUARDRAILS</legend>') && !comp.includes('<GrantControls'));
+  check('behavior and model settings moved together', ['Interaction mode', 'Thinking effort', 'Daily budget', 'Model'].every(s => edit.includes('<label>' + s)) && !comp.includes('<select'));
+  check('Send remains beside the scheduling controls', comp.includes("send.busy ? 'sending…' : 'send'") && comp.includes('whenDoneLabel(orchestrator)'));
+  check('Reply has no settings fold', !comp.includes('ag-fold') && edit.includes('aria-haspopup="dialog"'));
+  check('the summary moved into the edit review', !comp.includes('ag-summary') && edit.includes('summary(before), summary(value)'));
   check('no "settings ▸" button is left', !/settings \{open \?/.test(comp) && !/'▸'/.test(comp));
   const navSrc = readFileSync(new URL('../shell/Navigator.tsx', import.meta.url), 'utf8');
   const uiSrc = readFileSync(new URL('../shell/ui.tsx', import.meta.url), 'utf8');
@@ -830,7 +830,7 @@ console.log('\n9 · the settings under the message box fold away (Amendment 96)'
   // Amendment 196: it moved to chevron.tsx, so Node can render it, and ui.tsx re-exports it.
   check('one Chevron, in chevron.tsx, re-exported by ui.tsx, used by the navigator too', /export function Chevron\(/.test(chevSrc) && !/function Chevron\(/.test(uiSrc) && /export \{ Chevron, ChevronSpace \} from '\.\/chevron\.js';/.test(uiSrc) && !/function Chevron\(/.test(navSrc) && /import \{ Chevron,/.test(navSrc));
   // Amendment 125: the mode is the alarm; the budget in the line keeps its own colour (data-tone), yellow then red.
-  check('a passed budget or an unsafe mode stays in sight while folded', /const summaryAlarm = current\?\.danger === true;/.test(comp) && /data-tone=\{spend\?\.tone\} title=\{summary\}/.test(comp) && /\{current && \(open \|\| current\.danger\) && \(/.test(comp) && /\{modelWarning && <div/.test(comp));
+  check('Reply retains budget, model and unsafe mode warnings', ['{budgetSays &&', '{warning &&', '{modelWarning &&'].every(s => comp.includes(s)));
 }
 
 console.log('\n10 · re-run the agents after this one (Amendment 102)');
@@ -1102,8 +1102,8 @@ console.log("\n· over its budget it warns, and nothing stops it (Amendments 124
   const comp = readFileSync(new URL('./composer.tsx', import.meta.url), 'utf8');
   const head = readFileSync(new URL('./agent.tsx', import.meta.url), 'utf8');
   check('the composer never asks to raise before going on: no placeholder for a budget reached', !/atCap/.test(comp) && !/reached its budget for today/.test(comp) && !/stops at/.test(comp));
-  check('the sentence shows when the settings are open and the agent is over', /\{open && budgetSays && \(/.test(comp) && /spend\?\.state === 'over'/.test(comp));
-  check('the header says over budget, and never budget reached or where it stops', !/budgetNow\?\.state === 'ceiling'/.test(head) && /budgetNow\?\.state === 'over'/.test(head) && />over today's budget</.test(head) && !/budget reached today/.test(head) && !/it stops at/.test(head));
+  check('an over-budget agent shows the warning independently of settings', comp.includes('{budgetSays &&') && comp.includes("spend?.state === 'over'"));
+  check('the Agent header omits the budget warning and model identification', !/budgetNow|over today’s budget|over today's budget|budget reached today|className="ag-model"/.test(head));
 }
 
 console.log("\n· its tab shows how full its budget is, in the daily meter's colours (Amendment 125)");
@@ -1171,8 +1171,9 @@ console.log("\n· the tab, the bar and the line read today's spend, and a new da
   check('the lifetime figure is shown beside it, and not read by it: $80 spent in all, nothing over', agentAt(80, 25).costUsd === 80 && budgetOf({ ...agentAt(80, 25), spentToday: { day: today, usd: 0, tokens: 0 } })?.state === 'ok');
   const comp = readFileSync(new URL('./composer.tsx', import.meta.url), 'utf8');
   const head = readFileSync(new URL('./agent.tsx', import.meta.url), 'utf8');
-  check('the composer names the day in the line that warns, and in the notice for a lowered budget', /over today's budget/.test(readFileSync(new URL('./settingsfold.ts', import.meta.url), 'utf8')) && /already spent today/.test(comp) && !/it will not run again until raised, or tomorrow/.test(comp));
-  check('the header and tab say daily', />over today's budget</.test(head) && /of its daily budget/.test(head));
+  const edit = readFileSync(new URL('./EditAgent.tsx', import.meta.url), 'utf8');
+  check('a lower budget warns about spending today', edit.includes('already spent today') && comp.includes('overSays(') && !comp.includes('it will not run again until raised'));
+  check('the tab retains the daily warning and meter', /of its daily budget/.test(head) && head.includes('ag-tab-bar'));
 }
 
 
@@ -1259,8 +1260,11 @@ console.log("\n· when done: commit, test, merge, push and clean up, in the agen
 {
   const comp = readFileSync(new URL('./composer.tsx', import.meta.url), 'utf8');
   check('the composer has the five, worded as Spawn words them', /label: WHEN_DONE_LABELS\[step\],\s*hint: WHEN_DONE_HINTS\[step\],/.test(comp) && /WHEN_DONE_STEPS\.map\(\(step\) => \(\{/.test(comp) && /from '\.\.\/spawn\/autonomy\.js'/.test(comp) && !/mergeWhenDone|merge_when_done/.test(comp));
-  check('each reads the normalised steps and sends the whole set', /on: \(a\) => whenDoneOf\(a\)\[step\] === true,/.test(comp) && /const next: WhenDone = \{ \.\.\.whenDoneOf\(a\) \};[\s\S]{0,120}return \{ whenDone: next \};/.test(comp) && /normaliseAutonomy\(agent\.autonomy\)/.test(comp));
-  check('it sits with the guardrails, after "WHEN DONE, CONDUCTOR WILL →", so it folds with them', comp.indexOf('<span className="ui-lab">WHEN DONE, CONDUCTOR WILL →</span>') > comp.indexOf('<span className="ui-lab">GUARDRAILS</span>') && comp.indexOf('{WHEN_DONE_PILLS.map((p) => {') > comp.indexOf('<span className="ui-lab">WHEN DONE, CONDUCTOR WILL →</span>') && comp.indexOf('{WHEN_DONE_PILLS.map((p) => {') < comp.indexOf('<div className="ag-crow-r">'));
+  const edit = readFileSync(new URL('./EditAgent.tsx', import.meta.url), 'utf8');
+  check('each reads normalised steps and sends the whole set', comp.includes('whenDoneOf(a)[step] === true') &&
+    comp.includes('const next: WhenDone = { ...whenDoneOf(a) }') && comp.includes('return { whenDone: next }') && edit.includes('normaliseAutonomy(result.values.autonomy)'));
+  check('When Done stays separate from permissions and message scheduling',
+    edit.indexOf('<legend>When Done') > edit.indexOf('<legend>Release Permissions') && edit.includes('WHEN_DONE_PILLS.map') && !comp.includes('WHEN_DONE_PILLS.map'));
 }
 
 console.log("\n· an orchestrator's auto turns start folded, and one you open stays open (Amendment 164)");
@@ -1346,12 +1350,14 @@ console.log("\n· an orchestrator's auto turns start folded, and one you open st
 }
 console.log('\n· a working agent says what its run took (Amendment 178)');
 {
-  const comp = readFileSync(new URL('./composer.tsx', import.meta.url), 'utf8');
+  const edit = readFileSync(new URL('./EditAgent.tsx', import.meta.url), 'utf8');
   check('a tool changed on a working agent is its next run\'s', appliesSays('tools', true, 'now') === 'From the next run — this one keeps the tools it started with.');
   check('a mode or effort its run took says now; one it could not, the next run', appliesSays('mode', true, 'now').startsWith('Now') && appliesSays('effort', true, 'next run').startsWith('From the next run'));
   check('an agent not working is told nothing: every run is built from what is set', appliesSays('tools', false, 'now') === '' && appliesSays('mode', false, 'next run') === '');
-  check('the pills, the modes and effort say it, and the when-done steps are not a tool', /appliesSays\('tools', working, r\.appliesTo\)/.test(comp) && /appliesSays\('mode', working, r\.appliesTo\)/.test(comp) && /appliesSays\('effort', working, r\.appliesTo\)/.test(comp) && /agent\.status === 'working' && !pill\.id\.startsWith\('done\.'\)/.test(comp));
-  check('and under the mode row, while it works, which of them its run takes now', WORKING_SAYS === 'mode and effort now · tools and budget from the next run' && /ag-modesays-when\x22> · \{codex \? 'changes apply on the next turn' : WORKING_SAYS\}/.test(comp) && !comp.includes('· takes effect on the next run</span>'));
+  check('live saves report actual delivery, including effort and model', edit.includes('setAutonomy(agent.id, { autonomy: patch })') &&
+    edit.includes('setModel(agent.id, { model: draft.model })') && edit.includes('setDelivery(applied.join') && edit.includes('result.appliesTo'));
+  check('the editor explains what changes during work', WORKING_SAYS === 'mode and effort now · tools and budget from the next run' &&
+    edit.includes("codex ? 'Provider changes apply next turn.' : WORKING_SAYS") && edit.includes('Automatic job steps are separate'));
 }
 
 console.log("\n· an orchestrator's transcript says its finished helpers were removed (Amendment 177)");
@@ -1388,11 +1394,11 @@ console.log('\nActions steps in the transcript (Amendment 235)');
 console.log('\n· one-shot agent commands (the Commands row went in Amendment 251)');
 {
   const source = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8');
-  const composer = source('./composer.tsx');
+  const composer = source('./EditAgent.tsx');
   const endpoints = source('./endpoints.ts');
   const alert = source('../attention/AlertCard.tsx');
   check('release permissions are separate, and Needs You still shows an older request\'s exact plan',
-    composer.includes('RELEASE_PERMISSIONS') && composer.includes('autonomy: { release }') && alert.includes('<CommandScope plan={alert.release.plan}'));
+    composer.includes('RELEASE_PERMISSIONS') && composer.includes('change({ release })') && alert.includes('<CommandScope plan={alert.release.plan}'));
   check('no Commands endpoints are left in the web: agents run their releases themselves',
     !endpoints.includes('commands/plan') && !/previewAgentCommand|startAgentCommand|readAgentCommand/.test(endpoints));
 }
@@ -1426,7 +1432,7 @@ console.log('\n· agents release under four standing grants, with no Commands ro
   check('each grant has its new name', RELEASE_PERMISSIONS.finalize === 'Allow Branch Merges by Agents' && RELEASE_PERMISSIONS.deploy === 'Allow Production Deployments by Agents' &&
     RELEASE_PERMISSIONS.cleanup === 'Allow Safe Cleanup by Agents' && PUSH_PERMISSION === 'Allow GitHub Push by Agents');
   check('and says on its control that it runs on request with no further approval', Object.values(GRANT_HINTS).every((h) => /when you ask, with no further approval/.test(h)) && /does not push, deploy or delete/.test(GRANT_HINTS.finalize));
-  const comp = readFileSync(new URL('./composer.tsx', import.meta.url), 'utf8');
+  const comp = readFileSync(new URL('./EditAgent.tsx', import.meta.url), 'utf8');
   const grantScope: EnvironmentGrant = {
     agentId: 'a', projectId: 'p', jobId: 'j', actionId: 'item', actionNumber: 16, actionUpdatedAt: '2026-12-22',
     host: 'workflow.dev.example.com', region: 'us-east-1', instance: 'i-0123456789abcdef0', identity: 'dev-only',
@@ -1445,10 +1451,11 @@ console.log('\n· agents release under four standing grants, with no Commands ro
   const access = readFileSync(new URL('./DeployAccess.tsx', import.meta.url), 'utf8');
   check('Check deployment access names the standard grant as the permission source, and its state', DEPLOY_SOURCES.general === RELEASE_PERMISSIONS.deploy &&
     DEPLOY_SOURCES.none === 'none' && access.includes('Permission: {DEPLOY_SOURCES[access.source]}') && access.includes("{RELEASE_PERMISSIONS.deploy} {access.general ? 'on' : 'off'}"));
-  check('a release save confirms the stored permission, agent and job', comp.includes('saved.agentId !== agent.id') &&
-    comp.includes('saved.jobId !== agent.jobId') && comp.includes('saved.autonomy.release?.[permission]'));
-  check('the composer: ✓ enable all leads the guardrails, in one change, none on Codex', /<span className="ui-lab">GUARDRAILS<\/span>\s*<button\s+type="button"\s+className="ag-pill ag-allon"\s+disabled=\{policy\.busy \|\| allGuardrails\}/.test(comp) &&
-    /const guardPills = codex \? \[\] : PILLS\.filter\(available\);/.test(comp) && /const patch = enableAllPatch\(autonomy, guardPills, offered\);/.test(comp));
+  check('a live release save confirms stored permission, agent and job', comp.includes('result.agentId !== agent.id') &&
+    comp.includes('result.jobId !== agent.jobId') && comp.includes('result.autonomy.release?.[permission]') && comp.includes('draft.autonomy.release?.[permission]'));
+  check('Enable all changes only available guardrails, omitting Claude pills on Codex',
+    comp.includes('everyGuardrailOn(a, guardPills, offered)') && comp.includes('guardPills = codex ? [] : PILLS.filter') &&
+    comp.includes('change(enableAllPatch(a, guardPills, offered))'));
   const noop = () => {};
   const draw = (mode: Autonomy['mode'], restriction: string | null, codex = true) => renderToStaticMarkup(
     createElement(GrantControls, { pill: 'ag-pill', codex, mode, focusMode: noop, github: true, githubOn: true,
@@ -1468,7 +1475,7 @@ console.log('\n· agents release under four standing grants, with no Commands ro
   const labels = [PUSH_PERMISSION, ...Object.values(RELEASE_PERMISSIONS)];
   check('the grants are drawn with their names and hints in order and the git push pill is the Claude push grant',
     labels.every((label, i) => grants.indexOf(label) > (i ? grants.indexOf(labels[i - 1]!) : 0)) &&
-    Object.values(GRANT_HINTS).every((hint) => grants.includes(hint)) && /id: 'push',[\s\S]{0,200}label: PUSH_PERMISSION,/.test(comp) &&
+    Object.values(GRANT_HINTS).every((hint) => grants.includes(hint)) && /id: 'push',[\s\S]{0,200}label: PUSH_PERMISSION,/.test(readFileSync(new URL('./composer.tsx', import.meta.url), 'utf8')) &&
     draw('default', null, false).includes(RELEASE_PERMISSIONS.cleanup));
   check('Codex points to mode and explains unavailable Web and MCP switches',
     grants.includes('Bash → Interaction mode') && grants.includes('Write → Interaction mode') &&
@@ -1481,7 +1488,7 @@ console.log('\n· agents release under four standing grants, with no Commands ro
       .every((why) => why && draw('plan', why).includes(why) && /aria-disabled="true">Allow Branch Merges/.test(draw('plan', why))) &&
       releaseRestriction(false, false, true) === null);
   check('Run releases autonomously is gone, from the composer and enable all', !/releaseAutonomous|Run releases autonomously/.test(comp + readFileSync(new URL('./guardrails.ts', import.meta.url), 'utf8')));
-  check('the finish section reads WHEN DONE, CONDUCTOR WILL →', /<span className="ui-lab">WHEN DONE, CONDUCTOR WILL →<\/span>\s*\{WHEN_DONE_PILLS\.map\(/.test(comp) && !/>when done:</.test(comp));
+  check('the editor labels the automated steps separately', comp.includes('<legend>When Done</legend>') && comp.includes('WHEN_DONE_PILLS.map') && !comp.includes('whenDoneLabel('));
   const agentScreen = readFileSync(new URL('./agent.tsx', import.meta.url), 'utf8');
   const commandsFile = readFileSync(new URL('./AgentCommands.tsx', import.meta.url), 'utf8');
   check('the Commands row is gone: not under the message box, not under a helper\'s lock', !/AgentCommands/.test(comp) && !/AgentCommands/.test(agentScreen) &&
@@ -1529,13 +1536,13 @@ console.log('\n· Edit Agent keeps one draft for one agent and job');
   const header = readFileSync(new URL('./agent.tsx', import.meta.url), 'utf8');
   const css = readFileSync(new URL('./agent.css', import.meta.url), 'utf8');
   check('sync and Edit Agent wrap together outside the scrolling actions on narrow panes',
-    /className="ag-header-settings">[^]*?<InstructionSync[^]*?<EditAgent[^]*?<\/div>\s*<div className="ag-header-tools"/.test(header) &&
+    /className="ag-bottom-tabs"[^]*?className="ag-panel-settings">[^]*?<InstructionSync[^]*?<EditAgent[^]*?className="ag-composer-wrap"/.test(header) &&
     /\.ag-command-screen \.fl-panehead\s*\{[^}]*height: auto;[^}]*flex-wrap: wrap;/.test(css) &&
-    /\.ag-header-settings\s*\{[^}]*flex-wrap: wrap;[^}]*max-width: 100%;/.test(css) &&
+    /\.ag-panel-settings\s*\{[^}]*flex-wrap: wrap;[^}]*max-width: 100%;/.test(css) &&
     /\.ag-crumb\s*\{[^}]*text-overflow: ellipsis;/.test(css));
   check('switching agents discards the editor and ignores late settings', header.includes('<EditAgent key={agent.id} agent={agent}') &&
     editor.includes('if (active) readback(result)') && editor.includes('result.agentId !== agent.id || result.jobId !== agent.jobId'));
-  check('only Save posts a versioned draft, Cancel closes it and working agents wait',
+  check('Save posts a versioned draft, Cancel closes it and identity changes wait during work',
     editor.match(/method: 'POST'/g)?.length === 1 && editor.includes('revision: saved.revision') &&
     editor.includes('onClick={close}') && editor.includes('saving || busy') && editor.includes('Reload saved settings'));
   check('permissions and automatic steps use separate shared controls with a review before saving',

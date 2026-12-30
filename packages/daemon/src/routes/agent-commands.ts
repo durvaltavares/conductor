@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { isDeepStrictEqual } from 'node:util';
 import { getAgent } from '../session/store.js';
-import { managed } from '../session/workflow.js';
+import { workflowRoute } from '../session/workflow.js';
 import { assignedScope } from '../session/environment.js';
 import { NO_ENVIRONMENT_GRANT, AGENT_COMMANDS, type AgentCommand } from '@conductor/shared';
 import { openDb } from '../db/index.js';
@@ -35,7 +35,7 @@ export default async function agentCommandRoutes(app: FastifyInstance): Promise<
     const { jobId, scope } = req.body ?? {};
     const agent = getAgent(db, agentId);
     if (!agent || agent.jobId !== jobId) return reply.code(409).send({ error: 'The selected agent or job changed.' });
-    if (scope !== null && managed(agentId)) return reply.code(409).send({ error: 'workflow.dev uses the owner request policy.' });
+    if (scope !== null && workflowRoute(db, agentId)) return reply.code(409).send({ error: 'workflow.dev uses the agent deployment permission and an authenticated request.' });
     if (scope === null) {
       db.prepare('DELETE FROM environment_grants WHERE agent_id = ?').run(agentId);
     } else {

@@ -68,6 +68,7 @@ import { PERSONA_ID, skillsProblem, systemPromptProblem } from '../session/perso
 import { catalog, known, providerModelRefusal, providerModels, refusal } from '../session/models.js';
 import {
   agentsForJob,
+  cancelPendingWorkflow,
   getAgent,
   getAgentPersona,
   getAgentProvider,
@@ -104,7 +105,7 @@ import {
 import { LaunchBranchError } from '../workspace/worktree.js';
 import { STACKS_KEY, stacksLimit } from '../slots.js';
 import { recoverFinishes } from '../session/finish.js';
-import { cancelPending, managed, ownerMessage } from '../session/workflow.js';
+import { workflowRoute, ownerMessage } from '../session/workflow.js';
 import { attested } from '../session/environment.js';
 import { directRelease, requestRelease } from '../session/release-requests.js';
 import { refreshInstructions, resolveInstructions } from '../session/instructions.js';
@@ -1379,6 +1380,7 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
         persona.skills ? JSON.stringify(persona.skills) : null, v.instructions, v.skills ? JSON.stringify(v.skills) : null,
         v.role.trim(), readOnly ? 1 : 0, id, body.jobId);
       reconcileGrants(db, fresh, { ...fresh, autonomy });
+      cancelPendingWorkflow(db, id);
       if (readOnly) db.prepare('DELETE FROM environment_grants WHERE agent_id = ?').run(id);
       stack?.record();
       return getAgent(db, id)!;
@@ -1459,15 +1461,15 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
     if (!agent) return fail(reply, 404, 'no such agent');
     try {
       const message = body.text.trim();
-      if (managed(agent.id)) {
-        if (/^deploy release [0-9]{2} to workflow\.dev\.?$/i.test(message)) {
-          if (body.synthetic || req.headers[RELEASE_SCOPE_HEADER] !== undefined) return fail(reply, 403, 'Owner message required.');
-          return reply.send(await ownerMessage(db, agent.id, message, body.releaseRequestId, req.headers['x-workflow-owner'],
-            () => attested('inspect', agent.id, undefined, undefined, db),
-            text => sup.sendMessage(agent.id, text, false)));
+      if (/^deploy release [0-9]{2} to workflow\.dev\.?$/i.test(message)) {
+        if (!req.authenticated || body.synthetic || req.headers[RELEASE_SCOPE_HEADER] !== undefined) {
+          return fail(reply, 403, 'An authenticated user message is required.');
         }
-        cancelPending(db, agent.id);
+        return reply.send(await ownerMessage(db, agent.id, message, body.releaseRequestId,
+          () => attested('inspect', agent.id, undefined, undefined, db),
+          text => sup.sendMessage(agent.id, text, false)));
       }
+      if (workflowRoute(db, agent.id)) cancelPendingWorkflow(db, agent.id);
       const release = body.synthetic !== true && directRelease(message);
       if (release) {
         if (req.headers[RELEASE_SCOPE_HEADER] !== undefined) return fail(reply, 403, 'Send the release request from the Conductor message box.');
