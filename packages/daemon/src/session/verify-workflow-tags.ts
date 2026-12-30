@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { git } from '../workspace/git.js';
 import { workflowRunner } from './workflow.js';
 import { branches, checkWorkflow, digest, isolated, readReview, repositories, safeGit, type Pair, type Repository } from './workflow-snapshot.js';
-import { checkPolicy, publishPair } from './workflow-publish.js';
+import { checkRepository, publishPair } from './workflow-publish.js';
 
 const home = await mkdtemp(join(tmpdir(), 'wf-publisher-test-'));
 const tag = 'WF-DEV-20261230-RELEASE-08';
@@ -74,24 +74,40 @@ try {
   await assert.rejects(readReview(home, tag, checksum), /mode/);
   await chmod(join(root, 'Dashboard', binary), 0o500);
   assert.throws(() => checkWorkflow('.github/workflows/push.yaml', checksum), /Unreviewed/);
-  const api = (exclude: string[]) => async (path: string) => {
-    const ruleset = { id: 42, target: 'tag', enforcement: 'active' };
-    if (path.includes('/rulesets/42?')) return { ...ruleset, conditions: { ref_name: { include: ['refs/tags/WF-DEV-*'], exclude } },
-      rules: [{ type: 'update' }, { type: 'deletion' }] };
-    if (path.includes('/rulesets?')) return [ruleset];
-    const name = path.split('/')[2] as Repository;
-    return { full_name: 'RailPod/' + name, default_branch: branches[name], permissions: { push: true } };
-  };
-  await assert.rejects(checkPolicy(api([ref]), 'Dashboard', ref), /protecting/);
+  // The DEV identity can publish without rulesets or access to the rules API.
+  const metadata = (name: Repository) => ({
+    full_name: 'RailPod/' + name, default_branch: branches[name], permissions: { push: true },
+  });
+  const checkAccess = (name: Repository) => checkRepository(async path => {
+    assert.equal(path, 'repos/RailPod/' + name);
+    return metadata(name);
+  }, name);
+  for (const invalid of [
+    { full_name: 'RailPod/Dashboard' }, { default_branch: 'development' },
+    { permissions: { push: false } }, { permissions: {} },
+  ]) {
+    await assert.rejects(checkRepository(async () => ({ ...metadata('Automation'), ...invalid }), 'Automation'),
+      /unexpected repository, default branch or missing push permission/);
+  }
+  await assert.rejects(checkRepository(async () => { throw new Error('metadata unavailable'); }, 'Dashboard'),
+    /metadata unavailable/);
   const publisher = {
     roots, login: 'test', authorize: async () => {},
-    policy: (name: Repository, key: string) => checkPolicy(api([]), name, key),
+    checkAccess,
     remote: (dir: string, name: Repository, args: string[]) => run(dir, ...args.map(a => a === 'origin' ? origin(name) : a)),
   };
   const absent = async (dir: string) => assert.equal(await run(dir, 'for-each-ref', ref), '');
   assert.equal((await publishPair(review, 'preview', publisher)).state, 'preview');
   await assert.rejects(publishPair(review, 'publish', { ...publisher, remote: async (dir, name, args) =>
     (await publisher.remote(dir, name, args)).replace(heads.Automation, heads.Dashboard) }), /revision/);
+  // A grant can disappear between preflight and the first push.
+  let automationChecks = 0;
+  await assert.rejects(publishPair(review, 'publish', { ...publisher, checkAccess: async name => {
+    if (name === 'Automation' && ++automationChecks === 2) {
+      return checkRepository(async () => ({ ...metadata(name), permissions: { push: false } }), name);
+    }
+    await checkAccess(name);
+  } }), /missing push permission/);
   let allowed = true;
   await assert.rejects(publishPair(review, 'publish', { ...publisher, authorize: async () => {
     if (!allowed) throw new Error('revoked');
@@ -133,7 +149,7 @@ try {
   for (const dir of [roots.Automation, roots.Dashboard, origin('Dashboard')]) {
     assert.equal(await run(dir, 'for-each-ref', 'refs/tags/' + next.tag), '');
   }
-  console.log('Workflow tag publication, verification, protection, drift, collisions and partial failure passed.');
+  console.log('Workflow tag publication without rulesets, verification, access, drift, collisions and partial failure passed.');
 } finally {
   await rm(home, { recursive: true, force: true });
 }

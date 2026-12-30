@@ -10,51 +10,21 @@ import {
 export type Operation = 'preview' | 'publish' | 'verify';
 export type Api = (path: string) => Promise<unknown>;
 type Snapshot = Awaited<ReturnType<typeof buildSnapshot>>;
-interface Ruleset {
-  id: number;
-  enforcement: string;
-  target: string;
-  conditions?: { ref_name?: { include: string[]; exclude: string[] } };
-  rules?: { type: string }[];
-}
 
-// Workflow tags have one path component. Interpret only patterns whose meaning is unambiguous.
-function matches(pattern: string, ref: string) {
-  if (pattern === '~ALL') return true;
-  if (pattern === '~DEFAULT_BRANCH') return false;
-  requireRelease(/^refs\/tags\/[a-z0-9_*?.-]+$/i.test(pattern), 'Unsupported GitHub tag ruleset pattern.');
-  return new RegExp('^' + pattern.replaceAll('.', '\\.').replaceAll('*', '.*').replaceAll('?', '.') + '$').test(ref);
-}
-
-export async function checkPolicy(api: Api, name: Repository, ref: string) {
+// GitHub enforces any server-side restrictions on tag creation. DEV publishing
+// needs repository access but does not require permission to inspect rulesets.
+export async function checkRepository(api: Api, name: Repository) {
   const repo = 'RailPod/' + name;
-  const path = 'repos/' + repo;
-  const metadata = await api(path) as { full_name: string; default_branch: string; permissions?: { push?: boolean } };
-  requireRelease(metadata.full_name === repo && metadata.default_branch === branches[name] && metadata.permissions?.push,
+  const metadata = await api('repos/' + repo) as { full_name: string; default_branch: string; permissions?: { push?: boolean } };
+  requireRelease(metadata.full_name === repo && metadata.default_branch === branches[name] && metadata.permissions?.push === true,
     repo + ': unexpected repository, default branch or missing push permission.');
-  const active = new Set<string>();
-  for (let page = 1; ; page++) {
-    const rulesets = await api(path + '/rulesets?includes_parents=true&targets=tag&per_page=100&page=' + page) as Ruleset[];
-    requireRelease(Array.isArray(rulesets), 'Cannot establish GitHub tag protection.');
-    for (const summary of rulesets) {
-      if (summary.target !== 'tag' || summary.enforcement !== 'active') continue;
-      const rule = await api(path + '/rulesets/' + summary.id + '?includes_parents=true') as Ruleset;
-      const names = rule.conditions?.ref_name;
-      if (rule.target !== 'tag' || rule.enforcement !== 'active' || !names ||
-          !names.include.some(p => matches(p, ref)) || names.exclude.some(p => matches(p, ref))) continue;
-      for (const r of rule.rules ?? []) active.add(r.type);
-    }
-    if (rulesets.length < 100) break;
-  }
-  requireRelease(active.has('update') && active.has('deletion'),
-    repo + ': active rules protecting ' + ref + ' against updates and deletion are required.');
 }
 
 interface Publisher {
   roots: Pair<string>;
   login: string;
   authorize: () => Promise<void>;
-  policy: (name: Repository, ref: string) => Promise<void>;
+  checkAccess: (name: Repository) => Promise<void>;
   remote: (dir: string, name: Repository, args: string[]) => Promise<string>;
 }
 
@@ -91,7 +61,7 @@ async function checkSource(root: string, head: string, dir: string, name: Reposi
 }
 
 export async function publishPair(review: Review, mode: Operation, publisher: Publisher) {
-  const { roots, login, authorize, remote, policy } = publisher;
+  const { roots, login, authorize, remote, checkAccess } = publisher;
   const ref = 'refs/tags/' + review.tag;
   const stage = await mkdtemp(join(tmpdir(), 'conductor-workflow-'));
   const directory = (name: Repository) => join(stage, name);
@@ -125,7 +95,7 @@ export async function publishPair(review: Review, mode: Operation, publisher: Pu
       const existing = await localTag(roots[name], ref);
       requireRelease(mode === 'verify' || !existing, name + ': local tag already exists.');
       await checkSource(roots[name], review.heads[name], dir, name, snapshot.tree);
-      await policy(name, ref);
+      await checkAccess(name);
       const found = await inspect(name);
       if (mode !== 'verify') {
         requireRelease(!found.object && !found.commit, name + ': remote tag already exists.');
@@ -150,7 +120,7 @@ export async function publishPair(review: Review, mode: Operation, publisher: Pu
     if (mode === 'publish') {
       for (const name of repositories) {
         phase = name + ' publication';
-        await policy(name, ref);
+        await checkAccess(name);
         requireRelease(!(await inspect(name)).object && !await localTag(roots[name], ref), name + ': tag appeared during publication.');
         await authorize();
         // Never force, follow other tags, push a branch or delete a ref. A racing creator wins.
