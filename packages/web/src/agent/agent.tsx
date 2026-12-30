@@ -44,7 +44,7 @@ import { ReadAllButton, toTick } from './readall.js';
 import { Composer } from './composer.js';
 import { EditAgent } from './EditAgent.js';
 import { InstructionSync, SyncLabel, useInstructionRows } from './InstructionSync.js';
-import { AgentSetup } from './AgentSetup.js';
+import { SubagentStatus } from './AgentSetup.js';
 import { HelperLock, lockedBy } from './HelperLock.js';
 import { projClass, projectColors } from '../lib/projectColor.js';
 import { Inspector } from './inspector.js';
@@ -535,8 +535,8 @@ export function AgentScreen() {
   const details = useSetting(DETAILS_KEY) !== 'hidden';
   // Reply or terminal, in the bottom panel (Amendment 58). Remembered like the rest.
   const savedTab = useSetting('conductor.agentBottom');
-  const bottomTab = savedTab === 'terminal' || savedTab === 'setup' ? savedTab : 'reply';
-  const setBottomTab = (t: 'reply' | 'terminal' | 'setup'): void => writeSetting('conductor.agentBottom', t === 'reply' ? null : t);
+  const bottomTab = savedTab === 'terminal' ? 'terminal' : 'reply';
+  const setBottomTab = (t: 'reply' | 'terminal'): void => writeSetting('conductor.agentBottom', t === 'reply' ? null : t);
   const setDetails = (next: boolean | ((d: boolean) => boolean)): void => {
     // Read now, not from this render: the `i` key's listener outlives the render it saw.
     const v = typeof next === 'function' ? next(readSetting(DETAILS_KEY) !== 'hidden') : next;
@@ -582,6 +582,7 @@ export function AgentScreen() {
     id !== undefined && agents.some((a) => a.id === id) ? id : undefined;
   const active = exists(routed) ?? exists(remembered.agentId) ?? fallback?.id ?? null;
   const agent = useAgent(active);
+  const [helperRevision, setHelperRevision] = useState(0);
 
   /*
    * Files follows the project you're in (Amendment 91): openAgent() already says so, but an
@@ -875,6 +876,7 @@ export function AgentScreen() {
             <i>/</i>
             <b title={headerName !== agent.role ? `${headerName} · ${agent.role}` : undefined}>{headerName}</b>
           </button>
+          <SubagentStatus key={agent.id + ':' + (agent.helperCap ?? 0)} agent={agent} reload={helperRevision} />
           {needsHere > 0 && (
             <button
               type="button"
@@ -1030,18 +1032,15 @@ export function AgentScreen() {
             <button type="button" role="tab" className="ag-bottom-tab" aria-selected={bottomTab === 'terminal'} onClick={() => setBottomTab('terminal')}>
               ›_ terminal
             </button>
-            <button type="button" role="tab" className="ag-bottom-tab" aria-selected={bottomTab === 'setup'} onClick={() => setBottomTab('setup')}>
-              setup
-            </button>
           </div>
           <div className="ag-panel-settings">
             {(!agent.provider || agent.provider === 'claude' || agent.provider === 'codex') &&
               <InstructionSync key={'sync-' + agent.id} agent={agent} project={project?.name ?? agent.projectId} data={sync} />}
-            <EditAgent key={agent.id} agent={agent} status={instructionStatus} />
+            <EditAgent key={agent.id} agent={agent} status={instructionStatus} onHelpersSaved={() => setHelperRevision(n => n + 1)} />
           </div>
         </div>
         <div className="ag-composer-wrap" style={{ height: `${composerH}px` }}>
-          {bottomTab === 'terminal' ? <TermPanel agent={agent} /> : bottomTab === 'setup' ? <AgentSetup key={agent.id} agent={agent} /> : lockOf ? (
+          {bottomTab === 'terminal' ? <TermPanel agent={agent} /> : lockOf ? (
             <HelperLock orchestrator={lockOf} onOpen={() => openAgent(lockOf)} onUnlock={() => setUnlocked(agent.id)} />
           ) : (
             <Composer key={agent.id} agent={agent} />

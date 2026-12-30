@@ -2858,20 +2858,25 @@ a.ag-files-p:focus-visible {
 .ag-edit-review > div > div { white-space: pre-wrap; color: var(--ink3); }
 .ag-edit-review > div > div:last-child { color: var(--ink); }
 
-.ag-setup {
-  height: 100%;
-  overflow: auto;
-  padding: 10px;
-  font-size: var(--fs-sm);
+.ag-subagent-status {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font: var(--fs-sm)/1.4 var(--mono);
+  color: var(--ink);
+  background: var(--surf);
+  border: 1px solid var(--line2);
+  border-radius: 5px;
+  padding: 3px 7px;
 }
+
+.ag-edit fieldset fieldset { margin-top: 4px; }
+.ag-edit fieldset fieldset legend { color: var(--ink2); }
 
 .ag-setup-section {
-  margin-top: 12px;
-}
-
-.ag-setup-section h3,
-.ag-setup-section p {
-  margin: 0 0 6px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  background: var(--surf2);
+  border-radius: 6px;
 }
 
 .ag-setup-row {
@@ -2882,25 +2887,9 @@ a.ag-files-p:focus-visible {
   margin-bottom: 6px;
 }
 
-.ag-setup-row input,
-.ag-setup-brief textarea {
-  max-width: 100%;
-  font: inherit;
-  padding: 3px 6px;
-  color: var(--ink);
-  background: var(--well);
-  border: 1px solid var(--line2);
-  border-radius: 5px;
-}
-
-.ag-setup-row input[type='number'] {
-  width: 5em;
-}
-
-.ag-setup-brief {
-  display: grid;
-  gap: 4px;
-}
+.ag-setup-row label { flex: 1 1 170px; }
+.ag-setup-row label:has(input[type='number']) { flex: 0 1 8em; }
+.ag-setup-row select { max-width: 100%; }
 
 .ag-command-report { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; padding: 6px; border: 1px solid var(--line); }
 .ag-command-report ul, .ag-command-report ol { padding-inline-start: 18px; list-style: revert; }

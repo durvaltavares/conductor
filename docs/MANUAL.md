@@ -472,7 +472,7 @@ from nothing, so a new task can use its whole allowance and the lane names (`dev
 free again. The project's spend keeps what they spent; the job's budget, as after any Remove,
 counts only the agents it still has.
 
-**Edit a launched agent.** Choose **Edit Agent** beside the **Reply**, **Terminal** and **Setup** tabs. Change the name,
+**Edit a launched agent.** Choose **Edit Agent** beside the **Reply** and **Terminal** tabs. Change the name,
 role, persona, model, thinking effort, daily budget, instructions, skills, Guardrails
 or When Done steps together. The agent keeps its conversation, job, worktree and
 assignments. **Edit shared personas** opens Settings in another tab. Edits there
@@ -568,11 +568,13 @@ and settings together. Check that the older build supports every restriction in
 use before restarting agents. Keep agents paused if it cannot enforce a restriction.
 Restoring old grants or replaying completed commands is unnecessary.
 
-**Setup and helpers.** Choose **setup** beside **reply** and **terminal** to
-change the agent's model and the model of each existing helper.
-**Future helpers** lets you edit the helper limit, add or remove permitted roles,
-reorder them, and change their models and briefs. Save after the orchestrator's
-current turn finishes or after pausing it. The saved list applies to future helpers.
+**Subagents (helpers).** The agent header shows the saved limit and model for future helpers.
+Choose **Edit Agent** to change the agent model or its subagents. Under **Future helpers**,
+set the limit to 0 to disable subagents or enter a positive limit to allow them. A blank
+default model uses the agent's model. If you add roles, each role has its own model and
+brief. Reorder the roles or remove all of them to return to a single default model.
+Pause the lead or let its turn finish to change future helpers. Under **Existing helpers**,
+edit individual models independently. Choose **Save changes** to apply your edits.
 
 **An orchestrated pipeline.** The other presets fix the order before you launch and have each
 agent judge its own work and hand it on (`hand_off`). **orchestrated pipeline** is the other

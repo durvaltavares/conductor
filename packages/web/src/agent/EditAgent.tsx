@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   PERSONAS_KEY, RELEASE_PERMISSIONS, WRITE_TOOLS, normaliseAutonomy, personaFor, personasFrom, readingAgent, readingAutonomy,
-  renamedPersona, type Agent, type AgentEdit, type AgentEditSnapshot, type Autonomy,
+  renamedPersona, type Agent, type AgentEdit, type AgentEditSnapshot, type Autonomy, type HelperSetup, type InstructionStatus,
 } from '@conductor/shared';
 import { api } from '../lib/feed.js';
 import { errorText } from '../lib/errors.js';
@@ -13,14 +13,18 @@ import { CODEX_MODES, DEFAULT_EFFORT, effortMovedLine, effortsFor, nearestEffort
 import { MODES, PILLS, WHEN_DONE_PILLS } from './composer.js';
 import { GrantControls } from './GrantControls.js';
 import { enableAllPatch, everyGuardrailOn, releaseRestriction, workspaceNetwork } from './guardrails.js';
-import { setAutonomy, setModel } from './endpoints.js';
+import { useAgents } from '../lib/store.js';
+import { AgentSetup, helperSummary, useHelperSetup } from './AgentSetup.js';
+import { getHelperSetup, saveHelperSetup, setAutonomy, setModel } from './endpoints.js';
 import { WORKING_SAYS } from './settingsfold.js';
 import { DeployAccess } from './DeployAccess.js';
 import { BUDGET_RAISES, budgetOf } from '../shell/autonomy.js';
 import { agentPairWords } from '../shell/spend.js';
 import { useAgentLabel } from './label.js';
 
-export function EditAgent({ agent, status }: { agent: Agent; status?: import('@conductor/shared').InstructionStatus }) {
+type EditProps = { agent: Agent; status?: InstructionStatus; onHelpersSaved: () => void };
+
+export function EditAgent({ agent, status, onHelpersSaved }: EditProps) {
   const [open, setOpen] = useState<'edit' | 'guardrails' | null>(null);
   useEffect(() => {
     const review = (event: Event) => {
@@ -31,11 +35,11 @@ export function EditAgent({ agent, status }: { agent: Agent; status?: import('@c
   }, [agent.id]);
   return <>
     <button type="button" className="ag-pill" aria-haspopup="dialog" onClick={() => setOpen('edit')}>Edit Agent</button>
-    {open && <Editor agent={agent} status={status} guardrails={open === 'guardrails'} close={() => setOpen(null)} />}
+    {open && <Editor agent={agent} status={status} onHelpersSaved={onHelpersSaved} guardrails={open === 'guardrails'} close={() => setOpen(null)} />}
   </>;
 }
 
-function Editor({ agent, close, status, guardrails }: { guardrails: boolean; agent: Agent; status?: import('@conductor/shared').InstructionStatus; close: () => void }) {
+function Editor({ agent, close, status, guardrails, onHelpersSaved }: EditProps & { guardrails: boolean; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const label = useAgentLabel(agent);
   const [saved, setSaved] = useState<AgentEditSnapshot>();
@@ -44,6 +48,15 @@ function Editor({ agent, close, status, guardrails }: { guardrails: boolean; age
   const [success, setSuccess] = useState(false);
   const [saving, setSaving] = useState(false);
   const [reload, setReload] = useState(0);
+  const helpers = useAgents(agent.jobId).filter(a => a.parentId === agent.id);
+  const future = useHelperSetup(agent, reload);
+  const [helperDraft, setHelperDraft] = useState<HelperSetup>();
+  const [helperModels, setHelperModels] = useState<Record<string, string>>({});
+  const changedModels = helpers.filter(h => helperModels[h.id] !== undefined && helperModels[h.id]!.trim() !== h.model);
+  const helperBlocked = agent.status === 'working' || agent.blockMode === 'held';
+  const helperChanged = !!helperDraft && JSON.stringify(helperDraft) !== JSON.stringify(future.setup);
+  const changed = draft !== saved?.values || helperChanged || changedModels.length > 0;
+  const waitingForHelpers = helperChanged && (helperBlocked || !!future.unavailable || !!future.error);
   const path = '/api/agents/' + encodeURIComponent(agent.id) + '/edit';
   const provider = providerOf(agent);
   const shared = useSetting(PERSONAS_KEY);
@@ -80,6 +93,8 @@ function Editor({ agent, close, status, guardrails }: { guardrails: boolean; age
     let active = true;
     setError('');
     setSuccess(false);
+    setHelperDraft(undefined);
+    setHelperModels({});
     setSaved(undefined);
     setDraft(undefined);
     void api<AgentEditSnapshot>(path).then((result) => {
@@ -94,16 +109,19 @@ function Editor({ agent, close, status, guardrails }: { guardrails: boolean; age
   }, [guardrails, loaded]);
 
   async function save() {
-    if (!draft || !saved || saving || (busy && identityChanged)) return;
+    if (!draft || !saved || saving || !changed || (busy && identityChanged) || waitingForHelpers) return;
     setSaving(true);
     setError('');
+    const applied: string[] = [];
     try {
-      if (busy) {
+      if (helperChanged && JSON.stringify(await getHelperSetup(agent.id)) !== JSON.stringify(future.setup)) {
+        throw new Error('Subagent settings changed. Reload saved settings before editing them.');
+      }
+      if (draft !== saved.values && busy) {
         const current = await api<AgentEditSnapshot>(path);
         if (current.revision !== saved.revision || current.jobId !== agent.jobId || current.agentId !== agent.id) {
           throw new Error('Settings changed. Reload this agent before saving.');
         }
-        const applied: string[] = [];
         const patch = Object.fromEntries(Object.entries(draft.autonomy).filter(([key, val]) =>
           JSON.stringify(val) !== JSON.stringify(saved.values.autonomy[key as keyof Autonomy])));
         if (Object.keys(patch).length) {
@@ -120,18 +138,34 @@ function Editor({ agent, close, status, guardrails }: { guardrails: boolean; age
           applied.push('Model · ' + result.appliesTo);
         }
         readback(await api<AgentEditSnapshot>(path));
-        setDelivery(applied.join('. '));
-      } else {
+      } else if (draft !== saved.values) {
         const result = await api<AgentEditSnapshot>(path, { method: 'POST', body: {
           agentId: agent.id, jobId: agent.jobId, revision: saved.revision,
           values: { ...draft, skills: draft.skills && [...new Set(draft.skills.map((s) => s.trim()).filter(Boolean))] },
         } });
         readback(result);
-        setDelivery('Settings saved for the next turn.');
+        applied.push('Agent settings saved for the next turn');
       }
+      if (helperChanged && helperDraft) {
+        const setup = await saveHelperSetup(agent.id, helperDraft.helpers ? helperDraft : { ...helperDraft, helperModel: null });
+        future.setSetup(setup);
+        setHelperDraft(undefined);
+        onHelpersSaved();
+        applied.push('Future helpers saved');
+      }
+      for (const helper of changedModels) {
+        const result = await setModel(helper.id, { model: helperModels[helper.id]!.trim() });
+        applied.push((helper.name || helper.role) + ' model · ' + result.appliesTo);
+        setHelperModels(models => {
+          const next = { ...models };
+          delete next[helper.id];
+          return next;
+        });
+      }
+      setDelivery(applied.join('. '));
       setSuccess(true);
       dialog.current?.querySelector('form')?.scrollTo(0, 0);
-    } catch (err) { setError(errorText(err)); }
+    } catch (err) { setError([...applied, errorText(err)].join('. ')); }
     finally { setSaving(false); }
   }
 
@@ -181,6 +215,7 @@ function Editor({ agent, close, status, guardrails }: { guardrails: boolean; age
       ['Instructions', before.instructions ?? base.inherited.instructions, value.instructions ?? inherited.instructions],
       ['Skills', (before.skills ?? base.inherited.skills).join(', '), (value.skills ?? inherited.skills).join(', ')],
       ['Model', before.model, value.model],
+      ...changedModels.map(h => [(h.name || h.role) + ' model', h.model, helperModels[h.id]!.trim()]),
       ['Effort', before.autonomy.effort ?? 'Model default', a.effort ?? 'Model default'],
       ['Daily budget', String(before.autonomy.budgetTokens ?? before.autonomy.budgetUsd ?? 'No limit'), String(a.budgetTokens ?? a.budgetUsd ?? 'No limit')],
       ['Guardrails', summary(before), summary(value)],
@@ -234,6 +269,24 @@ function Editor({ agent, close, status, guardrails }: { guardrails: boolean; age
           }} /></label>
           <datalist id={modelList}>{(claude ? models.catalog?.models : other.list?.models)?.map((m) => <option key={m.id} value={m.id} />)}</datalist>
         </div>
+      </fieldset>
+      <fieldset disabled={saving}>
+        <legend>Subagents (helpers)</legend>
+        {future.unavailable || future.error ? <p role="status">{future.unavailable || future.error}</p>
+          : future.setup ? <AgentSetup agent={{ ...agent, model: value.model, autonomy: a }} listId={modelList}
+              tiers={models.catalog?.tiers} setup={helperDraft ?? future.setup} blocked={helperBlocked}
+              setSetup={next => { setHelperDraft(next); setSuccess(false); }} />
+          : <p role="status">Loading subagent settings…</p>}
+        {helpers.length > 0 && <>
+          <h3>Existing helpers</h3>
+          <p>Changing future helpers leaves these models alone. Individual model changes apply now if supported, otherwise on the helper’s next turn.</p>
+          <div className="ag-edit-grid">{helpers.map(h => (
+            <label key={h.id}>{h.name || h.role} model
+              <input required pattern=".*\S.*" list={modelList} value={helperModels[h.id] ?? h.model}
+                onChange={e => { setHelperModels({ ...helperModels, [h.id]: e.target.value }); setSuccess(false); }} />
+            </label>
+          ))}</div>
+        </>}
       </fieldset>
       <fieldset disabled={saving}>
         <legend>Behavior</legend>
@@ -320,8 +373,12 @@ function Editor({ agent, close, status, guardrails }: { guardrails: boolean; age
         {grants('effective')}
         {(claude || codex) && <DeployAccess key={base.revision} agent={agent} />}
       </fieldset>
-      {value !== before && <section className="ag-edit-review" id="ag-edit-review"><h3>Review changes</h3>
-        {!changes.length && <p>Effective settings are unchanged.</p>}
+      {changed && <section className="ag-edit-review" id="ag-edit-review"><h3>Review changes</h3>
+        {!changes.length && !helperChanged && <p>Effective settings are unchanged.</p>}
+        {helperChanged && helperDraft && <div><b>Future helpers</b>
+          <div>{helperSummary(helperDraft, value.model)}</div>
+          {helperDraft.helperRoles.map(r => <div key={r.id}>{r.id} · {r.model} {r.brief}</div>)}
+        </div>}
         {changes.map(([field, old, next]) => <div key={field}><b>{field}</b><div>{old || 'None'}</div><div>→ {next || 'None'}</div></div>)}
       </section>}
     </form>;
@@ -336,10 +393,10 @@ function Editor({ agent, close, status, guardrails }: { guardrails: boolean; age
       {saved?.readOnly && !pinned && <p role="alert">Launch a new agent to enable writing.</p>}
       {error && <p role="alert">{error} <button className="ag-pill" type="button" onClick={() => setReload(reload + 1)}>Reload saved settings</button></p>}
       <div>{success ? <span role="status">Saved for {saved?.values.name || saved?.values.role}. {delivery}</span> : <span>Release permissions apply on save. Provider tools refresh next turn.</span>}
-        {draft && saved && draft !== saved.values && <button className="ag-pill" type="button"
+        {draft && saved && changed && <button className="ag-pill" type="button"
           onClick={() => dialog.current?.querySelector('#ag-edit-review')?.scrollIntoView()}>Review changes</button>}
         <button className="ag-pill" type="button" disabled={saving} onClick={close}>{success ? 'Close' : 'Cancel'}</button>
-        <button type="submit" form="ag-edit-form" className="ag-pill is-on" disabled={(busy && identityChanged) || saving || !saved || (saved.readOnly && !pinned) || draft === saved.values}>
+        <button type="submit" form="ag-edit-form" className="ag-pill is-on" disabled={(busy && identityChanged) || saving || !saved || (saved.readOnly && !pinned) || !changed || waitingForHelpers}>
           {saving ? 'Saving…' : 'Save changes'}</button>
       </div>
     </footer>
