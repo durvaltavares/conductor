@@ -2,7 +2,7 @@ import { environmentService } from './environment.js';
 import { addProjectDir, removeProjectDir, setAgentName } from './store.js';
 import type { DeployEligibility, EnvironmentGrant } from '@conductor/shared';
 import { mock } from 'node:test';
-import { workflowRoute, workflowSSH } from './workflow.js';
+import { intent, workflowRoute, workflowSSH } from './workflow.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { DEFAULT_DEPLOY_MINUTES, commandDeployment, deploymentKey, type AgentCommand, type CommandPlan, type CommandRun, type WorkerIdentity } from '@conductor/shared';
 import { WorkspaceStore } from '../workspace/store.js';
@@ -1578,32 +1578,33 @@ async function main(): Promise<void> {
       const grantResponse = await send('POST', '/api/agents/' + agent + '/commands/environment', { jobId: id, scope: {} });
       check('A separate environment grant cannot replace the owner request', grantResponse.status === 409 && await blocked());
       db.prepare("INSERT INTO release_review(agent_id,job_id,operations) VALUES (?,?,?)").run(agent, id, JSON.stringify(['deploy']));
-      check('Pending deployment permission review is denied', (await ask(deploy)).status === 409 && await blocked());
+      check('Effective Workflow permission supersedes stale review', (await ask(deploy)).status === 200 && !!intent(db, agent).scope);
+      await ask('Cancel the deployment');
       db.prepare('DELETE FROM release_review WHERE agent_id = ?').run(agent);
       for (const text of ['Is workflow.dev ready?', 'Deploy release 07 to workflow.dev?', 'Deploy to workflow.dev',
-        'Deploy release 07 or 08 to workflow.dev', 'Deploy release 07 to workflow.au', 'Deploy release 09 to workflow.dev']) {
+        'Deploy release 07 or 08 to workflow.dev', 'Is release 07 on workflow.au?', 'Deploy release 09 to workflow.dev']) {
         await ask(text);
         check('No apply for ' + text, await blocked());
       }
       const forged = await ask(deploy, keyOf(), false, withToken ? { authorization: 'Bearer invalid' } : { origin: 'https://example.invalid' });
       check('Forged request refused by the normal message policy', forged.status === (withToken ? 401 : 403) && await blocked());
-      for (const response of [await ask(deploy, keyOf(Date.now() - 90000)),
-        await ask(deploy, keyOf(), true), await ask(deploy, keyOf(), false, releaseScopeHeaders(agent))]) {
-        check('Stale, synthetic or agent request refused', response.status >= 400 && await blocked());
+      for (const response of [await ask(deploy, keyOf(), true), await ask(deploy, keyOf(), false, releaseScopeHeaders(agent))]) {
+        check('Synthetic or agent request refused', response.status >= 400 && await blocked());
       }
       db.prepare('UPDATE action_groups SET held = 1 WHERE id = ?').run(group.id);
-      check('Held workflow action denied', (await ask(deploy)).status === 409 && await blocked());
+      check('Held Action is independent of an explicit deployment', (await ask(deploy)).status === 200 && ops() === '');
       db.prepare('UPDATE action_groups SET held = 0 WHERE id = ?').run(group.id);
       await settings({ destination: 'workflow.rail-pod.com' });
-      check('Wrong workflow target denied', (await ask(deploy)).status === 409 && await blocked());
+      check('Legacy destination cannot redirect Workflow', (await ask(deploy)).status === 200 && intent(db, agent).scope?.host === destination);
       for (const field of ['command', 'verify']) {
         await settings({ [field]: 'touch ' + marker });
-        check('Conflicting ' + field + ' denied without a generic command', (await ask(deploy)).status === 409 && await blocked() && !existsSync(marker));
+        check('Legacy ' + field + ' ignored without a generic command', (await ask(deploy)).status === 200 && ops() === '' && !existsSync(marker));
       }
       await settings(null);
+      await ask('Cancel the deployment');
       const original = git(dashboard, 'rev-parse', 'refs/tags/' + tag);
       git(dashboard, 'update-ref', '-d', 'refs/tags/' + tag);
-      check('Missing paired tag refused', (await ask(deploy)).status === 409 && await blocked());
+      check('Missing local tag does not invalidate selected revisions', (await ask(deploy)).status === 200 && !!intent(db,agent).scope && ops() === '');
       git(dashboard, 'update-ref', 'refs/tags/' + tag, original);
       const authorized = async () => {
         const key = keyOf();
@@ -1618,18 +1619,17 @@ async function main(): Promise<void> {
       check('Restoring permission cannot revive a stale request', await blocked());
       const abandoned = await authorized();
       db.prepare("UPDATE workflow_requests SET boot = 'previous' WHERE message = ?").run(abandoned);
-      await ask(deploy, abandoned);
-      check('Restart and replay cannot revive an unclaimed message', await blocked());
+      check('Unclaimed instruction survives a restart without automatic execution', intent(db, agent).message === abandoned && ops() === '');
       const expired = await authorized();
       db.prepare('UPDATE workflow_requests SET started = started - 301 WHERE message = ?').run(expired);
-      check('Expired deployment request refused', await blocked());
+      check('Delayed instruction remains pending', intent(db, agent).message === expired && ops() === '');
       await authorized();
       await settings({ destination: 'elsewhere.example', command: 'touch ' + marker, verify: 'touch ' + marker });
-      check('Changed settings cannot fall through to a general deployment', await blocked() && !existsSync(marker));
+      check('Changed settings cannot fall through to a general deployment', !!intent(db, agent).scope && !existsSync(marker));
       await settings({});
       await authorized();
       await settings({ verify: 'touch ' + marker });
-      check('A changed verification operation invalidates the request', await blocked() && !existsSync(marker));
+      check('Legacy verification change does not affect Workflow', !!intent(db, agent).scope && !existsSync(marker));
       await settings(null);
       await authorized();
       git(dashboard, 'remote', 'set-url', 'origin', 'git@github.com:Other/Dashboard.git');
@@ -1637,20 +1637,23 @@ async function main(): Promise<void> {
       git(dashboard, 'remote', 'set-url', 'origin', dashboardOrigin);
       await authorized();
       await ask('What is the status?');
-      check('Later status cancels pending request', await blocked());
+      check('Status does not execute or cancel a pending request', !!intent(db, agent).scope && ops() === '');
+      await ask('Cancel the deployment');
+      check('Explicit cancellation stops a pending deployment', await blocked());
       await authorized();
       const oid = git(dashboard, 'rev-parse', 'refs/tags/' + tag);
       git(dashboard, 'tag', '-f', '-a', tag, '-m', 'fixture replacement', tag + '^{commit}');
-      check('Re-annotating the same commit invalidates the pair', await blocked());
+      check('Re-annotating a tag does not change selected commits', !!intent(db,agent).scope && ops() === '');
       git(dashboard, 'update-ref', 'refs/tags/' + tag, oid);
       await authorized();
       db.prepare('UPDATE action_groups SET held = 1 WHERE id = ?').run(group.id);
-      check('Hold after owner request stops deployment', await blocked());
+      check('Action hold leaves a pending request intact without unholding the group',
+        !!intent(db, agent).scope && db.prepare('SELECT held FROM action_groups WHERE id = ?').get(group.id)?.held === 1 && ops() === '');
       db.prepare('UPDATE action_groups SET held = 0 WHERE id = ?').run(group.id);
       await authorized();
       const modified = git(commandRoot, 'rev-parse', 'refs/remotes/origin/master');
       git(commandRoot, 'update-ref', 'refs/remotes/origin/master', 'main');
-      check('Lost trusted inventory refuses SSH', await blocked());
+      check('Lost launcher refuses SSH', await blocked());
       git(commandRoot, 'update-ref', 'refs/remotes/origin/master', modified);
       let writes = 0;
       onSettingsChanged(keys => { if (keys.includes(setting)) writes++; });
@@ -1660,15 +1663,15 @@ async function main(): Promise<void> {
         { tag: older, destination: 'elsewhere.example', command: 'touch ' + marker })).isError && ops() === '');
       const count = delivered.length;
       await ask(deploy, key);
-      check('Duplicate owner message delivered once, no implicit deploy', count === delivered.length && ops() === '');
+      check('Repeated owner message is delivered without implicit execution', count + 1 === delivered.length && ops() === '');
       const first = await terminal(id, await submitRelease(id, 'command_deploy'));
       const receipt = await submitRelease(id, 'command_status', { id: first.id, wait: true });
       check('One 07 apply and verification with exact paired revisions and sanitized receipt', first.state === 'done' &&
-        [commandRoot, dashboard].every(p => [tag, tag + '^{commit}'].every(ref => receipt.report.join().includes(git(p, 'rev-parse', ref)))) &&
+        [commandRoot, dashboard].every(p => receipt.report.join().includes(git(p, 'rev-parse', tag + '^{commit}'))) &&
         !JSON.stringify(receipt).includes(apiToken) && receipt.report.join().includes('canary') && ops() === 'apply-07,verify-07', JSON.stringify(first));
       const duplicate = await ask(deploy, key);
-      check('Consumed message identifies its original receipt', (duplicate.body as {receipt: string}).receipt === first.id && (duplicate.body as {state: string}).state === 'done');
-      check('Replaying a consumed message or tool cannot deploy again', !!(await requestTool(id, 'command_deploy')).isError && ops() === 'apply-07,verify-07');
+      check('Repeating a completed request creates a new pending selection', duplicate.status === 200 && intent(db, agent).message !== key);
+      check('Status polling never triggers apply', (await submitRelease(id,'command_status',{id:first.id})).id === first.id && ops() === 'apply-07,verify-07');
       db.prepare("UPDATE workflow_requests SET generation = ? WHERE receipt = ?").run('b'.repeat(32), first.id);
       grant(id, 'codex', {});
       const historical = await submitRelease(id, 'command_status', { id: first.id });
@@ -1684,8 +1687,8 @@ async function main(): Promise<void> {
         return run;
       };
       const repeat = await request('07');
-      check('Fresh request rechecks healthy 07 without restarts', repeat.state === 'done' &&
-        repeat.report.join().includes('unchanged · restarts 0') && installed(repeat) === installed(first), JSON.stringify(repeat));
+      check('Fresh request deploys 07 again', repeat.state === 'done' &&
+        repeat.report.join().includes('deployed · restarts 3') && installed(repeat) === installed(first), JSON.stringify(repeat));
       const old = await request('06');
       const back = await request('07');
       const sequence = 'apply-07,verify-07,apply-07,verify-07,apply-06,verify-06,apply-07,verify-07';
@@ -1703,8 +1706,7 @@ async function main(): Promise<void> {
       rmSync(join(dir, 'fail-verify'));
       const pinned = git(dashboard, 'rev-parse', 'refs/tags/' + older);
       git(dashboard, 'update-ref', 'refs/tags/' + older, original);
-      check('Verification refuses a changed tag without another apply or SSH call',
-        (await account(laterRun.id, 'verify')).status === 409 && ops() === sequence + ',apply-06,verify-06');
+      check('A changed local tag cannot retarget verification', intent(db, agent, laterRun.id).scope?.repositories[1]?.revision === git(dashboard, 'rev-parse', pinned + '^{commit}') && ops() === sequence + ',apply-06,verify-06');
       git(dashboard, 'update-ref', 'refs/tags/' + older, pinned);
       // Simulate a daemon loss with a persisted reservation and exercise the startup follower.
       laterRun.state = 'running';
@@ -1729,34 +1731,34 @@ async function main(): Promise<void> {
         const message = 'Deploy release 07 to workflow.' + region;
         const requestKey = keyOf();
         const before = ops();
-        check(region + ' rejects another target and a consumed DEV message ID', (await ask(deploy)).status === 409 &&
-          (await ask(message, key)).status === 409 && ops() === before);
+        check(region + ' Action title and old ID do not dictate target', (await ask(deploy)).status === 200 &&
+          (await ask(message, key)).status === 200 && ops() === before);
         check(region + ' owner request accepted', (await ask(message, requestKey)).status === 200);
         const received = delivered.length;
         await ask(message, requestKey);
-        check(region + ' duplicate message delivered once', delivered.length === received && ops() === before);
+        check(region + ' repeat delivered without automatic execution', delivered.length === received + 1 && ops() === before);
         writeFileSync(join(dir, 'wrong-region'), '');
-        const failed = await terminal(id, await submitRelease(id, 'command_deploy'));
+        const applied = await terminal(id, await submitRelease(id, 'command_deploy'));
         rmSync(join(dir, 'wrong-region'));
         const prefix = before + ',' + region + '-apply-07,' + region + '-verify-07';
-        check(region + ' refuses wrong-region verification and holds exactly one apply',
-          failed.state === 'failed' && failed.reservation?.phase === 'uncertain' && ops() === prefix, JSON.stringify(failed));
-        const verified = await account(failed.id, 'verify');
-        const result = await submitRelease(id, 'command_status', { id: failed.id, wait: true });
+        check(region + ' reports differing region metadata without redirecting the deployment',
+          applied.state === 'done' && applied.reservation?.phase === 'settled' && ops() === prefix &&
+          applied.report.join().includes('reported region ' + (region === 'au' ? 'us-east-1' : 'ap-southeast-2')), JSON.stringify(applied));
+        const result = await submitRelease(id, 'command_status', { id: applied.id, wait: true });
         const evidence = result.report.join();
-        check(region + ' recovers by verifying the same host and receipt only', verified.status === 200 &&
-          verified.body.state === 'done' && String(result.state) === 'succeeded' && result.reservation?.settled === 'verified' &&
-          ops() === prefix + ',' + region + '-verify-07' && result.reservation?.destination === host &&
-          [host, 'tooling ' + modified, 'launcher current', 'backup ', 'restarts ' + (workers + 1),
+        check(region + ' verifies the requested host and receipt only', String(result.state) === 'succeeded' &&
+          ops() === prefix && result.reservation?.destination === host &&
+          [host, 'tooling ' + modified, 'launcher current', 'no backup requested', 'restarts ' + (workers + 1),
             workers + ' healthy workers', 'Node and Python', 'HTTPS and canary', tag.replace('DEV', region.toUpperCase())]
             .every(value => evidence.includes(value)), JSON.stringify(result));
         const duplicate = await ask(message, requestKey);
-        check(region + ' cannot consume an old receipt twice', (duplicate.body as {receipt: string}).receipt === result.id &&
-          !!(await requestTool(id, 'command_deploy')).isError && ops() === prefix + ',' + region + '-verify-07');
+        check(region + ' repeated message leaves the original receipt intact', duplicate.status === 200 &&
+          (await submitRelease(id,'command_status',{id:result.id})).id === result.id && ops() === prefix);
       }
       db.prepare("UPDATE action_items SET status = 'closed' WHERE id = ?").run(activeId);
       const beforeChat = ops();
-      check('Production still requires its assignment', (await ask('Deploy release 07 to workflow.us')).status === 409);
+      check('Production accepts a request without an Action', (await ask('Deploy release 07 to workflow.us')).status === 200 &&
+        intent(db, agent).scope?.actionId === null && ops() === beforeChat);
       const direct = await request('07');
       check('DEV numbered shortcut works without an Action', direct.state === 'done' &&
         ops() === beforeChat + ',apply-07,verify-07' &&
@@ -1765,15 +1767,38 @@ async function main(): Promise<void> {
         payload: { kind: 'user_text', text } });
       chat('Please deploy release 06 to workflow.dev and check the workers.');
       const selected = { workflowDevRelease: '06' };
-      const chatRun = await terminal(id, await submitRelease(id, 'command_deploy', selected));
-      const replay = await submitRelease(id, 'command_deploy', selected);
-      check('Ordinary DEV chat pins and verifies once with no Action or special message key',
-        chatRun.state === 'done' && replay.id === chatRun.id && ops() === beforeChat + ',apply-07,verify-07,apply-06,verify-06');
+      const timeout = releaseToolWait.ms;
+      releaseToolWait.ms = 0;
+      const submitted = await submitRelease(id, 'command_deploy', selected);
+      const queued = await submitRelease(id, 'command_deploy', selected);
+      releaseToolWait.ms = timeout;
+      check('Concurrent repeats queue by destination', queued.state === 'queued' && queued.current?.includes(destination) === true);
+      const chatRun = await terminal(id, submitted);
+      const replay = await terminal(id, queued);
+      check('Repeated DEV chat runs have separate receipts without an Action',
+        chatRun.state === 'done' && replay.state === 'done' && replay.id !== chatRun.id && ops() === beforeChat + ',apply-07,verify-07,apply-06,verify-06,apply-06,verify-06');
       check('The same request cannot be retargeted', !!(await requestTool(id, 'command_deploy', { workflowDevRelease: '07' })).isError);
       chat('Please deploy release 07 to workflow.dev');
       grant(id, 'codex', {});
       check('Direct DEV chat still requires deployment permission', !!(await requestTool(id, 'command_deploy',
-        { workflowDevRelease: '07' })).isError && ops() === beforeChat + ',apply-07,verify-07,apply-06,verify-06');
+        { workflowDevRelease: '07' })).isError && ops() === beforeChat + ',apply-07,verify-07,apply-06,verify-06,apply-06,verify-06');
+      grant(id, 'codex', { commit: true, deploy: true });
+      const baselineOps = ops();
+      for (const question of ['Did release 07 deploy?', '"Deploy release 07 to workflow.dev"', 'Do not deploy release 07']) {
+        chat(question);
+        check('No Workflow operation for ' + question, !!(await requestTool(id, 'command_deploy',
+          { workflowTarget: 'dev', workflowRelease: '7' })).isError && ops() === baselineOps);
+      }
+      chat('Commit my changes and deploy release 7 to workflow.dev without merging or pushing.');
+      const combined = { steps: ['commit','deploy'], exclude: ['merge','push','cleanup'], workflowTarget: 'dev', workflowRelease: '7' };
+      const before = git(commandRoot, 'rev-parse', 'main');
+      writeFileSync(join(commandWorktree(id), 'combined.txt'), 'commit this file only');
+      git(commandWorktree(id), 'add', '--', 'combined.txt');
+      const combinedRun = await terminal(id, await submitRelease(id, 'command_finalize', combined));
+      check('Combined commit and deployment omit merge, push and cleanup',
+        combinedRun.state === 'done' && !!combinedRun.progress?.commits[id] && !combinedRun.progress?.verified &&
+        git(commandRoot, 'rev-parse', 'main') === before && existsSync(commandWorktree(id)) &&
+        ops() === baselineOps + ',apply-07,verify-07', JSON.stringify(combinedRun));
       check('Workflow never ran a generic deployment or verification', !existsSync(marker) && generic.mock.callCount() === 0);
     } finally {
       git(commandRoot, 'remote', 'set-url', 'origin', commandBare);

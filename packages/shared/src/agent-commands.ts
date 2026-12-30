@@ -50,6 +50,7 @@ export interface ScopedRelease {
   coordinator?: { agentId: string; sequence: number; project: string; ownerSequence: number };
 }
 export interface CommandPlan {
+  workflow?: boolean;
   request?: ScopedRelease;
   requester?: { agentId: string; jobId: string; projectId: string; name: string };
   originBefore?: string;
@@ -126,6 +127,17 @@ export const reservationHolds = (r: DeployReservation | undefined): boolean => !
  * What a deployment that did not end cleanly did, in words (Amendment 251): deployed but not verified,
  * maybe deployed, or nothing deployed. Null when it finished, or for a command that deploys nothing.
  */
+export function workflowStatus(run: CommandRun): string | undefined {
+  if (!run.plan.workflow && run.reservation?.config !== 'environment:workflow') return;
+  if (run.state === 'queued') return 'Queued';
+  if (run.state === 'running') return 'Running';
+  if (run.reservation?.settled === 'completed' || run.reservation?.settled === 'verified') return 'Verified';
+  if (run.deployed) return 'Deployed, verification failed';
+  if (run.state === 'interrupted') return 'Interrupted';
+  if (run.report.some(line => /permission denied|turn on .allow/i.test(line))) return 'Permission denied';
+  return run.deployStarted ? 'Deployment failed' : 'Stopped before deployment';
+}
+
 export function deployOutcome(run: Pick<CommandRun, 'state' | 'deployStarted' | 'deployed'> & { plan: Pick<CommandPlan, 'command'> }): string | null {
   if (run.state !== 'failed' && run.state !== 'interrupted') return null;
   if (run.deployed) return 'Deployed, but verification did not complete. Check the live revision before you retry.';

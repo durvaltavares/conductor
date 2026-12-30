@@ -105,7 +105,7 @@ import {
 import { LaunchBranchError } from '../workspace/worktree.js';
 import { STACKS_KEY, stacksLimit } from '../slots.js';
 import { recoverFinishes } from '../session/finish.js';
-import { workflowRoute, workflowMessage, ownerMessage } from '../session/workflow.js';
+import { workflowMessage, ownerMessage } from '../session/workflow.js';
 import { attested } from '../session/environment.js';
 import { directRelease, requestRelease } from '../session/release-requests.js';
 import { refreshInstructions, resolveInstructions } from '../session/instructions.js';
@@ -1380,7 +1380,7 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
         persona.skills ? JSON.stringify(persona.skills) : null, v.instructions, v.skills ? JSON.stringify(v.skills) : null,
         v.role.trim(), readOnly ? 1 : 0, id, body.jobId);
       reconcileGrants(db, fresh, { ...fresh, autonomy });
-      cancelPendingWorkflow(db, id);
+      if (readOnly || !autonomy.release?.deploy) cancelPendingWorkflow(db, id);
       if (readOnly) db.prepare('DELETE FROM environment_grants WHERE agent_id = ?').run(id);
       stack?.record();
       return getAgent(db, id)!;
@@ -1467,14 +1467,16 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
         if (body.synthetic || req.headers[RELEASE_SCOPE_HEADER] !== undefined) {
           return fail(reply, 403, 'Send the Workflow release request from the Conductor message box.');
         }
-        // DEV uses ordinary chat. Keep numbered requests from older clients idempotent.
-        if (workflow[2]!.toLowerCase() !== 'dev' || body.releaseRequestId !== undefined) {
+        // All regions use ordinary chat. Keep numbered requests from older clients idempotent.
+        if (body.releaseRequestId !== undefined) {
           return reply.send(await ownerMessage(db, agent.id, message, body.releaseRequestId,
             () => attested('inspect', agent.id, undefined, undefined, db),
             text => sup.sendMessage(agent.id, text, false)));
         }
       }
-      if (workflowRoute(db, agent.id)) cancelPendingWorkflow(db, agent.id);
+      if (!body.synthetic && /^(?:please\s+)?(?:cancel|stop|hold|pause)\s+(?:(?:the|my|this|pending|workflow)\s+)*deployment[.!]?$/i.test(message)) {
+        cancelPendingWorkflow(db, agent.id);
+      }
       const release = body.synthetic !== true && directRelease(message);
       if (release) {
         if (req.headers[RELEASE_SCOPE_HEADER] !== undefined) return fail(reply, 403, 'Send the release request from the Conductor message box.');

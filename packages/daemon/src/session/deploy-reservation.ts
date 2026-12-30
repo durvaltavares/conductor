@@ -92,7 +92,10 @@ function save(db: Db, held: Held): void {
 export function unaccountedDeployment(db: Db, projectId: string, except?: string): Held | null {
   const rows = db.prepare(`SELECT id FROM agent_commands WHERE project_id = ?
     AND json_extract(result, '$.reservation.phase') IN ('deploying', 'verifying', 'uncertain')`).all(projectId);
-  for (const row of rows) if (String(row.id) !== except) return rowOf(db, String(row.id));
+  for (const row of rows) if (String(row.id) !== except) {
+    if (db.prepare('SELECT 1 FROM workflow_requests WHERE receipt = ?').get(row.id!)) continue;
+    return rowOf(db, String(row.id));
+  }
   return null;
 }
 
@@ -127,7 +130,7 @@ export function deploymentAlerts(db: Db): Alert[] {
   return rows.flatMap((row) => {
     const held = rowOf(db, String(row.id));
     const r = held?.run.reservation;
-    if (!held || !r) return [];
+    if (!held || !r || db.prepare('SELECT 1 FROM workflow_requests WHERE receipt = ?').get(held.id)) return [];
     const agent = getAgent(db, held.agentId);
     return [{
       id: `deploy:${held.id}`, kind: 'deploy_unaccounted', cause: 'deploy_unaccounted', projectId: held.projectId, jobId: agent?.jobId ?? null,
@@ -216,6 +219,7 @@ export function followDeployments(db: Db, isExecuting: (id: string) => boolean, 
     if (isExecuting(id)) continue;
     const held = rowOf(db, id);
     if (!held?.run.reservation) continue;
+    if (held.run.state === 'failed' && db.prepare('SELECT 1 FROM workflow_requests WHERE receipt = ?').get(id)) continue;
     if (held.run.state !== 'running') {
       void check(id);
       continue;

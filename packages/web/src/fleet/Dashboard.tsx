@@ -179,7 +179,7 @@ function Queue({ row, work, open, toggle, messages, commands }: {
         <WorkLink work={w} /> · {w.group.name} · {w.item.blockedReason || (w.group.held ? 'Group on hold' : 'Action on hold')}
       </div>)}
       {commands.map(c => <div key={c.id}>Command · <a className="pd-link" href={reportHref(c.agentId, c.id)}>
-        {c.stage ?? c.id.slice(0, 8)} · {c.state.replace('_', ' ')}
+        {c.stage ?? c.id.slice(0, 8)} · {c.deployment ?? c.state.replace('_', ' ')}
       </a></div>)}
       {messages.map(m => <div key={m.id}>Message · {m.trigger === 'slot' ? 'Waiting for capacity' :
         m.trigger === 'done' ? 'After this turn' : new Date(m.at).toLocaleString()} · {m.text}</div>)}
@@ -238,7 +238,7 @@ function Details({ row, helpers, commands, now }: {
       <button key={h.agent.id} className="pd-link" onClick={() => openAgent(h.agent)}>{h.name} · {STATUS_WORD[h.status]}</button>)}</div>}
     {row.last && <div>Last closed · <WorkLink work={row.last} /> {row.last.item.closeSummary}</div>}
     {commands.map(c => <div key={c.id}>
-      <a data-focus={c.id + '-report'} className="pd-link" href={reportHref(c.agentId, c.id)}>Command report</a> · {c.state} · {c.stage || c.steps?.join(' → ')}
+      <a data-focus={c.id + '-report'} className="pd-link" href={reportHref(c.agentId, c.id)}>Command report</a> · {c.deployment ? c.destination + ' · ' + c.deployment : c.state} · {c.stage || c.steps?.join(' → ')}
       {c.check && <div>{c.check.stage} · {fmtElapsed(c.check.elapsedMs ?? (c.state === 'running' ? now - Date.parse(c.check.startedAt) : NaN))}</div>}
       {c.tested && <div>Checks passed at {c.tested}</div>}
       {c.verified && <div>Verified origin/{c.target} · {c.verified}</div>}

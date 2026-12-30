@@ -4,9 +4,8 @@ import type { Db } from '../db/index.js';
 import { eventLog } from '../eventlog.js';
 import { hub } from '../hub.js';
 import { BranchError } from '../workspace/branches.js';
-import { bindWorkflow, intent, pinDevChat, workflowMessage, workflowRoute } from './workflow.js';
+import { bindWorkflow, workflowCall, intent, pinChat, workflowMessage, workflowRoute } from './workflow.js';
 import { attested, savedEnvironment } from './environment.js';
-import { reserveProjectCommand } from './command-lock.js';
 import { getActionGroup, getActionItem, nextAction } from './actions.js';
 import { capabilityDenial, inspectDeploy, prepareAgentCommand, readCommand, releasePermitted, requestedSteps, saveCommand, startAgentCommand, type PreparedCommand } from './agent-commands.js';
 import { alertsChanged } from './alerts.js';
@@ -35,6 +34,7 @@ interface RequestRow {
   source: string;
   state: CommandRun['state'];
   created_at: number;
+  workflow_target?: string | null;
 }
 
 export interface ReleaseRequest {
@@ -133,11 +133,9 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   if (!agent) return fail('No such agent.');
   const workflow = requested.command.endsWith('deploy') && workflowRoute(db, agentId);
   if (workflow) {
-    if (trustedMessage || requested.request || requested.command !== 'deploy') return fail('Use command_deploy for an explicit owner request.');
+    if (requested.command !== 'deploy' && !requested.request) return fail('Specify the requested release steps.');
+    if (trustedMessage || requested.request?.coordinator) return fail('Select the Workflow region on the owning project.');
     const pinned = intent(db, agentId);
-    if (pinned.message.startsWith('dev-chat:') && pinned.message !== 'dev-chat:' + latestInstruction(db, agentId).seq) {
-      return fail('The deployment instruction changed.');
-    }
     trustedMessage = pinned.message;
   }
   const replayedMessage = () => trustedMessage
@@ -153,7 +151,7 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   if (spec) {
     if (requested.instruction !== currentInstruction(db, agentId, spec)) return fail('The initiating request changed.');
   }
-  if (spec && !preview) {
+  if (spec && !preview && !workflow) {
     const same = db.prepare('SELECT id FROM release_requests WHERE agent_id=? AND job_id=? AND project_id=? AND source=?')
       .get(agentId, agent.jobId, agent.projectId, 'instruction:' + requested.instruction);
     if (same) return existingInstruction(db, agentId, String(same.id), spec);
@@ -161,7 +159,7 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   // A standalone deployment can also be authorized by a pinned environment grant.
   const denial = spec && requested.command !== 'deploy' && capabilityDenial(agent, spec.steps, spec.scope === 'project', db);
   if (denial) return fail(denial);
-  const direct = requested.command === 'deploy' ? await inspectDeploy(db, agentId, undefined, spec) : null;
+  const direct = workflow || requested.command === 'deploy' ? await inspectDeploy(db, agentId, undefined, spec) : null;
   if (direct?.eligibility.reasons.length) {
     const e = direct.eligibility;
     return fail(`${e.agentName} (${e.agentId}) · ${e.projectName} (${e.projectId}) · ${e.jobId} · ${e.target ?? 'no target'} · ${e.revision ?? 'no revision'} · permission: ${DEPLOY_SOURCES[e.source]}. ${e.reasons.join(' ')}`);
@@ -171,16 +169,23 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   if (denied) return fail(denied);
   const current = nextAction(db, agentId, undefined, false);
   const action = current.kind === 'item' && current.again ? getActionItem(db, current.item.id) : undefined;
-  if (direct?.prepared?.environment && ((action?.id ?? null) !== direct.prepared.environment.actionId ||
-      (!workflow && !action) || requested.cleanupAfter || requested.push)) {
+  if (!workflow && direct?.prepared?.environment && (action?.id !== direct.prepared.environment.actionId || requested.cleanupAfter || requested.push)) {
     return fail('Only a direct deployment during the approved active Action is permitted.');
   }
-  const revision = action && actionRevision(action);
+  const revision = !workflow && action ? actionRevision(action) : undefined;
   const seq = db.prepare(`SELECT MAX(seq) AS seq FROM events WHERE agent_id = ? AND kind = 'user_text'
     AND COALESCE(json_extract(payload, '$.synthetic'), 0) = 0`).get(agentId)?.seq ?? 0;
-  const source = spec ? 'instruction:' + requested.instruction : trustedMessage ? `message:${trustedMessage}` : `proposal:${revision ?? 'chat'}:${seq}`;
-  const prepared = direct?.prepared ?? await prepareAgentCommand(db, agentId, requested.command, { ...requested, release: true, proposing: true });
-  if (spec && requested.instruction !== currentInstruction(db, agentId, spec)) return fail('The initiating request changed.');
+  const source = trustedMessage ? `message:${trustedMessage}` : spec ? 'instruction:' + requested.instruction : `proposal:${revision ?? 'chat'}:${seq}`;
+  const combined = workflow && requested.command !== 'deploy';
+  const prepared = combined ? await prepareAgentCommand(db, agentId, spec?.scope === 'project' ? 'finalize-all' : 'finalize',
+    { ...requested, release: true, proposing: true }) :
+    direct?.prepared ?? await prepareAgentCommand(db, agentId, requested.command, { ...requested, release: true, proposing: true });
+  if (combined) {
+    prepared.environment = direct!.prepared!.environment;
+    prepared.plan.workflow = true;
+    prepared.plan.destination = prepared.environment!.host;
+  }
+  if (!workflow && spec && requested.instruction !== currentInstruction(db, agentId, spec)) return fail('The initiating request changed.');
   if (preview) {
     if (!prepared.plan.waiting?.length && !prepared.plan.reason) {
       try { ready(prepared); } catch (error) {
@@ -190,7 +195,7 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
     }
     return { id: '', state: 'done', current: null, plan: prepared.plan, report: [] };
   }
-  if (spec) {
+  if (spec && !workflow) {
     const raced = db.prepare('SELECT id FROM release_requests WHERE agent_id=? AND job_id=? AND source=?').get(agentId,agent.jobId,source);
     if (raced) return existingInstruction(db, agentId, String(raced.id), spec);
   }
@@ -200,7 +205,9 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
     prepared.plan.instruction = requested.instruction;
     prepared.plan.request = spec;
   }
-  const queued = !!spec && !!prepared.plan.waiting?.length;
+  const target = workflow ? prepared.environment!.host : null;
+  const conflict = target && db.prepare("SELECT id FROM release_requests WHERE workflow_target = ? AND state IN ('queued','running') LIMIT 1").get(target);
+  const queued = !!conflict || !!spec && !!prepared.plan.waiting?.length;
   let blocker: string | undefined;
   if (!queued || prepared.plan.reason) {
     try { ready(prepared); }
@@ -211,8 +218,8 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   }
   if (action && revision) validateAction(db, { agent_id: agentId, action_id: action.id, action_revision: revision });
   const fingerprint = hash(prepared);
-  const found = db.prepare(`SELECT id FROM release_requests WHERE agent_id = ? AND source = ? AND scope_hash = ?
-    UNION ALL SELECT id FROM release_requests WHERE project_id = ? AND state IN ${ACTIVE}`)
+  const found = workflow ? [] : db.prepare(`SELECT id FROM release_requests WHERE agent_id = ? AND source = ? AND scope_hash = ?
+    UNION ALL SELECT id FROM release_requests WHERE project_id = ? AND workflow_target IS NULL AND state IN ${ACTIVE}`)
     .all(agentId, source, fingerprint, agent.projectId);
   if (found.length) {
     const existing = requestRow(db, String(found[0]!.id))!;
@@ -222,21 +229,21 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
     }
     return fail('Another release is running for this project. Follow it with command_status, then ask again when it ends.');
   }
-  if (!queued && (projectCommand(agent.projectId) || jobsForProject(db, agent.projectId).some(({ id }) => hasQueuedFinish(id)))) {
+  if (!workflow && !queued && (projectCommand(agent.projectId) || jobsForProject(db, agent.projectId).some(({ id }) => hasQueuedFinish(id)))) {
     return fail('Another command or When done workflow is running for this project. Ask again when it ends.');
   }
   const row: RequestRow = {
-    id: randomUUID(), agent_id: agentId, job_id: agent.jobId, project_id: agent.projectId, action_id: action?.id ?? null,
+    id: randomUUID(), workflow_target: target, agent_id: agentId, job_id: agent.jobId, project_id: agent.projectId, action_id: action?.id ?? null,
     action_number: action?.number ?? null, action_revision: revision ?? null, scope_hash: fingerprint, source, state: queued ? 'queued' : 'running', created_at: Date.now(),
   };
   db.exec('SAVEPOINT release_request');
   try {
-    saveCommand(db, agentId, agent.projectId, { id: row.id, plan: prepared.plan, state: row.state, current: queued ? 'Waiting for jobs ' + prepared.plan.waiting!.join(', ') : 'Checking the confirmed scope', report: [] });
+    saveCommand(db, agentId, agent.projectId, { id: row.id, plan: prepared.plan, state: row.state, current: conflict ? 'Queued for ' + target + ' behind ' + conflict.id : queued ? 'Waiting for jobs ' + prepared.plan.waiting!.join(', ') : 'Checking the confirmed scope', report: [] });
     db.prepare(`INSERT INTO release_requests
-      (id, agent_id, job_id, project_id, action_id, action_number, action_revision, scope_hash, source, state, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      (id, agent_id, job_id, project_id, action_id, action_number, action_revision, scope_hash, source, state, created_at, workflow_target)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(row.id, row.agent_id, row.job_id, row.project_id, row.action_id, row.action_number, row.action_revision,
-        row.scope_hash, row.source, row.state, row.created_at);
+        row.scope_hash, row.source, row.state, row.created_at, target);
     recordMessage(row.id);
     if (workflow) bindWorkflow(db, agentId, trustedMessage!, row.id, prepared.environment!);
     db.exec('RELEASE release_request');
@@ -259,8 +266,8 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   try {
     run = startAgentCommand(db, prepared, row.id, {
       validate: () => {
-        validateAction(db, row);
-        if (spec && requested.instruction !== currentInstruction(db, agentId, spec)) fail('The initiating request changed.');
+        if (!workflow) validateAction(db, row);
+        if (!workflow && spec && requested.instruction !== currentInstruction(db, agentId, spec)) fail('The initiating request changed.');
       },
       complete: (result) => update(db, row, result, true),
     });
@@ -282,11 +289,28 @@ function followOwners(db: Db, row: RequestRow, run: CommandRun) {
     try {
       const plan = run.plan;
       const spec = plan.request!;
-      if (Date.now() - row.created_at > 30 * 60_000) fail('Owner still busy. Check jobs ' + plan.waiting?.join(', ') + ' and retry.');
+      const workflow = !!row.workflow_target;
+      if (workflow) {
+        if (requestRow(db, row.id)?.state !== 'queued') { following.delete(row.id); return; }
+        const first = db.prepare(`SELECT id FROM release_requests WHERE workflow_target = ? AND state IN ('queued','running')
+          ORDER BY state = 'running' DESC, rowid LIMIT 1`).get(row.workflow_target!);
+        if (first?.id !== row.id) return again();
+        if (plan.command === 'deploy') {
+          const { prepared, eligibility } = await inspectDeploy(db, row.agent_id, row.id);
+          if (!prepared?.environment || eligibility.reasons.length) return fail(eligibility.reasons.join(' ') || 'Workflow selection unavailable.');
+          prepared.plan = plan;
+          following.delete(row.id);
+          if (!db.prepare("UPDATE release_requests SET state='running' WHERE id=? AND state='queued'").run(row.id).changes) return;
+          startAgentCommand(db, prepared, row.id, { validate: () => { intent(db, row.agent_id, row.id); },
+            complete: result => update(db, row, result, true) });
+          return;
+        }
+      }
+      if (!workflow && Date.now() - row.created_at > 30 * 60_000) fail('Owner still busy. Check jobs ' + plan.waiting?.join(', ') + ' and retry.');
       const validate = () => {
-        validateAction(db, row);
+        if (!workflow) validateAction(db, row);
         const a = getAgent(db, row.agent_id);
-        if (!a || a.jobId !== row.job_id || a.projectId !== row.project_id || currentInstruction(db, row.agent_id, spec) !== plan.instruction) {
+        if (!a || a.jobId !== row.job_id || a.projectId !== row.project_id || !workflow && currentInstruction(db, row.agent_id, spec) !== plan.instruction) {
           fail('The initiating agent, job or instruction changed. Review the release.');
         }
       };
@@ -295,6 +319,13 @@ function followOwners(db: Db, row: RequestRow, run: CommandRun) {
       const fresh = await prepareAgentCommand(db, row.agent_id, plan.command, {
         release:true, proposing:true, request:spec, push:plan.push, cleanupAfter:plan.cleanupAfter,
       });
+      if (workflow) {
+        const scope = intent(db, row.agent_id, row.id).scope;
+        if (!scope) return fail('Missing Workflow selection.');
+        fresh.environment = scope;
+        fresh.plan.workflow = true;
+        fresh.plan.destination = scope.host;
+      }
       if (fresh.plan.reason) fail(fresh.plan.reason);
       if (fresh.plan.targetHead !== plan.targetHead || fresh.plan.configuration !== plan.configuration || hash(fresh.plan.owners) !== hash(plan.owners)) {
         fail('Owner, branch head, target or configuration changed while waiting. Review the new plan.');
@@ -414,8 +445,8 @@ export function recoverReleaseRequests(db: Db): void {
   for (const row of rows) {
     const run = readCommand(db, row.agent_id, row.id);
     if (!run) continue;
-    if (run.state === 'queued' && run.plan.request && run.plan.instruction) { followOwners(db, row, run); continue; }
-    if (run.state === 'interrupted' && run.plan.request && run.progress && !run.deployStarted && !run.progress.cleaned.length) {
+    if (run.state === 'queued' && (row.workflow_target || run.plan.request && run.plan.instruction)) { followOwners(db, row, run); continue; }
+    if (run.state === 'interrupted' && !db.prepare('SELECT 1 FROM workflow_requests WHERE receipt = ?').get(row.id) && run.plan.request && run.progress && !run.deployStarted && !run.progress.cleaned.length) {
       void retryRelease(db, row.agent_id, row.id).catch(error => ended(db,row,run,'interrupted',
         error instanceof BranchError ? error.message : 'Recovery stopped. Check the saved branch heads.'));
       continue;
@@ -425,7 +456,7 @@ export function recoverReleaseRequests(db: Db): void {
     // Its deployment outlived the restart and is followed (Amendment 252): the receipt ends, the run and its
     // reservation stay as they are, so nothing reads it as over while its process runs.
     else if (run.state === 'running') {
-      db.prepare("UPDATE release_requests SET state = 'interrupted' WHERE id = ?").run(row.id);
+      if (!row.workflow_target) db.prepare("UPDATE release_requests SET state = 'interrupted' WHERE id = ?").run(row.id);
       actionChanged(db, row);
     }
     // An approval from before Amendment 251 never runs, migrated or not.
@@ -439,16 +470,15 @@ export async function verifyWorkflow(db: Db, agentId: string, run: CommandRun): 
   const row = requestRow(db, run.id);
   const scope = intent(db, agentId, run.id).scope;
   const r = run.reservation;
-  if (!row || !scope || !r || row.agent_id !== agentId || row.action_id !== scope.actionId ||
-      r.config !== 'environment:' + scope.deployDigest + ':' + scope.verifyDigest ||
-      !run.deployStarted || run.plan.command !== 'deploy' || !['failed', 'interrupted'].includes(row.state)) {
+  if (!row || !scope || !r || row.agent_id !== agentId ||
+      !run.deployStarted || run.plan.command !== 'deploy' && !run.plan.request?.steps.includes('deploy') || !['failed', 'interrupted'].includes(row.state) && !(row.state === 'running' && run.state === 'interrupted')) {
     return fail('Workflow receipt cannot be verified.');
   }
-  const release = reserveProjectCommand(row.project_id, true);
-  if (!release) return fail('Another command is running.');
+  if (db.prepare("SELECT 1 FROM release_requests WHERE workflow_target = ? AND id != ? AND state = 'running'").get(scope.host, row.id)) {
+    return fail('This Workflow target is running another deployment.');
+  }
   try {
     const { eligibility } = await inspectDeploy(db, agentId, run.id);
-    validateAction(db, row);
     if (eligibility.reasons.length || eligibility.source !== 'environment' ||
         readCommand(db, agentId, run.id)?.reservation?.phase !== r.phase) return fail('Workflow scope changed.');
     run.current = 'Verifying the interrupted run on ' + scope.host;
@@ -457,19 +487,19 @@ export async function verifyWorkflow(db: Db, agentId: string, run: CommandRun): 
     update(db, row, run);
     try {
       await attested('verify', agentId, scope, run.id, db, run.report);
-      validateAction(db, row);
       run.deployed = true;
       run.reservation = { ...r, phase: 'settled', settled: 'verified' };
       run.state = 'done';
-    } catch {
+    } catch (error) {
+      if (error instanceof BranchError) run.report.push(error.message);
       r.phase = 'uncertain';
       run.state = 'failed';
-      run.report.push('Verification failed. Deployment remains held.');
+      run.report.push('Verification failed. The original deployment was not repeated.');
     }
     run.current = null;
     update(db, row, run, true);
     return run;
-  } finally { release(); }
+  } finally { alertsChanged(); }
 }
 
 export function releaseReport(agentId: string, run: CommandRun): object {
@@ -554,18 +584,44 @@ export function scopedRequest(args: Record<string, unknown>): ReleaseRequest {
 }
 
 export async function callReleaseTool(db: Db, agentId: string, tool: ReleaseTool, args: Record<string, unknown>): Promise<unknown> {
+  try {
+    return await workflowCall.run({}, () => handleReleaseTool(db, agentId, tool, args));
+  } catch (error) {
+    if (!(error instanceof BranchError) || !workflowRoute(db, agentId) ||
+        !(tool === 'command_deploy' || Array.isArray(args.steps) && args.steps.includes('deploy'))) throw error;
+    const agent = getAgent(db, agentId);
+    const target = args.workflowDevRelease ? 'dev' : args.workflowTarget;
+    const region = typeof target === 'string' && ['dev','us','au'].includes(target) ? 'workflow.' + target : 'Workflow';
+    return fail((agent?.name || agent?.role) + ' (' + agentId + ') · ' + region + ' · ' + tool + ' · ' + error.message);
+  }
+}
+
+async function handleReleaseTool(db: Db, agentId: string, tool: ReleaseTool, args: Record<string, unknown>): Promise<unknown> {
   const agent = getAgent(db, agentId);
   if (!agent || !supportsAgentRelease(agent.provider)) return fail('Release tools are available to Claude and Codex agents.');
   if (tool === 'command_finalize' && 'projects' in args) return coordinateProjects(db, agentId, args);
   if (tool === 'command_finalize' && ('steps' in args || 'scope' in args || 'preview' in args)) {
-    const request = scopedRequest(args);
+    const { workflowTarget, workflowRelease, automationRevision, dashboardRevision, ...options } = args;
+    const request = scopedRequest(options);
+    const selected = [workflowTarget, workflowRelease, automationRevision, dashboardRevision].some(v => v !== undefined);
+    if (selected && (!request.request!.steps.includes('deploy') || !workflowRoute(db, agentId))) {
+      return fail('Workflow selection requires an explicit deployment in the registered Workflow project.');
+    }
+    if (selected) {
+      const result = await pinChat(db, agentId, latestInstruction(db, agentId), workflowTarget, workflowRelease ?? 'intended', args.preview === true, automationRevision, dashboardRevision);
+      if (result) {
+        const gitSteps = request.request!.steps.filter(s => s !== 'deploy');
+        const gitPlan = gitSteps.length ? await callReleaseTool(db, agentId, tool, { ...options, steps: gitSteps }) : {};
+        return { ...gitPlan as object, request: request.request, destination: result.host, repositories: result.repositories };
+      }
+    }
     request.instruction = currentInstruction(db, agentId, request.request!);
     const run = await requestRelease(db, agentId, request, undefined, args.preview === true);
     if (args.preview) return run.plan;
     return releaseReport(agentId, await settledRun(db, agentId, run.id) ?? run);
   }
   const allowed: Record<string, 'string' | 'boolean'> = tool === 'command_status' ? { id: 'string', wait: 'boolean' }
-    : tool === 'command_deploy' ? { workflowDevRelease: 'string' }
+    : tool === 'command_deploy' ? { workflowDevRelease: 'string', workflowTarget: 'string', workflowRelease: 'string', automationRevision: 'string', dashboardRevision: 'string' }
     : tool === 'command_finalize' ? { push: 'boolean', deploy: 'boolean', cleanup: 'boolean' } : {};
   if (Object.entries(args).some(([key, value]) => !Object.hasOwn(allowed, key) || typeof value !== allowed[key])) {
     return fail('Use only the arguments in this command tool’s schema. Conductor supplies the branch, destination and scripts.');
@@ -589,14 +645,12 @@ export async function callReleaseTool(db: Db, agentId: string, tool: ReleaseTool
   const request: ReleaseRequest = { command, cleanupAfter: args.cleanup === true, push: args.push === true };
   const latest = latestInstruction(db, agentId);
   const workflow = tool === 'command_deploy' && workflowRoute(db, agentId);
-  if (args.workflowDevRelease !== undefined && !workflow) return fail('Workflow DEV requires the registered Automation and Dashboard project.');
+  if (Object.keys(args).length && tool === 'command_deploy' && !workflow) return fail('Workflow DEV requires the registered Automation and Dashboard project.');
   if (workflow) {
     const exact = workflowMessage.exec(latest.text);
-    const release = args.workflowDevRelease ?? (exact?.[2]?.toLowerCase() === 'dev' ? exact[1] : undefined);
-    if (typeof release === 'string') {
-      const prior = await pinDevChat(db, agentId, latest, release);
-      if (prior) return releaseReport(agentId, readCommand(db, agentId, prior)!);
-      if (latestInstruction(db, agentId).seq !== latest.seq) return fail('The initiating instruction changed.');
+    const target = args.workflowTarget ?? (args.workflowDevRelease ? 'dev' : exact?.[2]?.toLowerCase());
+    if (target !== undefined || Object.keys(args).length) {
+      await pinChat(db, agentId, latest, target, args.workflowRelease ?? args.workflowDevRelease ?? exact?.[1] ?? 'intended', false, args.automationRevision, args.dashboardRevision);
     }
   }
   if (latest.seq && !workflow) {

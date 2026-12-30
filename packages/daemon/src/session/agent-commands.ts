@@ -24,8 +24,9 @@ import { agentsForJob, getAgent, getAgentPersona, getJob, getProject, getRerunPe
 const isCleanup = (command: AgentCommand) => command === 'cleanup' || command === 'preview-cleanup';
 const isProjectWide = (command: AgentCommand) => command === 'finalize-all' || command === 'finalize-all-deploy';
 const deploys = (command: AgentCommand) => command === 'deploy' || command.endsWith('-deploy');
-function publication(request?: ScopedRelease) {
-  const steps = request?.steps;
+function publication(request?: ScopedRelease, workflow = false) {
+  // A prepared Workflow release uses its selected commits, independent of Git publication.
+  const steps = workflow ? request?.steps.filter(step => step !== 'deploy') : request?.steps;
   return {
     localOnly: steps?.length === 1 && steps.includes('commit'),
     publishJobs: steps?.length === 2 && steps.includes('commit') && steps.includes('push'),
@@ -122,7 +123,7 @@ export function capabilityDenial(a: Agent, steps: ReleaseStep[], project = false
       persona && personaFor(personasFrom(readSettings()[PERSONAS_KEY] ?? null), renamedPersona(persona))?.tools.write === false ||
       WRITE_TOOLS.every(tool => a.autonomy.disallowedTools.includes(tool))) return 'This agent is read-only. Use a writing agent that owns its worktree.';
   const grants = a.autonomy.release;
-  const pending = db ? releaseReview(db, a).filter(op => steps.includes(op as ReleaseStep)) : [];
+  const pending = db ? releaseReview(db, a).filter(op => steps.includes(op as ReleaseStep) && !(op === 'deploy' && workflowRoute(db, a.id))) : [];
   if (pending.length) return 'Review previously blocked permissions in Agent instructions: ' + pending.join(', ') + '.';
   const missing: string[] = [];
   if (project && !grants?.project) missing.push(RELEASE_PERMISSIONS.project);
@@ -173,7 +174,7 @@ export function permitted(db: Db, a: Agent, command: AgentCommand, shell: boolea
       listScheduled(db).some((m) => m.agentId === a.id && m.error === null)) return 'Wait for this agent to finish its current or scheduled work.';
   if (!options.release && command.startsWith('finalize') && a.provider === 'codex' && autonomy.allowGithub !== true) return 'This agent needs permission to push the integration ref.';
   // The push guardrail off is only "no git push" (Amendment 251), not "no shell": it never stops a deploy's checks.
-  if ((shell || workflow) && (config && config.tools.bash === false || autonomy.disallowedTools.some((rule) => rule !== PUSH_RULE && /^Bash(?:\(|$)/i.test(rule)))) {
+  if (shell && !workflow && (config && config.tools.bash === false || autonomy.disallowedTools.some((rule) => rule !== PUSH_RULE && /^Bash(?:\(|$)/i.test(rule)))) {
     return 'This agent cannot run configured shell checks.';
   }
   return null;
@@ -248,7 +249,7 @@ export async function prepareAgentCommand(db: Db, agentId: string, command: Agen
   const state = await listBranches(repo);
   const target = state.branches.find((b) => b.isTarget);
   const request = options.request;
-  const { localOnly, publishJobs, needsOrigin } = publication(request);
+  const { localOnly, publishJobs, needsOrigin } = publication(request, !deploys(command) && request?.steps.includes('deploy'));
   const wide = request?.scope === 'project' || isProjectWide(command);
   const test = localOnly ? null : project.testCommand?.trim() || null;
   const deploy = deploys(command) ? commandDeployment(readSettings()[deploymentKey(project.id)]) : null;
@@ -289,7 +290,7 @@ export async function prepareAgentCommand(db: Db, agentId: string, command: Agen
   if (needsOrigin && !isCleanup(command) && !plan.reason) prepared.endpoint = await commandRemote(repo);
   if (command === 'deploy' && !options.release) return prepared;
   if (options.release && deploys(command) && command !== 'deploy' && !pushes) plan.reason ??= 'Deployment of a new revision requires an explicitly requested push.';
-  if (request && !publishJobs && !request.steps.includes('merge') && request.steps.length > 1 && (request.steps.includes('commit') || request.steps.includes('cleanup'))) {
+  if (request && !publishJobs && !localOnly && !request.steps.includes('merge') && request.steps.length > 1 && (request.steps.includes('commit') || request.steps.includes('cleanup'))) {
     plan.reason ??= 'Include merge to integrate changed branches before publishing or cleaning them.';
   }
   const scope = wide ? [...state.branches].sort((a,b) => a.name.localeCompare(b.name)) : state.branches.filter((b) => b.name === getJob(db, agent.jobId)?.branch);
@@ -378,12 +379,15 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string, re
   const available = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'environment_grants'").get();
   const workflow = workflowRoute(db, agentId, except);
   if (!workflow && reservedWorkflowTarget(project.id)) throw new BranchError(409, 'Workflow requires its registered project.');
-  let approved: DeploymentScope | null = available ? savedEnvironment(db, agentId) : null;
+  let approved: DeploymentScope | null = !workflow && available ? savedEnvironment(db, agentId) : null;
   if (workflow) {
     try { approved = intent(db, agentId, except).scope; } catch { approved = null; }
   }
-  const candidate = await attested('inspect', agentId, undefined, except, db).catch(() => null);
   const reasons: string[] = [];
+  const candidate = await attested('inspect', agentId, undefined, except, db).catch(error => {
+    if (workflow && approved && error instanceof BranchError) reasons.push(error.message);
+    return null;
+  });
   // Match the tool call, never echo its arguments, response or credentials.
   const denied = db.prepare(`SELECT s.seq, s.ts, s.agent_id, s.job_id FROM events s WHERE s.project_id = ? AND s.kind = 'tool_start'
     AND json_extract(s.payload,'$.tool') IN ('command_deploy','mcp__conductor__command_deploy')
@@ -396,15 +400,15 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string, re
     actionNumber: current?.number, approved, candidate, general, source: 'none', target: null, revision: null, reasons,
     denials: denied.map((row) => ({ seq: Number(row.seq), ts: String(row.ts), agentId: String(row.agent_id), jobId: String(row.job_id) })),
   };
-  if (!available) reasons.push('Environment grant storage is unavailable on this build.');
-  const other = available && current && db.prepare('SELECT agent_id FROM environment_grants WHERE action_id = ? AND agent_id != ?').get(current.id, agentId);
+  if (!workflow && !available) reasons.push('Environment grant storage is unavailable on this build.');
+  const other = !workflow && available && current && db.prepare('SELECT agent_id FROM environment_grants WHERE action_id = ? AND agent_id != ?').get(current.id, agentId);
   if (other) reasons.push('The Action has an environment grant for a different agent. It cannot transfer.');
-  if (!except && (projectCommand(project.id) || db.prepare("SELECT 1 FROM release_requests WHERE project_id = ? AND state IN ('running','queued','awaiting_approval')").get(project.id))) {
+  if (!workflow && !except && (projectCommand(project.id) || db.prepare("SELECT 1 FROM release_requests WHERE project_id = ? AND state IN ('running','queued','awaiting_approval')").get(project.id))) {
     reasons.push('Another release or command is running for this project.');
   }
-  const held = unaccountedDeployment(db, project.id, except);
+  const held = !workflow && unaccountedDeployment(db, project.id, except);
   if (held) reasons.push(`A previous deployment (receipt ${held.id}) is not accounted for.`);
-  if (jobsForProject(db, project.id).some((j) => hasQueuedFinish(j.id))) reasons.push('An automatic When done workflow is running.');
+  if (!workflow && jobsForProject(db, project.id).some((j) => hasQueuedFinish(j.id))) reasons.push('An automatic When done workflow is running.');
   // Workflow needs both the normal deployment grant and a pinned request. Other
   // projects still use either the standard grant or a separate environment grant.
   if (!workflow && !approved && !other && (general || !candidate)) {
@@ -429,20 +433,22 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string, re
   eligibility.target = scope?.host ?? config?.destination ?? null;
   eligibility.revision = scope?.repositories[0]?.revision ?? null;
   if (!workflow && general) reasons.push('General production deployment must be off for an environment grant.');
-  if (!approved) reasons.push(workflow ? 'No release selected. You can ask this agent to deploy to workflow.dev in chat.' : NO_ENVIRONMENT_GRANT);
+  if (!approved) reasons.push(workflow ? 'No release selected. Ask this agent to deploy a release or two specific commits to DEV, US or AU.' : NO_ENVIRONMENT_GRANT);
   if (!workflow && !scope && !config) reasons.push('No deployment and verification configuration is saved for this project.');
   if (!candidate && !workflow) reasons.push('No verified restricted service, deployment identity, target or deploy/verify configuration.');
   if (!current && !workflow) reasons.push('An assigned, ready Action is required.');
   if (approved && !isDeepStrictEqual(approved, candidate)) reasons.push('The approved target, identity, operations or revisions cannot be confirmed.');
   if (scope) {
     if (!assignedScope(db, agent, scope, workflow)) reasons.push('The project, agent, job or Action assignment changed.');
-    reasons.push(...await revisionProblems(project, scope, workflow));
+    if (!workflow) reasons.push(...await revisionProblems(project, scope));
   }
   const why = permitted(db, agent, 'deploy', false, { release: true, environment: true });
   if (why) reasons.push(why);
   const job = getJob(db, agent.jobId);
   const ws = new WorkspaceStore(db).get(agent.jobId);
-  if (!job || job.projectId !== agent.projectId || job.isolation !== 'worktree' || !ws || ws.removedAt ||
+  if (workflow) {
+    if (!job || job.projectId !== agent.projectId || agent.parentId) reasons.push('Only the owning Workflow lead can deploy.');
+  } else if (!job || job.projectId !== agent.projectId || job.isolation !== 'worktree' || !ws || ws.removedAt ||
       ws.isolation !== 'worktree' || ws.repoPath !== project.path || ws.projectId !== project.id ||
       ws.path !== job.worktreePath || ws.branch !== job.branch || releaseLead(agentsForJob(db, agent.jobId))?.id !== agentId ||
       !settled(db, job, undefined, agent.id)) reasons.push('An exclusive, active or finished job worktree is required.');
@@ -456,7 +462,8 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string, re
   const first = approved.repositories[0]!;
   return { eligibility, prepared: {
     agentId, projectId: project.id, direct: true, environment: approved,
-    plan: { command: 'deploy', target: first.branch, targetHead: first.revision, destination: approved.host, eligible: [], skipped: [], reason: null },
+    plan: { command: 'deploy', workflow, requester: { agentId, projectId: project.id, jobId: agent.jobId, name: agent.name || agent.role },
+      target: first.branch, targetHead: first.revision, destination: approved.host, eligible: [], skipped: [], reason: null },
     root: project.path, checkout: null, test: null, deploy: null, endpoint: null, indexes: {},
   } };
 }
@@ -467,14 +474,15 @@ async function runEnvironment(db: Db, scope: DeploymentScope, run: CommandRun, v
     validate();
     const agent = getAgent(db, scope.agentId);
     const workflow = workflowRoute(db, scope.agentId, run.id);
+    if (workflow && eligibility.reasons.length) refuse(eligibility.reasons.join(' '));
     if (eligibility.reasons.length || !isDeepStrictEqual(eligibility.approved, scope) || !agent ||
         !assignedScope(db, agent, scope, workflow) || !isDeepStrictEqual(workflow ? intent(db, agent.id, run.id).scope : savedEnvironment(db, agent.id), scope) ||
         (!workflow && agent.autonomy.release?.deploy) || permitted(db, agent, 'deploy', false, { release: true, environment: true }) ||
-        deploymentHeld(db, scope.projectId, run.id)) refuse('Environment grant, assignment, target or revisions changed. Stopped.');
+        (!workflow && deploymentHeld(db, scope.projectId, run.id))) refuse('Environment grant, assignment, target or revisions changed. Stopped.');
     run.current = (operation === 'deploy' ? 'Deploying to ' : 'Verifying ') + scope.host + ' · ' + scope.instance + ' · ' + scope.region;
     if (operation === 'deploy') {
       run.reservation = { destination: scope.host, revision: scope.repositories[0]!.revision, phase: 'deploying',
-        since: new Date().toISOString(), config: 'environment:' + scope.deployDigest + ':' + scope.verifyDigest };
+        since: new Date().toISOString(), config: workflow ? 'environment:workflow' : 'environment:' + scope.deployDigest + ':' + scope.verifyDigest };
       run.deployStarted = true;
     } else run.reservation!.phase = 'verifying';
     save();
@@ -529,8 +537,9 @@ export const isExecuting = (id: string) => executing.has(id);
 
 export function startAgentCommand(db: Db, prepared: PreparedCommand, id: string, options?: { validate: () => void; complete: (run: CommandRun) => void }): CommandRun {
   if (prepared.plan.reason) refuse(prepared.plan.reason);
-  if (jobsForProject(db, prepared.projectId).some((job) => hasQueuedFinish(job.id))) refuse('An automatic When done workflow is running.');
-  const release = reserveProjectCommand(prepared.projectId, deploys(prepared.plan.command));
+  const standalone = prepared.plan.command === 'deploy' && !!prepared.environment && workflowRoute(db, prepared.agentId, id);
+  if (!standalone && jobsForProject(db, prepared.projectId).some((job) => hasQueuedFinish(job.id))) refuse('An automatic When done workflow is running.');
+  const release = standalone ? () => {} : reserveProjectCommand(prepared.projectId, deploys(prepared.plan.command));
   if (!release) throw new BranchError(409, 'A command is already running for this project.');
   const previous = readCommand(db, prepared.agentId, id);
   const plan = prepared.plan;
@@ -559,7 +568,7 @@ export function startAgentCommand(db: Db, prepared: PreparedCommand, id: string,
 async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: () => void): Promise<void> {
   const { agentId, projectId, plan, endpoint } = p;
   const { command, request } = plan;
-  const { localOnly, publishJobs, needsOrigin } = publication(request);
+  const { localOnly, publishJobs, needsOrigin } = publication(request, plan.workflow);
   const targetOnly = request && !publishJobs && !request.steps.includes('merge') && request.steps.includes('push');
   let tip = run.progress?.target ?? plan.targetHead;
   const finalized: CommandBranch[] = [];
@@ -567,7 +576,7 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
   const stage = (current: string) => { run.current = current; save(); };
   const say = (line: string) => { run.report.push(line); save(); };
   try {
-    if (p.environment) {
+    if (p.environment && command === 'deploy') {
       if (!validate || !p.direct || command !== 'deploy') throw new BranchError(409, 'Invalid environment request.');
       return await runEnvironment(db, p.environment, run, validate, save);
     }
@@ -806,6 +815,11 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
         }
       }
     }
+    if (p.environment) {
+      if (!validate || !request?.steps.includes('deploy')) refuse('Missing explicit Workflow deployment.');
+      await runEnvironment(db, p.environment, run, validate!, save);
+      run.state = 'running';
+    }
     if (plan.cleanupAfter) {
       for (const item of finalized) {
         const kept = keep(item);
@@ -833,10 +847,12 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
     run.report.push(`${run.current ?? 'Command'}: ${detail}`);
     run.state = 'failed';
     const outcome = deployOutcome(run);
-    if (outcome) run.report.push(outcome);
+    if (run.plan.workflow) run.report.push(agentId + ' · ' + plan.destination + ' · ' + run.id + ' · ' +
+      (run.deployed ? 'Deployed, verification failed' : run.deployStarted ? 'Deployment failed' : 'Stopped before deployment') + ' · ' + detail);
+    else if (outcome) run.report.push(outcome);
     if (run.reservation && reservationHolds(run.reservation)) {
       run.reservation.phase = 'uncertain';
-      run.report.push('This project’s next deployment waits until this one is accounted for: verify it, or check it and release it, in Needs You.');
+      if (!p.environment || !workflowRoute(db, agentId, run.id)) run.report.push('This project’s next deployment waits until this one is accounted for: verify it, or check it and release it, in Needs You.');
     }
   } finally {
     run.current = null;
