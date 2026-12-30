@@ -223,7 +223,8 @@ export function WorkLink({ work, short, context = 'work' }: { work: Work; short?
   </button>;
 }
 
-export function DashboardLane({ row, helpers, open, toggle, now }: {
+export function DashboardLane({ row, helpers, open, toggle, now, parentName }: {
+  parentName: string | undefined;
   row: Row; helpers: Row[]; open: boolean; toggle: () => void; now: number;
 }) {
   const { agent, name, status, idle, ended, active, last, ask, step, events, lastAt, command } = row;
@@ -236,6 +237,7 @@ export function DashboardLane({ row, helpers, open, toggle, now }: {
   return <div className="pd-row">
     <div>
       <button className="pd-link pd-name" data-focus={agent.id} onClick={() => openAgent(agent)}>{name}</button>
+      {parentName && <div className="pd-meta">Helper for {parentName}</div>}
       <div className="pd-meta" title={agent.model}>{shortModel(agent.model)}</div>
       {helpers.length > 0 && <button className="pd-link" onClick={toggle} aria-expanded={open}>
         <Chevron open={open} /> Helpers · {helpers.length}

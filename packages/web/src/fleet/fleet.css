@@ -1902,7 +1902,7 @@
 }
 .pd-link:hover, .pd-link:focus-visible { text-decoration: underline; }
 .pd-list { display: grid; gap: 7px; grid-template-columns: minmax(0,1fr); }
-.pd-stack .pd-stack { margin: 0 8px 8px 24px; background: var(--bg2); }
+.pd-stack.is-helper { margin-left: 24px; background: var(--bg2); }
 .pd-row {
   display: grid;
   grid-template-columns: 1.1fr .85fr 2fr 2fr;
@@ -1950,7 +1950,7 @@
   .pd .fl-btn { white-space: normal; }
   .pd-row { grid-template-columns: minmax(0,1fr); }
   .pd-row > div:nth-child(2) { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-  .pd-stack .pd-stack { margin-left: 6px; }
+  .pd-stack.is-helper { margin-left: 6px; }
   .pd-filters select { flex-grow: 1; }
   .pd-filters label { padding-block: 4px; }
 }

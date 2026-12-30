@@ -4,7 +4,7 @@ import type { Issue } from './issues.js';
 
 export const states = ['All states', 'Working', 'Needs attention', 'Blocked', 'Idle', 'Queued', 'Paused', 'Failed', 'Stopped'];
 const initial = { query: '', group: '', state: states[0]!, decisions: false, completed: true,
-  expanded: [] as string[], details: [] as string[], queues: [] as string[], allIssues: false };
+  expanded: [] as string[], details: [] as string[], queues: [] as string[], attentionOpen: true, allIssues: false };
 type View = typeof initial;
 const visits = new Map<string, { view: View; top: number; focus?: string }>();
 
