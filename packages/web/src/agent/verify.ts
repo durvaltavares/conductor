@@ -1527,6 +1527,12 @@ console.log('\n· Edit Agent keeps one draft for one agent and job');
 {
   const editor = readFileSync(new URL('./EditAgent.tsx', import.meta.url), 'utf8');
   const header = readFileSync(new URL('./agent.tsx', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('./agent.css', import.meta.url), 'utf8');
+  check('sync and Edit Agent wrap together outside the scrolling actions on narrow panes',
+    /className="ag-header-settings">[^]*?<InstructionSync[^]*?<EditAgent[^]*?<\/div>\s*<div className="ag-header-tools"/.test(header) &&
+    /\.ag-command-screen \.fl-panehead\s*\{[^}]*height: auto;[^}]*flex-wrap: wrap;/.test(css) &&
+    /\.ag-header-settings\s*\{[^}]*flex-wrap: wrap;[^}]*max-width: 100%;/.test(css) &&
+    /\.ag-crumb\s*\{[^}]*text-overflow: ellipsis;/.test(css));
   check('switching agents discards the editor and ignores late settings', header.includes('<EditAgent key={agent.id} agent={agent}') &&
     editor.includes('if (active) readback(result)') && editor.includes('result.agentId !== agent.id || result.jobId !== agent.jobId'));
   check('only Save posts a versioned draft, Cancel closes it and working agents wait',

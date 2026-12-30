@@ -1399,6 +1399,50 @@ a.ag-tool-subj:focus-visible {
   gap: 6px;
 }
 
+/* Keep the settings outside the scrolling actions, even with both side panels open. */
+.ag-command-screen .fl-panehead {
+  container-type: inline-size;
+  position: relative;
+  height: auto;
+  min-height: 42px;
+  padding: 5px 10px;
+  gap: 5px 10px;
+  flex-wrap: wrap;
+}
+
+.ag-header-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  max-width: 100%;
+}
+
+.ag-header-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 max-content;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  white-space: nowrap;
+}
+
+.ag-header-tools > * { flex: none; }
+
+/* Let the action buttons wrap as a group when the pane can fit the group. */
+@container (min-width: 720px) {
+  .ag-header-tools { display: contents; }
+  .ag-header-tools .fl-panehead-r { max-width: 100%; flex-wrap: wrap; }
+}
+
+/* Anchor the popup to the header so the action strip cannot clip it. */
+@container (width < 720px) {
+  .ag-header-tools .ag-pause { position: static; }
+  .ag-header-tools .ag-pause-menu { right: 10px; top: 100%; }
+}
+
 /* ── crumb as a button ─────────────────────────────────────────────────────── */
 
 /* A button back to the project, drawn as the label (.ui-crumb): its backdrop (--here-agent, from
@@ -1406,6 +1450,9 @@ a.ag-tool-subj:focus-visible {
 .ag-crumb {
   cursor: pointer;
   font-family: var(--mono);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ag-crumb:hover {
