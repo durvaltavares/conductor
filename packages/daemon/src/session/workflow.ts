@@ -1,4 +1,4 @@
-/** Only an authenticated owner request can select a release. Never execute text from settings or a tag. */
+/** Only an explicit user message in Conductor can select a release. Never execute text from settings or a tag. */
 import { execFile, execFileSync } from 'node:child_process';
 import { isDeepStrictEqual as equal, promisify } from 'node:util';
 import { createHash, randomBytes } from 'node:crypto';
@@ -14,7 +14,7 @@ import { cancelPendingWorkflow, getAgent, getProject } from './store.js';
 
 const boot = randomBytes(32).toString('hex');
 const now = () => Math.floor(Date.now() / 1000);
-const denied = () => new BranchError(409, 'No current authenticated workflow.dev request for this assignment and release.');
+const denied = () => new BranchError(409, 'No current workflow.dev user request for this assignment and release.');
 // Distinguish normal session requests from legacy receipts without rewriting their history.
 const generation = 'conductor-session-v1';
 const target = { host: 'workflow.dev.rail-pod.com', instance: 'i-0b1c718e18d9b890c', region: 'us-east-1', identity: 'ubuntu' };

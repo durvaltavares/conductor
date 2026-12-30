@@ -22,6 +22,7 @@ import { addActionGroup, addActionItem, assignActions, getActionItem, nextAction
  * as in verify-folder.ts, whose runs end at once, so each job settles `done` through the
  * supervisor's own `#rollUpJob`. Run:
  *   pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/session/verify-finish.ts
+ * Append --without-token to exercise the same checks without a token on port 7818.
  * If interrupted: lsof -ti :7817 | xargs kill -9
  */
 
@@ -48,8 +49,9 @@ import { codexRuntime } from './backends/codex-client.js';
 modelSources.gateway = () => Promise.reject(new Error('verify asked the real model API'));
 modelSources.claudeCode = () => Promise.reject(new Error('verify started a real Claude Code'));
 
+const withToken = !process.argv.includes('--without-token');
 const apiToken = randomBytes(32).toString('hex');
-const PORT = 7817;
+const PORT = withToken ? 7817 : 7818;
 const BASE = `http://127.0.0.1:${PORT}`;
 const ROOT = join(realpathSync(tmpdir()), `conductor-finish-verify-${Date.now()}`);
 const BARE = `${ROOT}-origin.git`;
@@ -72,7 +74,8 @@ function check(label: string, cond: boolean, detail = ''): void {
 async function send<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: T }> {
   const res = await fetch(`${BASE}${path}`, {
     method,
-    headers: { authorization: 'Bearer ' + apiToken, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
+    headers: { ...(withToken ? { authorization: 'Bearer ' + apiToken } : {}),
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -166,7 +169,8 @@ async function main(): Promise<void> {
     rejectRequest: () => {},
     close: () => {},
   });
-  process.env.CONDUCTOR_TOKEN = apiToken;
+  if (withToken) process.env.CONDUCTOR_TOKEN = apiToken;
+  else delete process.env.CONDUCTOR_TOKEN;
   const { build } = await import('../index.js');
   const app = await build();
   await app.listen({ host: '127.0.0.1', port: PORT });
@@ -1557,9 +1561,11 @@ async function main(): Promise<void> {
         await ask(text);
         check('No apply for ' + text, await blocked());
       }
-      for (const response of [await ask(deploy, keyOf(), false, { authorization: 'Bearer invalid' }), await ask(deploy, keyOf(Date.now() - 90000)),
+      const forged = await ask(deploy, keyOf(), false, withToken ? { authorization: 'Bearer invalid' } : { origin: 'https://example.invalid' });
+      check('Forged request refused by the normal message policy', forged.status === (withToken ? 401 : 403) && await blocked());
+      for (const response of [await ask(deploy, keyOf(Date.now() - 90000)),
         await ask(deploy, keyOf(), true), await ask(deploy, keyOf(), false, releaseScopeHeaders(agent))]) {
-        check('Forged, stale, synthetic or agent request refused', response.status >= 400 && await blocked());
+        check('Stale, synthetic or agent request refused', response.status >= 400 && await blocked());
       }
       db.prepare('UPDATE action_groups SET held = 1 WHERE id = ?').run(group.id);
       check('Held workflow action denied', (await ask(deploy)).status === 409 && await blocked());

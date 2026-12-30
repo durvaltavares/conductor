@@ -99,7 +99,7 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
   const env = savedEnvironment(db, id);
   const assigned = env && assignedScope(db, agent, env) && readyAction(db, id)?.status === 'active';
   const workflow = workflowRoute(db, id);
-  const deployment = workflow ? 'workflow.dev only via command_deploy on an authenticated owner request for one eligible tag. Follow command_status and report both revisions' : env ? `${env.host} only, Action #${env.actionNumber}, verified revisions only` :
+  const deployment = workflow ? 'workflow.dev only via command_deploy when the user explicitly requests one eligible tag in Conductor. Follow command_status and report both revisions' : env ? `${env.host} only, Action #${env.actionNumber}, verified revisions only` :
     config ? 'Configured project deployment and verification' : 'No deployment configured';
   const rules = db.prepare('SELECT tool_name, rule_content, behavior FROM session_rules WHERE project_id = ? ORDER BY tool_name, rule_content').all(project.id);
   const parts: Parts = {
@@ -164,7 +164,7 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
       !scoped && (command === 'deploy' || command === 'finalize' && !!project.testCommand),
       { release: true, environment: scoped });
     const reason = denied || (scoped && env && (workflow || a.release?.deploy) ? 'Conflicting deployment scopes.' : '');
-    const requires = scoped && workflow ? 'Requires the current authenticated owner message, active Action and exact paired tag.' :
+    const requires = scoped && workflow ? 'Requires a current explicit user message in Conductor, active Action and exact paired tag.' :
       command === 'deploy' ? (scoped ? (assigned ? 'Verify restricted service and revisions.' : 'Requires the approved active Action.') :
       config ? 'Verify target, checks and deployment reservation.' : 'Configure deployment and verification.') :
       command === 'cleanup' ? 'Merged, clean, idle branch without an upstream.' : 'Configured checks must pass.';
