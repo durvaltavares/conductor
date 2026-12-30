@@ -205,6 +205,7 @@ test:
 	pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/session/verify-answer.ts
 	pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/session/verify-finish.ts
 	pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/session/verify-project-release.ts
+	pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/session/verify-workflow-tags.ts
 	pnpm --filter @conductor/daemon exec tsx --no-warnings=ExperimentalWarning src/db/verify-backup.ts
 
 # The database lives in ~/.conductor/ once you allowed it (Amendment 46); CONDUCTOR_DATA

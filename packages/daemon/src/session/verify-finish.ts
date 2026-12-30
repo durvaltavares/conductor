@@ -347,12 +347,13 @@ async function main(): Promise<void> {
   });
   configurePush(true);
   git(ROOT, 'remote', 'set-url', 'origin', 'https://github.com/example/finish-verify.git');
-  const github = await serveCodexGithub(db, {
+  const githubScope = {
     agentId: pushAgentId, jobId: 'job_p2', projectId, worktreePath: wt('job_p2'), model: 'gpt-5',
     autonomy: getAgent(db, pushAgentId)!.autonomy, spentUsd: 0,
-  });
-  const githubCall = async (name: string, args = {}) => {
-    const response = await fetch(github.url, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+  };
+  const github = await serveCodexGithub(db, githubScope);
+  const githubCall = async (name: string, args = {}, url = github.url) => {
+    const response = await fetch(url, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
     return (await response.json() as { result: { isError?: boolean; content: { text: string }[] } }).result;
   };
   try {
@@ -364,6 +365,24 @@ async function main(): Promise<void> {
     const committed = await githubCall('github_commit', { message: 'GitHub permission check', paths: ['github-permission.txt'] });
     check('GitHub tools with Allow Commit authorize a commit directly', !committed.isError &&
       git(wt('job_p2'), 'log', '-1', '--format=%s') === 'GitHub permission check');
+    const publish = 'github_publish_workflow_tags';
+    check('ordinary repositories have no Workflow publisher', !github.workflowTags && (await githubCall(publish)).isError === true);
+    const second = join(SCRATCH, 'paired-dashboard');
+    mkdirSync(second, { recursive: true });
+    git(second, 'init', '-q');
+    git(second, 'remote', 'add', 'origin', 'https://github.com/RailPod/Dashboard.git');
+    git(ROOT, 'remote', 'set-url', 'origin', 'https://github.com/RailPod/Automation.git');
+    addProjectDir(db, projectId, second);
+    const pair = await serveCodexGithub(db, githubScope);
+    try {
+      const denied = await githubCall(publish, { mode: 'publish', tag: 'WF-DEV-20261230-RELEASE-08', manifestSha256: '0'.repeat(64) }, pair.url);
+      check('paired publisher checks live project and push grants before reading artifacts or contacting GitHub',
+        pair.workflowTags && denied.isError === true && denied.content[0]!.text.includes('Allow Project-Wide Releases'), denied.content[0]!.text);
+    } finally {
+      pair.close();
+      removeProjectDir(db, projectId, second);
+      git(ROOT, 'remote', 'set-url', 'origin', 'https://github.com/example/finish-verify.git');
+    }
     setAgentAutonomy(db, pushAgentId, { ...getAgent(db, pushAgentId)!.autonomy, allowGithub: false });
     for (const name of ['github_commit', 'github_open_pull_request', 'github_push']) {
       const denied = await githubCall(name);
