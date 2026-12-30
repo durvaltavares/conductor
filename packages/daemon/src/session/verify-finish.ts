@@ -365,6 +365,9 @@ async function main(): Promise<void> {
     const committed = await githubCall('github_commit', { message: 'GitHub permission check', paths: ['github-permission.txt'] });
     check('GitHub tools with Allow Commit authorize a commit directly', !committed.isError &&
       git(wt('job_p2'), 'log', '-1', '--format=%s') === 'GitHub permission check');
+    const tagDenied = await githubCall('github_publish_tag', { mode: 'publish', tag: 'v1.2.3', commit: mainP2 });
+    check('single tag publisher checks grants before contacting GitHub',
+      tagDenied.isError === true && tagDenied.content[0]!.text.includes('Allow Project-Wide Releases'));
     const publish = 'github_publish_workflow_tags';
     check('ordinary repositories have no Workflow publisher', !github.workflowTags && (await githubCall(publish)).isError === true);
     const second = join(SCRATCH, 'paired-dashboard');
@@ -384,7 +387,7 @@ async function main(): Promise<void> {
       git(ROOT, 'remote', 'set-url', 'origin', 'https://github.com/example/finish-verify.git');
     }
     setAgentAutonomy(db, pushAgentId, { ...getAgent(db, pushAgentId)!.autonomy, allowGithub: false });
-    for (const name of ['github_commit', 'github_open_pull_request', 'github_push']) {
+    for (const name of ['github_commit', 'github_open_pull_request', 'github_push', 'github_publish_tag']) {
       const denied = await githubCall(name);
       check(`revoking Allow GitHub blocks ${name} immediately`,
         denied.isError === true && denied.content[0]!.text.includes('GitHub access is disabled'));
