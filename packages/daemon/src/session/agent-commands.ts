@@ -145,7 +145,7 @@ export function releasePermitted(a: Agent, command: AgentCommand, cleanupAfter =
 export function permitted(db: Db, a: Agent, command: AgentCommand, shell: boolean, options: CommandOptions = {}): string | null {
   const workflow = deploys(command) && workflowRoute(db, a.id);
   if (deploys(command) && !options.environment && (workflow || reservedWorkflowTarget(a.projectId))) {
-    return 'Request the workflow.dev release in a Conductor message.';
+    return 'Request the Workflow release in a Conductor message.';
   }
   if (options.release) {
     const denied = options.environment && !workflow ? (!supportsAgentRelease(a.provider) || a.parentId ? 'Only a Claude or Codex job owner may deploy.' : null)
@@ -429,7 +429,7 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string, re
   eligibility.target = scope?.host ?? config?.destination ?? null;
   eligibility.revision = scope?.repositories[0]?.revision ?? null;
   if (!workflow && general) reasons.push('General production deployment must be off for an environment grant.');
-  if (!approved) reasons.push(workflow ? 'An explicit workflow.dev release message from the user is required.' : NO_ENVIRONMENT_GRANT);
+  if (!approved) reasons.push(workflow ? 'An explicit Workflow release message from the user is required.' : NO_ENVIRONMENT_GRANT);
   if (!workflow && !scope && !config) reasons.push('No deployment and verification configuration is saved for this project.');
   if (!candidate && !workflow) reasons.push('No verified restricted service, deployment identity, target or deploy/verify configuration.');
   if (!current) reasons.push('An assigned, ready Action is required.');

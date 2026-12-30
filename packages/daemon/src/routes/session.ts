@@ -105,7 +105,7 @@ import {
 import { LaunchBranchError } from '../workspace/worktree.js';
 import { STACKS_KEY, stacksLimit } from '../slots.js';
 import { recoverFinishes } from '../session/finish.js';
-import { workflowRoute, ownerMessage } from '../session/workflow.js';
+import { workflowRoute, workflowMessage, ownerMessage } from '../session/workflow.js';
 import { attested } from '../session/environment.js';
 import { directRelease, requestRelease } from '../session/release-requests.js';
 import { refreshInstructions, resolveInstructions } from '../session/instructions.js';
@@ -1461,10 +1461,10 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
     if (!agent) return fail(reply, 404, 'no such agent');
     try {
       const message = body.text.trim();
-      if (/^deploy release [0-9]{2} to workflow\.dev\.?$/i.test(message)) {
+      if (workflowMessage.test(message)) {
         // The normal message hooks already checked host, origin and any configured token.
         if (body.synthetic || req.headers[RELEASE_SCOPE_HEADER] !== undefined) {
-          return fail(reply, 403, 'Send the workflow.dev release request from the Conductor message box.');
+          return fail(reply, 403, 'Send the Workflow release request from the Conductor message box.');
         }
         return reply.send(await ownerMessage(db, agent.id, message, body.releaseRequestId,
           () => attested('inspect', agent.id, undefined, undefined, db),

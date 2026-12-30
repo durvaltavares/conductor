@@ -1494,15 +1494,20 @@ async function main(): Promise<void> {
       git(folder, 'tag', '-a', tag, '-m', 'approved 07', 'main');
       const revision = git(folder, 'commit-tree', 'main^{tree}', '-p', 'main', '-m', 'fixture 06');
       git(folder, 'tag', '-a', older, '-m', 'approved 06', revision);
+      for (const code of ['US', 'AU']) {
+        git(folder, 'tag', '-a', tag.replace('DEV', code), '-m', code + ' 07', 'main');
+        git(folder, 'tag', '-a', older.replace('DEV', code), '-m', code + ' 06', revision);
+      }
     }
     const fixtureCall = (...args: string[]) => execFileSync('/usr/bin/python3', ['-I', '-B', fixture, ...args],
       { encoding: 'utf8', stdio: 'pipe', timeout: 20_000 });
     fixtureCall('init', dir, commandRoot, dashboard);
     const setting = deploymentKey(commandProject);
     const absent = () => !Object.hasOwn(readSettings(), setting);
-    const ssh = mock.method(workflowSSH, 'run', async (args: string[], timeout: number) => {
+    const ssh = mock.method(workflowSSH, 'run', async (args: string[], timeout: number, entry?: string) => {
       if (!absent() || timeout !== DEFAULT_DEPLOY_MINUTES * 60000) throw Error('Unexpected Workflow settings or timeout');
-      return fixtureCall(dir, ...args);
+      return execFileSync('/usr/bin/python3', ['-I', '-B', fixture, dir, ...args],
+        { input: entry ?? '', encoding: 'utf8', stdio: 'pipe', timeout: 20_000 });
     });
     const generic = mock.method(environmentService, 'call', async () => { throw Error('Unexpected generic service'); });
     const destination = 'workflow.dev.rail-pod.com';
@@ -1695,6 +1700,41 @@ async function main(): Promise<void> {
       check('Interrupted deployment followed by verification only', settled && ops() === sequence + ',apply-06,verify-06,verify-06', ops());
       check('No saved or transient deployment settings across apply, repeat, reinstall, return and recovery',
         absent() && writes === 0 && ssh.mock.callCount() === 11);
+      let activeId = second.id;
+      for (const [region, host, workers] of [['au', 'workflow.au.rail-pod.com', 2], ['us', 'workflow.rail-pod.com', 4]] as const) {
+        db.prepare("UPDATE action_items SET status = 'closed' WHERE id = ?").run(activeId);
+        const action = addActionItem(db, group.id, { name: 'Deploy Workflow ' + region.toUpperCase() });
+        activeId = action.id;
+        assignActions(db, agent, { itemId: action.id });
+        nextAction(db, agent);
+        const message = 'Deploy release 07 to workflow.' + region;
+        const requestKey = keyOf();
+        const before = ops();
+        check(region + ' rejects another target and a consumed DEV message ID', (await ask(deploy)).status === 409 &&
+          (await ask(message, key)).status === 409 && ops() === before);
+        check(region + ' owner request accepted', (await ask(message, requestKey)).status === 200);
+        const received = delivered.length;
+        await ask(message, requestKey);
+        check(region + ' duplicate message delivered once', delivered.length === received && ops() === before);
+        writeFileSync(join(dir, 'wrong-region'), '');
+        const failed = await terminal(id, await submitRelease(id, 'command_deploy'));
+        rmSync(join(dir, 'wrong-region'));
+        const prefix = before + ',' + region + '-apply-07,' + region + '-verify-07';
+        check(region + ' refuses wrong-region verification and holds exactly one apply',
+          failed.state === 'failed' && failed.reservation?.phase === 'uncertain' && ops() === prefix, JSON.stringify(failed));
+        const verified = await account(failed.id, 'verify');
+        const result = await submitRelease(id, 'command_status', { id: failed.id, wait: true });
+        const evidence = result.report.join();
+        check(region + ' recovers by verifying the same host and receipt only', verified.status === 200 &&
+          verified.body.state === 'done' && String(result.state) === 'succeeded' && result.reservation?.settled === 'verified' &&
+          ops() === prefix + ',' + region + '-verify-07' && result.reservation?.destination === host &&
+          [host, 'tooling ' + modified, 'launcher current', 'backup ', 'restarts ' + (workers + 1),
+            workers + ' healthy workers', 'Node and Python', 'HTTPS and canary', tag.replace('DEV', region.toUpperCase())]
+            .every(value => evidence.includes(value)), JSON.stringify(result));
+        const duplicate = await ask(message, requestKey);
+        check(region + ' cannot consume an old receipt twice', (duplicate.body as {receipt: string}).receipt === result.id &&
+          !!(await requestTool(id, 'command_deploy')).isError && ops() === prefix + ',' + region + '-verify-07');
+      }
       check('Workflow never ran a generic deployment or verification', !existsSync(marker) && generic.mock.callCount() === 0);
     } finally {
       git(commandRoot, 'remote', 'set-url', 'origin', commandBare);

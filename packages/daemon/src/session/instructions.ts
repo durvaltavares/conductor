@@ -99,7 +99,7 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
   const env = savedEnvironment(db, id);
   const assigned = env && assignedScope(db, agent, env) && readyAction(db, id)?.status === 'active';
   const workflow = workflowRoute(db, id);
-  const deployment = workflow ? 'workflow.dev only via command_deploy when the user explicitly requests one eligible tag in Conductor. Follow command_status and report both revisions' : env ? `${env.host} only, Action #${env.actionNumber}, verified revisions only` :
+  const deployment = workflow ? 'workflow.dev, workflow.us or workflow.au only via command_deploy when the user explicitly requests one eligible tag in Conductor. Follow command_status and report both revisions' : env ? `${env.host} only, Action #${env.actionNumber}, verified revisions only` :
     config ? 'Configured project deployment and verification' : 'No deployment configured';
   const rules = db.prepare('SELECT tool_name, rule_content, behavior FROM session_rules WHERE project_id = ? ORDER BY tool_name, rule_content').all(project.id);
   const parts: Parts = {
