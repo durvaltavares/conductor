@@ -869,101 +869,106 @@ export function AgentScreen() {
           <button
             type="button"
             className="ui-crumb ag-crumb is-agent"
+            title={`${project?.name ?? agent.projectId} / ${label}`}
             onClick={() => openProject(agent.projectId)}
           >
             {project?.name ?? agent.projectId}
             <i>/</i>
             <b title={label !== agent.role ? `${label} · ${agent.role}` : undefined}>{label}</b>
           </button>
-          {(!agent.provider || agent.provider === 'claude' || agent.provider === 'codex') &&
-            <InstructionSync key={'sync-' + agent.id} agent={agent} project={project?.name ?? agent.projectId} data={sync} />}
-          <EditAgent key={agent.id} agent={agent} status={instructionStatus} />
-          <Dot status={shown} />
-          <Tag tone={key}>
-            {asleep && agent.resumeAt ? pausedPill(agent) : STATUS_WORD[shown]}
-            {elapsed && agent.status !== 'queued' && !(asleep && agent.resumeAt) ? ` · ${elapsed}` : ''}
-          </Tag>
-          {agent.blockMode && <Tag tone="need">{agent.blockMode}</Tag>}
-          {needsHere > 0 && (
-            <button
-              type="button"
-              className="ui-tag t-need atn-needs-btn"
-              aria-pressed={needsOpen}
-              title={needsOpen ? 'Close the needs you panel' : 'Answer it here, beside the transcript'}
-              onClick={() => setNeedsOpen(!needsOpen)}
-            >
-              needs you · {needsHere}
-            </button>
-          )}
-          {overBudget && (
-            <Tag tone="need">
-              <span title="A warning only: nothing stops it">over today's budget</span>
+          <div className="ag-header-settings">
+            {(!agent.provider || agent.provider === 'claude' || agent.provider === 'codex') &&
+              <InstructionSync key={'sync-' + agent.id} agent={agent} project={project?.name ?? agent.projectId} data={sync} />}
+            <EditAgent key={agent.id} agent={agent} status={instructionStatus} />
+          </div>
+          <div className="ag-header-tools" role="group" aria-label="Agent status and actions">
+            <Dot status={shown} />
+            <Tag tone={key}>
+              {asleep && agent.resumeAt ? pausedPill(agent) : STATUS_WORD[shown]}
+              {elapsed && agent.status !== 'queued' && !(asleep && agent.resumeAt) ? ` · ${elapsed}` : ''}
             </Tag>
-          )}
-          {/* Who made its model, as its tab and its navigator row show it (Amendment 208). */}
-          <SourceMark agent={agent} />
-          <span className="ag-model" title={agent.model}>
-            {agent.model.replace(/^claude-/, '')}
-          </span>
-          <ProviderBadge provider={agent.provider} />
+            {agent.blockMode && <Tag tone="need">{agent.blockMode}</Tag>}
+            {needsHere > 0 && (
+              <button
+                type="button"
+                className="ui-tag t-need atn-needs-btn"
+                aria-pressed={needsOpen}
+                title={needsOpen ? 'Close the needs you panel' : 'Answer it here, beside the transcript'}
+                onClick={() => setNeedsOpen(!needsOpen)}
+              >
+                needs you · {needsHere}
+              </button>
+            )}
+            {overBudget && (
+              <Tag tone="need">
+                <span title="A warning only: nothing stops it">over today's budget</span>
+              </Tag>
+            )}
+            {/* Who made its model, as its tab and its navigator row show it (Amendment 208). */}
+            <SourceMark agent={agent} />
+            <span className="ag-model" title={agent.model}>
+              {agent.model.replace(/^claude-/, '')}
+            </span>
+            <ProviderBadge provider={agent.provider} />
 
-          <div className="fl-panehead-r">
-            <button
-              type="button"
-              className="fl-btn is-ghost"
-              aria-pressed={details && !needsOpen}
-              title={details && !needsOpen ? 'Hide the details panel (i)' : 'Show the details panel (i)'}
-              onClick={toggleDetails}
-            >
-              {/* Names the panel, and the arrow says which way it will go. */}
-              {details && !needsOpen ? (
-                <>
-                  details <span aria-hidden="true">⇥</span>
-                </>
-              ) : (
-                <>
-                  <span aria-hidden="true">⇤</span> details
-                </>
-              )}
-            </button>
-            {/*
-             * While terminate or remove is armed, the header is the decision: its confirm
-             * needs the room, and these can wait (Amendment 89).
-             */}
-            {ask === null && rerunAsk === null && <ReadAllButton agentId={agent.id} tick={unticked} />}
-            {ask === null && rerunAsk === null && replies.length > 0 && (
+            <div className="fl-panehead-r">
               <button
                 type="button"
                 className="fl-btn is-ghost"
-                title={anyOpen ? 'Fold your messages and every reply you have read to one line, and every turn to its latest step' : 'Unfold every reply, and every step'}
-                onClick={() => {
-                  updateFoldState((s) =>
-                    anyOpen ? foldEvery(s, agent.id, foldable, byDefault) : unfoldEvery(s, agent.id, byDefault),
-                  );
-                  updateActivityOpen((f) => (anyOpen ? unfoldAll(f, agent.id) : foldAll(f, agent.id, agentTurns)));
-                }}
+                aria-pressed={details && !needsOpen}
+                title={details && !needsOpen ? 'Hide the details panel (i)' : 'Show the details panel (i)'}
+                onClick={toggleDetails}
               >
-                <Chevron open={anyOpen} />
-                {anyOpen ? 'fold all' : 'unfold all'}
+                {/* Names the panel, and the arrow says which way it will go. */}
+                {details && !needsOpen ? (
+                  <>
+                    details <span aria-hidden="true">⇥</span>
+                  </>
+                ) : (
+                  <>
+                    <span aria-hidden="true">⇤</span> details
+                  </>
+                )}
               </button>
-            )}
-            {ask === null && rerunAsk === null && (
-              <>
-                <button type="button" className="fl-btn is-ghost" onClick={exportTranscript}>
-                  ⤓ export
-                </button>
+              {/*
+               * While terminate or remove is armed, the header is the decision: its confirm
+               * needs the room, and these can wait (Amendment 89).
+               */}
+              {ask === null && rerunAsk === null && <ReadAllButton agentId={agent.id} tick={unticked} />}
+              {ask === null && rerunAsk === null && replies.length > 0 && (
                 <button
                   type="button"
-                  className="fl-btn is-danger"
-                  disabled={control.busy || ENDED.has(agent.status) || agent.status === 'paused'}
-                  onClick={() => void control.run('Interrupting', () => interruptAgent(agent.id))}
+                  className="fl-btn is-ghost"
+                  title={anyOpen ? 'Fold your messages and every reply you have read to one line, and every turn to its latest step' : 'Unfold every reply, and every step'}
+                  onClick={() => {
+                    updateFoldState((s) =>
+                      anyOpen ? foldEvery(s, agent.id, foldable, byDefault) : unfoldEvery(s, agent.id, byDefault),
+                    );
+                    updateActivityOpen((f) => (anyOpen ? unfoldAll(f, agent.id) : foldAll(f, agent.id, agentTurns)));
+                  }}
                 >
-                  ⎋ {control.busy ? 'working…' : 'interrupt'}
+                  <Chevron open={anyOpen} />
+                  {anyOpen ? 'fold all' : 'unfold all'}
                 </button>
-              </>
-            )}
-            <RerunControl agent={agent} events={events} cmd={control} hidden={ask !== null} onAsk={setRerunAsk} />
-            {rerunAsk === null && <StopControls agent={agent} events={events} cmd={control} onAsk={setAsk} />}
+              )}
+              {ask === null && rerunAsk === null && (
+                <>
+                  <button type="button" className="fl-btn is-ghost" onClick={exportTranscript}>
+                    ⤓ export
+                  </button>
+                  <button
+                    type="button"
+                    className="fl-btn is-danger"
+                    disabled={control.busy || ENDED.has(agent.status) || agent.status === 'paused'}
+                    onClick={() => void control.run('Interrupting', () => interruptAgent(agent.id))}
+                  >
+                    ⎋ {control.busy ? 'working…' : 'interrupt'}
+                  </button>
+                </>
+              )}
+              <RerunControl agent={agent} events={events} cmd={control} hidden={ask !== null} onAsk={setRerunAsk} />
+              {rerunAsk === null && <StopControls agent={agent} events={events} cmd={control} onAsk={setAsk} />}
+            </div>
           </div>
         </div>
 
