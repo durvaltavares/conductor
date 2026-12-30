@@ -162,7 +162,7 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
     const e = direct.eligibility;
     return fail(`${e.agentName} (${e.agentId}) · ${e.projectName} (${e.projectId}) · ${e.jobId} · ${e.target ?? 'no target'} · ${e.revision ?? 'no revision'} · permission: ${DEPLOY_SOURCES[e.source]}. ${e.reasons.join(' ')}`);
   }
-  if (workflow && !direct?.prepared?.environment) return fail('A verified workflow.dev request is required.');
+  if (workflow && !direct?.prepared?.environment) return fail('A verified Workflow request is required.');
   const denied = spec || direct?.prepared?.environment ? null : releasePermitted(agent, requested.command, requested.cleanupAfter, pushes);
   if (denied) return fail(denied);
   const current = nextAction(db, agentId, undefined, false);
@@ -446,7 +446,7 @@ export async function verifyWorkflow(db: Db, agentId: string, run: CommandRun): 
     validateAction(db, row);
     if (eligibility.reasons.length || eligibility.source !== 'environment' ||
         readCommand(db, agentId, run.id)?.reservation?.phase !== r.phase) return fail('Workflow scope changed.');
-    run.current = 'Verifying the interrupted workflow.dev run';
+    run.current = 'Verifying the interrupted run on ' + scope.host;
     run.state = 'running';
     r.phase = 'verifying';
     update(db, row, run);

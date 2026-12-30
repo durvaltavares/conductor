@@ -117,7 +117,7 @@ export async function revisionProblems(project: Project, scope: EnvironmentGrant
       const read = (args: string[]) => git(r.directory, args, { timeoutMs: 3000, env: { GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' } });
       const ref = tags ? r.branch : 'refs/heads/' + r.branch;
       return (await read(['rev-parse', '--show-toplevel'])).trim() === r.directory &&
-        (!tags || (/^refs\/tags\/WF-DEV-\d{8}-RELEASE-\d{2}$/.test(ref) && (await read(['cat-file', '-t', ref])).trim() === 'tag')) &&
+        (!tags || (/^refs\/tags\/WF-(DEV|US|AU)-\d{8}-RELEASE-\d{2}$/.test(ref) && (await read(['cat-file', '-t', ref])).trim() === 'tag')) &&
         (await read(['rev-parse', '--verify', ref + '^{commit}'])).trim() === r.revision;
     })().catch(() => false);
     if (!ok) problems.push('Repository or branch revision does not match the approved commit for ' + r.directory + '.');

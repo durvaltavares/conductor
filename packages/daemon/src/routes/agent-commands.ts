@@ -35,7 +35,7 @@ export default async function agentCommandRoutes(app: FastifyInstance): Promise<
     const { jobId, scope } = req.body ?? {};
     const agent = getAgent(db, agentId);
     if (!agent || agent.jobId !== jobId) return reply.code(409).send({ error: 'The selected agent or job changed.' });
-    if (scope !== null && workflowRoute(db, agentId)) return reply.code(409).send({ error: 'workflow.dev requires the agent deployment permission and an explicit user message in Conductor.' });
+    if (scope !== null && workflowRoute(db, agentId)) return reply.code(409).send({ error: 'Workflow requires the agent deployment permission and an explicit user message in Conductor.' });
     if (scope === null) {
       db.prepare('DELETE FROM environment_grants WHERE agent_id = ?').run(agentId);
     } else {
