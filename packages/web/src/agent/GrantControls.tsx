@@ -31,7 +31,7 @@ export function GrantControls(p: Props) {
     return (
       <button key={label} type="button" className={p.pill + (on ? ' is-on' : '')}
         aria-pressed={on} title={hint} aria-description={hint}
-        aria-disabled={!click} disabled={p.busy} onClick={click}>{label}</button>
+        aria-disabled={!click || p.busy} disabled={p.busy} onClick={click}>{label}</button>
     );
   }
   return (
@@ -51,7 +51,7 @@ export function GrantControls(p: Props) {
           p.restriction ? undefined : () => p.toggleRelease(key), p.release?.[key] === true))}
       <span className="ui-grant-note">
         {p.release?.project ? 'All eligible project branches only on explicit request.' : 'This job only.'}
-        {' '}Enable all leaves production deployment and project-wide access unchanged. When Done runs separately.
+        {' '}Enable all leaves production deployment and project-wide access unchanged. When Done runs separately. A lead waits for its helpers before releasing.
       </span>
       {p.status ? <details className="ag-effective">
         <summary>Effective now · {p.status.agentId} · {p.status.jobId}</summary>

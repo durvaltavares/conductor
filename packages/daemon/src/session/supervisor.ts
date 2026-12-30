@@ -2429,7 +2429,8 @@ export class Supervisor implements AgentControl {
       inputTokens: 0,
       outputTokens: 0,
       dependsOn: [],
-      autonomy,
+      // Helpers share development tools. Their lead alone owns release and finish choices.
+      autonomy: { ...autonomy, release: undefined, whenDone: undefined },
       brief: chosen ? pipelineHelperBrief(orch.role, chosen.id, chosen.brief, task) : helperBrief(orch.role, task),
       parentId: orch.id,
       // A helper is more of its orchestrator, so it runs as the same persona (Amendment 68); started

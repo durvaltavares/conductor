@@ -16,14 +16,15 @@ import { releaseRestriction, workspaceNetwork } from './guardrails.js';
 import { useAgentLabel } from './label.js';
 
 export function EditAgent({ agent, status }: { agent: Agent; status?: import('@conductor/shared').InstructionStatus }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<'edit' | 'guardrails' | null>(null);
   return <>
-    <button type="button" className="ag-pill" aria-haspopup="dialog" onClick={() => setOpen(true)}>Edit Agent</button>
-    {open && <Editor agent={agent} status={status} close={() => setOpen(false)} />}
+    <button type="button" className="ag-pill" aria-haspopup="dialog" onClick={() => setOpen('edit')}>Edit Agent</button>
+    <button type="button" className="ag-pill" aria-haspopup="dialog" onClick={() => setOpen('guardrails')}>GUARDRAILS</button>
+    {open && <Editor agent={agent} status={status} guardrails={open === 'guardrails'} close={() => setOpen(null)} />}
   </>;
 }
 
-function Editor({ agent, close, status }: { agent: Agent; status?: import('@conductor/shared').InstructionStatus; close: () => void }) {
+function Editor({ agent, close, status, guardrails }: { guardrails: boolean; agent: Agent; status?: import('@conductor/shared').InstructionStatus; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const label = useAgentLabel(agent);
   const [saved, setSaved] = useState<AgentEditSnapshot>();
@@ -67,6 +68,11 @@ function Editor({ agent, close, status }: { agent: Agent; status?: import('@cond
     return () => { active = false; };
   }, [path, agent.jobId, reload]);
 
+  const loaded = !!saved;
+  useEffect(() => {
+    if (guardrails && loaded) dialog.current?.querySelector('#ag-edit-guardrails')?.scrollIntoView({ block: 'start' });
+  }, [guardrails, loaded]);
+
   async function save() {
     if (!draft || !saved || saving || busy) return;
     setSaving(true);
@@ -104,9 +110,8 @@ function Editor({ agent, close, status }: { agent: Agent; status?: import('@cond
       if (readingAgent(next.role.trim(), next.persona, personas) || (codex && next.autonomy.mode === 'plan')) {
         next.autonomy = readingAutonomy(next.autonomy, provider);
       } else {
-        // A job may have gained a sibling since a release grant was saved.
+        // Keep saved selections when ownership or tool availability changes.
         const policy = { ...next.autonomy };
-        if (!base.exclusive || policy.mode === 'plan' || WRITE_TOOLS.every((t) => policy.disallowedTools.includes(t))) delete policy.release;
         if (!workspaceNetwork(policy.mode)) delete policy.allowNetwork;
         next.autonomy = policy;
       }
@@ -175,8 +180,9 @@ function Editor({ agent, close, status }: { agent: Agent; status?: import('@cond
         {!claude ? <p>Only Claude can preload skills.</p> : value.skills !== null &&
           <button type="button" className="ag-pill" onClick={() => update({ skills: null })}>Use inherited skills</button>}
       </fieldset>
-      <fieldset disabled={saving || readingRole || base.readOnly}>
-        <legend>Guardrails</legend>
+      <fieldset id="ag-edit-guardrails" disabled={saving || readingRole || base.readOnly}>
+        <legend>GUARDRAILS</legend>
+        {(readingRole || base.readOnly) && <p>Guardrails are locked for this read-only agent.</p>}
         <label>Interaction mode<select ref={mode} value={a.mode} onChange={(e) => {
           const next = e.target.value as Autonomy['mode'];
           change({ mode: next });
@@ -220,7 +226,7 @@ function Editor({ agent, close, status }: { agent: Agent; status?: import('@cond
     <header><h2 id="ag-edit-title">Edit Agent</h2><span>{label} · {provider} · {agent.jobId}</span></header>
     {saved && draft ? form(saved, draft) : !error && <p>Loading settings…</p>}
     <footer>
-      {busy && <p>Save after this turn or pending request finishes. Your draft stays here.</p>}
+      {busy && <p>For live permission changes use Reply → agent → GUARDRAILS. Other changes can be saved after the turn finishes.</p>}
       {pinned && <p>Read-only. Saving removes incompatible grants{saved?.environmentGrant ? ', including the environment grant,' : ''} and automatic steps. Writing requires a new agent.</p>}
       {saved?.readOnly && !pinned && <p role="alert">Launch a new agent to enable writing.</p>}
       {error && <p role="alert">{error} <button className="ag-pill" type="button" onClick={() => setReload(reload + 1)}>Reload saved settings</button></p>}

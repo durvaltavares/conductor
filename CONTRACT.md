@@ -223,6 +223,33 @@ old numbers.*
 - Agent, Project, Actions and Needs You link to the same report. Action closure and release
   success are independent. See [acceptance and rollback](docs/checks/one-request-project-releases.md).
 
+### Global operating principles and release authority
+
+The default operating principles are editable under Settings → Agent Instructions.
+Each launch and resume resolves the current principles, role, tool set and permissions.
+A changed policy invalidates instruction delivery, without replacing the session,
+conversation, stack, assignments or the user's saved choices. Current grants govern
+new operations. A grant by itself never initiates an operation.
+
+Agents interpret natural language and supply structured steps, scope, exclusions and
+optional registered project names. Conductor authenticates the caller and binds the plan
+to the stored user instruction. Preview uses the same permission and repository checks
+as execution. A preview issues no receipt and authorizes no changes. An explicit exclusion
+also suppresses that automatic step for the corresponding instruction only.
+
+Commit, push, merge, deployment, cleanup and project-wide coordination are separate
+permissions. Commit with push alone publishes the verified job ref. Merge with push
+publishes the integration target. Neither operation implies deployment. A project-wide
+grant covers eligible jobs within that project. It cannot grant rights in another repository.
+
+The worktree owner is the sole lead together with its direct helpers. Helpers can
+contribute verified edits. Only the lead may initiate a release. A release can wait
+for helpers outside the project lock and revalidate the worktree before execution.
+Independent leads sharing a worktree remain ambiguous. Named projects run under their
+own eligible leads with independent checks, locks, receipts and outcomes. A coordinator
+can follow only its own delegated receipts. Recovery reuses verified progress and never
+replays an uncertain deployment.
+
 ### Amendment 253 — **The standard grant is the deployment permission; the check lists every unmet condition**
 
 Action #38: *"Allow the current assignee to use the standard 'Allow Production Deployments by Agents' permission when

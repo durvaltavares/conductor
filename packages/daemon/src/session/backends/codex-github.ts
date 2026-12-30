@@ -92,7 +92,7 @@ export async function serveCodexGithub(db: Db, scope: RunnerScope) {
   const remote = await githubRemote((await git(project.path, ['remote', 'get-url', 'origin'], gitOptions)).trim());
   const { branch } = job;
   const { path: projectPath, defaultBranch } = project;
-  const canWrite = scope.autonomy.mode !== 'plan' && job.isolation === 'worktree' && branch !== defaultBranch;
+  const canWrite = !getAgent(db, scope.agentId)?.parentId && scope.autonomy.mode !== 'plan' && job.isolation === 'worktree' && branch !== defaultBranch;
   const tools = canWrite ? [...reads, ...writes] : reads;
   const controller = new AbortController();
   const ghEnvs = new Map<string, Promise<NodeJS.ProcessEnv>>();
@@ -114,7 +114,7 @@ export async function serveCodexGithub(db: Db, scope: RunnerScope) {
     signal.throwIfAborted();
     const agent = getAgent(db, scope.agentId);
     if (!agent || agent.jobId !== scope.jobId || agent.projectId !== scope.projectId || !agent.autonomy.allowGithub ||
-        write && (agent.editReadOnly || agent.autonomy.mode === 'plan' ||
+        write && (agent.parentId || agent.editReadOnly || agent.autonomy.mode === 'plan' ||
           readingAgent(agent.role, getAgentPersona(db, agent.id).persona, personasFrom(readSettings()[PERSONAS_KEY] ?? null)))) {
       throw new Error('GitHub access is disabled for this agent.');
     }

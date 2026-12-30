@@ -45,6 +45,9 @@ export type ReleaseScope = 'job' | 'project';
 export interface ScopedRelease {
   scope: ReleaseScope;
   steps: ReleaseStep[];
+  exclude?: ReleaseStep[];
+  /** Set only by the daemon for a named project request. */
+  coordinator?: { agentId: string; sequence: number; project: string; ownerSequence: number };
 }
 export interface CommandPlan {
   request?: ScopedRelease;
@@ -130,8 +133,23 @@ export function deployOutcome(run: Pick<CommandRun, 'state' | 'deployStarted' | 
   return run.plan.command === 'deploy' || run.plan.command.endsWith('-deploy') ? 'Nothing was deployed: it stopped before the deployment ran.' : null;
 }
 
+export const PRINCIPLES_KEY = 'conductor.operatingPrinciples';
+export const DEFAULT_PRINCIPLES = `The user determines permissions and acceptable risk. Honor current grants and never ask again for a permission already granted.
+Accept natural language. Respect explicit exclusions and never reintroduce procedures or restrictions the user rejected.
+Preserve existing functionality, permissions, conversations and user decisions across sessions and upgrades. Never silently remove, hide or disable capabilities.
+Resolve routine technical problems autonomously. Ask only for a genuine decision, missing authorization or an unresolved blocker.
+Continue unfinished work from verified results. Check interrupted operations before retrying and never duplicate completed work.`;
+
+/** A job has one owner when every other member is a helper of that lead. */
+export function releaseLead<T extends { id: string; parentId?: string | null }>(members: readonly T[]): T | undefined {
+  const lead = members.find(a => !a.parentId);
+  return lead && members.every(a => a === lead || a.parentId === lead.id) ? lead : undefined;
+}
+
 export const COMMAND_GUIDANCE_KEY = 'conductor.agentCommandGuidance';
-export const COMMAND_SAFETY = 'For an explicit release use command_finalize once with steps containing exactly the requested commit, merge, push, deploy and cleanup operations. Use scope job for my branch (default), project only for an explicit all branches instruction. Preview with preview=true if useful. Never infer push from merge or deployment. For a standalone deploy or cleanup use command_deploy, command_safe_cleanup and command_preview_cleanup tools. They run at once under the permissions the user gave you, with no approval to wait for, and return the result; if a result says running, follow it with command_status and wait. A missing permission is a hard denial: name it and stop. Request only the steps the user asked for; a preview grants nothing. Never use shell or Git tools to bypass these tools or to delete branches or worktrees.';
+export const RELEASE_GUIDANCE = 'Interpret the user’s intent in context, including exclusions, project names and file scope. Never treat a question or quoted example as authorization. For an explicit release use command_finalize once with steps containing exactly the requested commit, merge, push, deploy and cleanup operations. Use scope job for my branch (default), project only when asked to coordinate across branches. For multiple explicitly named repositories pass their names together in projects and report each result. Commit with push and no merge publishes the owned job branch. Push alone publishes the integration target. Omit excluded steps and list excluded automatic steps in exclude. Helpers leave releases to their lead. Preview with preview=true if useful. Never infer push from merge or deployment. For a standalone deploy or cleanup without exclusions use command_deploy, command_safe_cleanup and command_preview_cleanup tools. They run at once under the permissions the user gave you, with no approval to wait for, and return the result; if a result says running, follow it with command_status and wait. A missing permission is a hard denial: name it and stop. Request only the steps the user asked for; a preview grants nothing. Never use shell or Git tools to bypass these tools or to delete branches or worktrees.';
+export const commandInstructions = (principles = DEFAULT_PRINCIPLES) => [principles, RELEASE_GUIDANCE].join('\n\n');
+export const COMMAND_SAFETY = commandInstructions();
 export const DEFAULT_COMMAND_GUIDANCE = 'Check Preview cleanup and review the target, skipped branches and final report before taking any further action.';
 export const deploymentKey = (projectId: string) => `conductor.deployment.${projectId}`;
 

@@ -8,6 +8,9 @@ import { COMMAND_LABELS, DEFAULT_DEPLOY_MINUTES, type CommandPlan } from '@condu
 export function CommandScope({ plan }: { plan: CommandPlan }) {
   return <>
     <div>{plan.request ? (plan.request.scope === 'project' ? 'Project' : 'Own job') + ' · ' + plan.request.steps.join(' → ') : COMMAND_LABELS[plan.command]} · target <code>{plan.target}</code> at <code>{plan.targetHead || 'unavailable'}</code></div>
+    {plan.request?.exclude?.length ? <div>Excluded this time · {plan.request.exclude.join(', ')}</div> : null}
+    {plan.request?.steps.includes('commit') && plan.request.steps.includes('push') && !plan.request.steps.includes('merge') &&
+      <div>Publish the eligible job branches to origin. The integration target stays unchanged.</div>}
     {plan.source && <div>Job branch <code>{plan.source.name}</code> at <code>{plan.source.head}</code></div>}
     {plan.destination && <div>Deployment destination {plan.destination} · deploy limit {plan.deployTimeoutMinutes ?? DEFAULT_DEPLOY_MINUTES} min</div>}
     {plan.cleanupAfter && <div>Preview and safely clean up this worktree after all requested release steps succeed.</div>}
