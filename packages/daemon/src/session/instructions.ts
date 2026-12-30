@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import {
-  BUILT_IN_PERSONAS, COMMAND_GUIDANCE_KEY, COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE, PERSONAS_KEY,
+  BUILT_IN_PERSONAS, commandInstructions, DEFAULT_PRINCIPLES, PRINCIPLES_KEY, releaseLead, COMMAND_GUIDANCE_KEY, COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE, PERSONAS_KEY,
   SEND_BACKS_MAX, WRITE_TOOLS, branchTargetKey, commandDeployment, deploymentKey, helperReads,
   jobWhenDone, personaFor, personasFrom, readingAgent, renamedPersona, stepsOn, supportsAgentRelease,
   waitersOf, type InstructionStatus,
@@ -39,7 +39,7 @@ export function currentPersona(p: AgentPersona): AgentPersona {
 type Capability = InstructionStatus['capabilities'][string];
 type Parts = Record<string, string>;
 const digest = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex');
-const policy = [BUILD.version, BUILD.commit, COMMAND_SAFETY, TURN_OUTCOME_INSTRUCTIONS, 'sync-v1'];
+const policy = [BUILD.version, BUILD.commit, COMMAND_SAFETY, TURN_OUTCOME_INSTRUCTIONS, 'sync-v2'];
 // Runtime observations are scoped to one daemon and one attempt. Never reuse them after restart.
 interface LiveTools {
   revision: string;
@@ -75,13 +75,15 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
   const defaultArchitect = persona.persona === 'architect' && persona.systemPrompt === personaFor(BUILT_IN_PERSONAS, 'architect')?.systemPrompt;
   const personaPrompt = pipeline && defaultArchitect ? null : persona.systemPrompt;
   const whenDone = job.isolation === 'worktree' ? stepsOn(jobWhenDone(members)) : [];
+  const principles = settings[PRINCIPLES_KEY]?.trim() || DEFAULT_PRINCIPLES;
+  const owns = releaseLead(members)?.id === id;
   const guidance = settings[COMMAND_GUIDANCE_KEY]?.trim().slice(0, 2000) || DEFAULT_COMMAND_GUIDANCE;
   const extraDirs = projectDirs(db, project.id).filter(d => d !== job.worktreePath && existsSync(d));
   const helpers = !pipeline && helperCap > 0 && orchestratorSection(agent.role, helperCap, getHelperModel(db, id));
   const changedBrief = db.prepare('SELECT brief FROM stack_members s JOIN agents a ON a.id=s.agent_id WHERE s.agent_id=? AND s.brief_changed=1').get(id);
   const brief = changedBrief && (changedBrief.brief || 'The earlier stack brief was cleared.');
   const systemPrompt = [
-    pipeline, COMMAND_SAFETY, `Command guidance within those rules: ${guidance}`,
+    pipeline, commandInstructions(principles), `Command guidance within those rules: ${guidance}`,
     local.roleEdited && `Your role is ${agent.role}.`,
     personaPrompt && (pipeline ? `Apply the following persona guidance where it supports the orchestration instructions above.\n\n${personaPrompt}` : personaPrompt),
     resuming && helpers,
@@ -101,13 +103,13 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
     config ? 'Configured project deployment and verification' : 'No deployment configured';
   const rules = db.prepare('SELECT tool_name, rule_content, behavior FROM session_rules WHERE project_id = ? ORDER BY tool_name, rule_content').all(project.id);
   const parts: Parts = {
-    'Conductor rules': digest(policy),
+    'Conductor rules': digest([policy, principles]),
     'project guidance': digest([project.id, job.id, id, guidance, rules, extraDirs, job.isolation, job.branch,
       project.defaultBranch, settings[branchTargetKey(project.id)], project.testCommand]),
     'role and persona': digest([agent.role, local.roleEdited, persona, limits, readOnly, brief]),
     'tools and helpers': digest([provider, agent.model, helperCap, agent.parentId, helpers, pipeline, handOff, roles]),
     guardrails: digest([a.mode, [...a.allowedTools].sort(), [...deny].sort(), !!a.allowGithub, !!a.allowNetwork,
-      a.release?.commit === true, a.release?.project === true, releaseReview(db, agent), !!a.release?.finalize, !!a.release?.deploy, !!a.release?.cleanup, members.length === 1]),
+      a.release?.commit === true, a.release?.project === true, releaseReview(db, agent), !!a.release?.finalize, !!a.release?.deploy, !!a.release?.cleanup, owns]),
     deployment: digest([config, env, assigned, ...(workflow ? [workflow] : [])]),
     'When Done': digest(whenDone),
   };
@@ -147,7 +149,7 @@ export function resolveInstructions(db: Db, id: string, resuming = true) {
   native('network', 'shell network', codex ? a.mode !== 'bypassPermissions' && (a.mode === 'plan' || !a.allowNetwork) : limits?.network === false, !codex);
   if (supported) native('MCP', 'Conductor', deny.has('mcp__conductor') || deny.has('mcp__*') || deny.has('mcp__conductor__*'));
   else add('MCP', 'Conductor', 'unsupported', 'In-process tools only.');
-  const exclusive = job.isolation === 'worktree' && members.length === 1 && !agent.parentId;
+  const exclusive = job.isolation === 'worktree' && owns && !agent.parentId;
   const ownership = exclusive ? 'Verified clean owned worktree and idle integration target.' : 'An exclusive job worktree is required.';
   if (codex) add('GitHub tools', 'github_commit', a.allowGithub ? 'conditional' : 'denied',
     'Requires a GitHub connection and a writable job branch for changes.', '', !!a.allowGithub && active?.github !== false);

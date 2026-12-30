@@ -11,8 +11,8 @@
 
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { releaseReview } from '../session/agent-commands.js';
-import { PERSONAS_KEY, personasFrom, readingAgent, readingAutonomy, RELEASE_PERMISSIONS, supportsAgentRelease, WHEN_DONE_STEPS, WRITE_TOOLS, type AgentEdit, type AgentEditSnapshot } from '@conductor/shared';
+import { reconcileGrants, releaseReview } from '../session/agent-commands.js';
+import { releaseLead, PERSONAS_KEY, personasFrom, readingAgent, readingAutonomy, RELEASE_PERMISSIONS, supportsAgentRelease, WHEN_DONE_STEPS, WRITE_TOOLS, type AgentEdit, type AgentEditSnapshot } from '@conductor/shared';
 import { identifyLegacyStacks, parseLink, SETUPS, stackPlans, validateStack, type Stack } from '../session/stack-sync.js';
 import type { StackSelection } from '@conductor/shared';
 import { patchSettings, readSettings } from '../settings.js';
@@ -1250,7 +1250,8 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
     const launch = getAgentPersona(db, agent.id);
     const base = currentPersona(launch);
     const { instructions, skills } = localInstructions(db, agent.id);
-    const members = agentsForJob(db, job.id).map(a => {
+    const agents = agentsForJob(db, job.id);
+    const members = agents.map(a => {
       // A sibling renamed earlier in this same batch is the only allowed difference.
       const prior = applied?.get(a.id);
       return [a.id, prior?.to === a.role ? prior.from : a.role];
@@ -1266,7 +1267,7 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
       inherited: { instructions: base.systemPrompt ?? '', skills: base.skills ?? [] },
       readOnly: !!agent.editReadOnly || readingAgent(agent.role, launch.persona, personasFrom(personas)) ||
         (agent.provider === 'codex' && agent.autonomy.mode === 'plan'),
-      exclusive: job.isolation === 'worktree' && !agent.parentId && members.length === 1,
+      exclusive: job.isolation === 'worktree' && releaseLead(agents)?.id === agent.id,
       worktree: job.isolation === 'worktree',
       test: !!getProject(db, agent.projectId)?.testCommand?.trim(),
       environmentGrant: !!grant,
@@ -1342,7 +1343,7 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
       if (a.mode === 'plan' && !caps?.planMode && provider !== 'codex' && agent.autonomy.mode !== 'plan') throw new Error('Plan mode is unavailable.');
       if (a.allowGithub && !caps?.githubTools) throw new Error('GitHub tools are unavailable.');
       if (a.allowNetwork && ['plan', 'bypassPermissions'].includes(a.mode)) throw new Error('Shell network is a workspace setting.');
-      if (a.release && Object.keys(a.release).length && (!before.exclusive || !supportsAgentRelease(provider) ||
+      if (a.release && Object.keys(a.release).length && !isDeepStrictEqual(a.release, agent.autonomy.release) && (!before.exclusive || !supportsAgentRelease(provider) ||
           a.mode === 'plan' || WRITE_TOOLS.every((t) => a.disallowedTools.includes(t)))) throw new Error('Release grants require a writing agent in its own worktree.');
       if (a.whenDone && Object.keys(a.whenDone).length && (!before.worktree || (a.whenDone.test && !before.test))) {
         throw new Error('When Done needs a worktree. Test also needs a project test command.');
@@ -1377,6 +1378,7 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
         v.name.trim() || null, v.role.trim(), v.model.trim(), JSON.stringify(autonomy), persona.persona, persona.systemPrompt,
         persona.skills ? JSON.stringify(persona.skills) : null, v.instructions, v.skills ? JSON.stringify(v.skills) : null,
         v.role.trim(), readOnly ? 1 : 0, id, body.jobId);
+      reconcileGrants(db, fresh, { ...fresh, autonomy });
       if (readOnly) db.prepare('DELETE FROM environment_grants WHERE agent_id = ?').run(id);
       stack?.record();
       return getAgent(db, id)!;
@@ -1719,6 +1721,7 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
     const appliesTo = await sup.setAutonomy(agent.id, next);
     const saved = getAgent(db, agent.id);
     if (!saved || saved.jobId !== agent.jobId) return fail(reply, 409, 'agent or job changed');
+    reconcileGrants(db, agent, saved);
     return reply.send({ agentId: saved.id, jobId: saved.jobId, autonomy: saved.autonomy, appliesTo } satisfies SetAutonomyResponse);
   });
 

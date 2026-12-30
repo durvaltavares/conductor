@@ -59,12 +59,13 @@ import {
 import { queueWhenDone, restoreFolder, scheduleMessage, sendMessage, sentText, setAutonomy, setModel, useCommand, type Notice } from './endpoints.js';
 import { LaterRow, RepeatRow, ScheduledList, whenDoneLabel, whenDoneRefusal } from './scheduled.js';
 import { DeployAccess } from './DeployAccess.js';
+import { releaseLead } from '@conductor/shared';
 import { GrantControls } from './GrantControls.js';
 import { releaseRestriction, workspaceNetwork, enableAllPatch, everyGuardrailOn, type GuardrailsOffered } from './guardrails.js';
 import { saveRecurringMessage } from '../fleet/endpoints.js';
 import { fmtWhen } from '../lib/when.js';
 import { agentPairWords } from '../shell/spend.js';
-import { ENTER_AGENTS_KEY, ENTER_KEY, SETTINGS_KEY, WORKING_SAYS, agentEnterSends, enterAction, appliesSays, dollarsLine, overSays, settingsShown, settingsSummary, parseEnterChoices, setEnterChoice, settingsToggled, tokensLine } from './settingsfold.js';
+import { ENTER_AGENTS_KEY, ENTER_KEY, agentSettingsKey, WORKING_SAYS, agentEnterSends, enterAction, appliesSays, dollarsLine, overSays, settingsShown, settingsSummary, parseEnterChoices, setEnterChoice, settingsToggled, tokensLine } from './settingsfold.js';
 
 interface PillDef {
   id: string;
@@ -592,7 +593,7 @@ export function Composer({ agent, status }: { agent: Agent; status?: import('@co
   const siblings = useAgents(agent.jobId);
   const restriction = releaseRestriction(Boolean(agent.parentId),
     reader || autonomy.mode === 'plan' || WRITE_TOOLS.every((t) => autonomy.disallowedTools.includes(t)),
-    ownsFolder && siblings.length === 1);
+    ownsFolder && releaseLead(siblings)?.id === agent.id);
   // Amendment 249: what "enable all" turns on here.
   const offered: GuardrailsOffered = {
     github: codex && caps.githubTools === true,
@@ -619,7 +620,8 @@ export function Composer({ agent, status }: { agent: Agent; status?: import('@co
   const notice: Notice | null =
     send.notice ?? policy.notice ?? (budgetWhy ? { tone: 'warn', text: budgetWhy } : null);
 
-  // Folded or open, for every agent (Amendment 96). Folded keeps one line of what's set.
+  // Folding applies only to the agent on this tab.
+  const SETTINGS_KEY = agentSettingsKey(agent.id);
   const open = settingsShown(useSetting(SETTINGS_KEY));
   // What ⏎ does in the box (Amendment 203): sends unless you ticked ⏎ new line, on this agent
   // (Amendment 220); one you haven't ticked or unticked does what the one setting from before says.
@@ -736,6 +738,7 @@ export function Composer({ agent, status }: { agent: Agent; status?: import('@co
           >
             ✓ enable all
           </button>
+          {!claude && !codex && <span className="ui-grant-note">This provider has no Conductor release tools.</span>}
           {!codex && PILLS.map((p) => {
             const on = p.on(autonomy);
             /*

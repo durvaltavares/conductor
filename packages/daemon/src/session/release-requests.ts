@@ -1,18 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { RELEASE_STEPS, type ScopedRelease, type ReleaseStep, COMMAND_LABELS, DEFAULT_DEPLOY_MINUTES, DEPLOY_SOURCES, supportsAgentRelease, type AgentCommand, type Alert, type CommandRun, type ReleaseTool } from '@conductor/shared';
+import { releaseLead, RELEASE_STEPS, type ScopedRelease, type ReleaseStep, COMMAND_LABELS, DEFAULT_DEPLOY_MINUTES, DEPLOY_SOURCES, supportsAgentRelease, type AgentCommand, type Alert, type CommandRun, type ReleaseTool } from '@conductor/shared';
 import type { Db } from '../db/index.js';
 import { eventLog } from '../eventlog.js';
 import { hub } from '../hub.js';
 import { BranchError } from '../workspace/branches.js';
 import { bindWorkflow, intent, managed } from './workflow.js';
-import { attested } from './environment.js';
+import { attested, savedEnvironment } from './environment.js';
 import { reserveProjectCommand } from './command-lock.js';
 import { getActionGroup, getActionItem, nextAction } from './actions.js';
 import { capabilityDenial, inspectDeploy, prepareAgentCommand, readCommand, releasePermitted, requestedSteps, saveCommand, startAgentCommand, type PreparedCommand } from './agent-commands.js';
 import { alertsChanged } from './alerts.js';
 import { projectCommand } from './command-lock.js';
 import { hasQueuedFinish } from './finish.js';
-import { getAgent, getJob, getProject, jobsForProject } from './store.js';
+import { agentsForJob, listProjects, getAgent, getJob, getProject, jobsForProject } from './store.js';
 
 /** Why a release request from before Amendment 251 did not run. */
 const LEGACY_NOT_RUN = 'Not run: release approvals were replaced by agent permissions. Ask the agent again; it runs under its permissions.';
@@ -87,11 +87,12 @@ function update(db: Db, row: RequestRow, run: CommandRun, publish = false): void
   if (publish) {
     const action = row.action_number === null ? '' : ` for Action #${row.action_number}`;
     const actor = getAgent(db, row.agent_id);
+    const operations = run.plan.request?.steps.join(' → ') ?? COMMAND_LABELS[run.plan.command];
     const by = actor ? ` by ${actor.name ?? actor.role}` : '';
     const detail = [...run.report, ...run.plan.skipped.map(({ branch, why }) => `Preserved ${branch}: ${why}`)].join('\n');
     eventLog().emit({ agentId: row.agent_id, projectId: row.project_id, jobId: row.job_id }, {
       kind: 'user_text', synthetic: true,
-      text: `Conductor ${COMMAND_LABELS[run.plan.command]}${action}${by}: ${run.state === 'done' ? 'succeeded' : run.state}.\n${detail}\nCommand report ${reportLink(row.agent_id, run.id)}`,
+      text: `Conductor ${operations}${action}${by}: ${run.state === 'done' ? 'succeeded' : run.state}.\n${detail}\nCommand report ${reportLink(row.agent_id, run.id)}`,
     });
   }
   actionChanged(db, row);
@@ -102,8 +103,21 @@ function ended(db: Db, row: RequestRow, run: CommandRun, state: 'failed' | 'inte
   update(db, row, { ...run, state, current: null, report: [...run.report, detail] }, true);
 }
 
+function existingInstruction(db: Db, agentId: string, id: string, spec: ScopedRelease) {
+  const run = readCommand(db, agentId, id);
+  if (!run || hash(run.plan.request) !== hash(spec)) return fail('These operations do not match the latest recorded request. Check receipt ' + id + '.');
+  const owner = getAgent(db, agentId)!;
+  const denial = run.plan.command === 'deploy' && savedEnvironment(db, agentId) ? null :
+    capabilityDenial(owner, spec.steps, spec.scope === 'project', db);
+  if (denial) fail(denial);
+  return run;
+}
+
 function ready(prepared: PreparedCommand): void {
-  if (prepared.plan.reason || prepared.plan.command !== 'deploy' && !prepared.plan.eligible.length && !(prepared.plan.request?.steps.includes('push') && !prepared.plan.request.steps.includes('merge'))) {
+  const { plan } = prepared;
+  const steps = plan.request?.steps;
+  const targetOnly = plan.command === 'deploy' || steps?.includes('push') && !steps.includes('merge') && !steps.includes('commit');
+  if (plan.reason || !targetOnly && !plan.eligible.length) {
     const why = [prepared.plan.reason, ...prepared.plan.skipped.map(({ branch, why }) => `${branch}: ${why}`)].filter(Boolean);
     fail(why.join(' ') || 'No exclusively owned worktree is eligible. Review this job in Branches.');
   }
@@ -114,7 +128,7 @@ function ready(prepared: PreparedCommand): void {
  * approval, a queue or its job to finish. The receipt keeps the request bound to its user message or
  * Action revision and its exact scope; the same request again returns the same receipt, never a second run.
  */
-export async function requestRelease(db: Db, agentId: string, requested: ReleaseRequest, trustedMessage?: string): Promise<CommandRun> {
+export async function requestRelease(db: Db, agentId: string, requested: ReleaseRequest, trustedMessage?: string, preview = false): Promise<CommandRun> {
   const agent = getAgent(db, agentId);
   if (!agent) return fail('No such agent.');
   const workflow = managed(agentId) && requested.command.endsWith('deploy');
@@ -129,21 +143,21 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
     if (trustedMessage) db.prepare('INSERT INTO release_messages (agent_id, message_id, receipt) VALUES (?, ?, ?)').run(agentId, trustedMessage, receipt);
   };
   const original = replayedMessage();
-  if (original) return readCommand(db, agentId, String(original.receipt))!;
+  if (!preview && original) return readCommand(db, agentId, String(original.receipt))!;
   const pushes = requested.push === true;
   const spec = requested.request;
   if (spec) {
     if (requested.instruction !== currentInstruction(db, agentId, spec)) return fail('The initiating request changed.');
   }
-  if (spec) {
+  if (spec && !preview) {
     const same = db.prepare('SELECT id FROM release_requests WHERE agent_id=? AND job_id=? AND project_id=? AND source=?')
       .get(agentId, agent.jobId, agent.projectId, 'instruction:' + requested.instruction);
-    if (same) return readCommand(db, agentId, String(same.id))!;
+    if (same) return existingInstruction(db, agentId, String(same.id), spec);
   }
   // A standalone deployment can also be authorized by a pinned environment grant.
   const denial = spec && requested.command !== 'deploy' && capabilityDenial(agent, spec.steps, spec.scope === 'project', db);
   if (denial) return fail(denial);
-  const direct = requested.command === 'deploy' ? await inspectDeploy(db, agentId) : null;
+  const direct = requested.command === 'deploy' ? await inspectDeploy(db, agentId, undefined, spec) : null;
   if (direct?.eligibility.reasons.length) {
     const e = direct.eligibility;
     return fail(`${e.agentName} (${e.agentId}) · ${e.projectName} (${e.projectId}) · ${e.jobId} · ${e.target ?? 'no target'} · ${e.revision ?? 'no revision'} · permission: ${DEPLOY_SOURCES[e.source]}. ${e.reasons.join(' ')}`);
@@ -162,9 +176,18 @@ export async function requestRelease(db: Db, agentId: string, requested: Release
   const source = spec ? 'instruction:' + requested.instruction : trustedMessage ? `message:${trustedMessage}` : `proposal:${revision ?? 'chat'}:${seq}`;
   const prepared = direct?.prepared ?? await prepareAgentCommand(db, agentId, requested.command, { ...requested, release: true, proposing: true });
   if (spec && requested.instruction !== currentInstruction(db, agentId, spec)) return fail('The initiating request changed.');
+  if (preview) {
+    if (!prepared.plan.waiting?.length && !prepared.plan.reason) {
+      try { ready(prepared); } catch (error) {
+        if (!(error instanceof BranchError)) throw error;
+        prepared.plan.reason = error.message;
+      }
+    }
+    return { id: '', state: 'done', current: null, plan: prepared.plan, report: [] };
+  }
   if (spec) {
     const raced = db.prepare('SELECT id FROM release_requests WHERE agent_id=? AND job_id=? AND source=?').get(agentId,agent.jobId,source);
-    if (raced) return readCommand(db,agentId,String(raced.id))!;
+    if (raced) return existingInstruction(db, agentId, String(raced.id), spec);
   }
   const replay = replayedMessage();
   if (replay) return readCommand(db, agentId, String(replay.receipt))!;
@@ -464,59 +487,76 @@ async function settledRun(db: Db, agentId: string, id: string): Promise<CommandR
   return run;
 }
 
-// Only the authenticated conversation can widen scope. Tool arguments never supply an identity or instruction.
+/** Compatibility hint for old clients. Never used to authorize or select operations. */
 export function instructionScope(text: string): ScopedRelease | null {
-  const words = text.toLowerCase().replace(/\bclean up\b/g, 'cleanup');
-  if (/\b(no|not|never|except|without|unless|if|or|don['’]t|avoid|skip|only if|ignore|instead|stop|cancel|how|would|could)\b|[?;:"\x60]/.test(words)) return null;
-  const all = /\ball (?:eligible )?(?:project )?branches\b/.test(words);
-  if (!all && /\ball\b/.test(words)) return null;
-  if (all && /\b(my|own|this|current) (job|branch)\b/.test(words)) return null;
-  const steps = RELEASE_STEPS.filter(step => new RegExp('\\b' + step + '\\b').test(words));
-  if (!steps.length || /\bbranches\b/.test(words) && !all) return null;
-  const rest = words.replace(/\b(commit|merge|push|deploy|cleanup|safe|please|and|then|all|eligible|project|branches|my|this|own|current|job|branch|to|into|main|origin|the|changes|files|verify|local|release)\b|[\s,.+/!-]/g, '');
-  return rest ? null : { scope: all ? 'project' : 'job', steps };
+  const positive = text.toLowerCase().replace(/\bclean up\b/g, 'cleanup')
+    .replace(/\b(?:do not|never|without|skip|don't)\s+\w+/g, '');
+  const steps = RELEASE_STEPS.filter(step => new RegExp('\\b' + step + '\\b').test(positive));
+  const all = /\ball (?:eligible )?(?:project )?branches\b/.test(positive);
+  if (!steps.length || /\ball\b/.test(positive) && (!all || /\bmy branch\b/.test(positive))) return null;
+  return { scope: all ? 'project' : 'job', steps };
 }
 
 function latestInstruction(db: Db, agentId: string) {
-  const agent = getAgent(db, agentId)!;
+  const agent = getAgent(db, agentId);
+  if (!agent) return fail('The requesting agent no longer exists.');
   const event = db.prepare("SELECT seq,json_extract(payload,'$.text') AS text FROM events WHERE agent_id=? AND job_id=? AND project_id=? AND kind='user_text' AND COALESCE(json_extract(payload,'$.synthetic'),0)=0 ORDER BY seq DESC LIMIT 1")
     .get(agentId, agent.jobId, agent.projectId);
-  const text = String(event?.text ?? '');
-  return { actual: instructionScope(text), seq: Number(event?.seq), text };
+  return { seq: Number(event?.seq ?? 0), text: String(event?.text ?? '').trim() };
 }
 
+function namesProject(text: string, name: string) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return !!name && new RegExp('(?<![\\p{L}\\p{N}_-])' + escaped + '(?![\\p{L}\\p{N}_-])', 'iu').test(text);
+}
+
+// The authenticated agent interprets the prose. Only stored user events can identify
+// the instruction, and only Conductor can select another project's owner.
 function currentInstruction(db: Db, agentId: string, request: ScopedRelease): number {
-  const { actual, seq } = latestInstruction(db, agentId);
-  if (!actual || actual.scope !== request.scope || actual.steps.join() !== request.steps.join()) {
-    return fail('The requested operations or scope do not match the latest user instruction. Specify the exact steps and my branch or all branches.');
+  const c = request.coordinator;
+  const { seq, text } = latestInstruction(db, c?.agentId ?? agentId);
+  if (!seq || !text) return fail('No user instruction in this conversation.');
+  if (c) {
+    const lead = getAgent(db, c.agentId);
+    const owner = getAgent(db, agentId);
+    if (!lead || !owner || !['working', 'done'].includes(owner.status) || seq !== c.sequence || !namesProject(text, c.project) ||
+        getProject(db, owner.projectId)?.name !== c.project || latestInstruction(db, agentId).seq !== c.ownerSequence ||
+        lead.blockMode || lead.status === 'stopped' || releaseLead(agentsForJob(db, lead.jobId))?.id !== lead.id ||
+        getJob(db, lead.jobId)?.isolation !== 'worktree') return fail('Project, owner or initiating instruction changed.');
+    const denied = capabilityDenial(lead, request.steps, request.scope === 'project', db);
+    if (denied) fail(denied);
   }
   return seq;
 }
 
 export function scopedRequest(args: Record<string, unknown>): ReleaseRequest {
-  if (Object.keys(args).some(key => !['scope', 'steps', 'preview'].includes(key)) ||
+  if (Object.keys(args).some(key => !['scope', 'steps', 'preview', 'exclude'].includes(key)) ||
       args.preview !== undefined && typeof args.preview !== 'boolean' ||
       args.scope !== undefined && args.scope !== 'job' && args.scope !== 'project' ||
       !Array.isArray(args.steps) || !args.steps.length) return fail('Specify scope job or project and only explicit release steps.');
   const steps = RELEASE_STEPS.filter(step => (args.steps as unknown[]).includes(step));
   if (steps.length !== args.steps.length) return fail('Unknown or duplicate release steps.');
+  const exclude = args.exclude === undefined ? [] : args.exclude;
+  if (!Array.isArray(exclude) || exclude.some(step => !RELEASE_STEPS.includes(step) || steps.includes(step)) ||
+      new Set(exclude).size !== exclude.length) return fail('Excluded steps must be distinct from requested steps.');
   const scope = args.scope === 'project' ? 'project' : 'job';
   const command = steps.length === 1 && steps[0] === 'cleanup' ? 'cleanup'
     : steps.length === 1 && steps[0] === 'deploy' ? 'deploy'
     : scope === 'project' ? steps.includes('deploy') ? 'finalize-all-deploy' : 'finalize-all'
     : steps.includes('deploy') ? 'finalize-deploy' : 'finalize';
   if (scope === 'project' && !steps.some(s => ['commit','merge','cleanup'].includes(s))) return fail('Target-only operations use job scope.');
-  return { command, request: { scope, steps }, push: steps.includes('push'), cleanupAfter: command !== 'cleanup' && steps.includes('cleanup') };
+  return { command, request: { scope, steps, ...(exclude.length ? { exclude: RELEASE_STEPS.filter(step => exclude.includes(step)) } : {}) }, push: steps.includes('push'), cleanupAfter: command !== 'cleanup' && steps.includes('cleanup') };
 }
 
 export async function callReleaseTool(db: Db, agentId: string, tool: ReleaseTool, args: Record<string, unknown>): Promise<unknown> {
   const agent = getAgent(db, agentId);
   if (!agent || !supportsAgentRelease(agent.provider)) return fail('Release tools are available to Claude and Codex agents.');
+  if (tool === 'command_finalize' && 'projects' in args) return coordinateProjects(db, agentId, args);
   if (tool === 'command_finalize' && ('steps' in args || 'scope' in args || 'preview' in args)) {
     const request = scopedRequest(args);
-    if (args.preview) return (await prepareAgentCommand(db, agentId, request.command, { ...request, release: true, proposing: true })).plan;
     request.instruction = currentInstruction(db, agentId, request.request!);
-    const run = await requestRelease(db, agentId, request);
+    const run = await requestRelease(db, agentId, request, undefined, args.preview === true);
+    if (args.preview) return run.plan;
     return releaseReport(agentId, await settledRun(db, agentId, run.id) ?? run);
   }
   const allowed: Record<string, 'string' | 'boolean'> = tool === 'command_status' ? { id: 'string', wait: 'boolean' }
@@ -526,28 +566,91 @@ export async function callReleaseTool(db: Db, agentId: string, tool: ReleaseTool
   }
   if (tool === 'command_status') {
     const row = typeof args.id === 'string'
-      ? db.prepare('SELECT id FROM release_requests WHERE agent_id = ? AND id = ?').get(agentId, args.id)
+      ? db.prepare(`SELECT r.id,r.agent_id FROM release_requests r JOIN agent_commands c USING(id)
+          WHERE r.id=? AND (r.agent_id=? OR json_extract(c.result,'$.plan.request.coordinator.agentId')=?)`).get(args.id, agentId, agentId)
       : db.prepare('SELECT id FROM release_requests WHERE agent_id = ? ORDER BY rowid DESC LIMIT 1').get(agentId);
-    const run = row && (args.wait === true ? await settledRun(db, agentId, String(row.id)) : readCommand(db, agentId, String(row.id)));
-    return run ? releaseReport(agentId, run) : fail('No command report exists in this agent’s scope.');
+    const owner = String(row?.agent_id ?? agentId);
+    const run = row && (args.wait === true ? await settledRun(db, owner, String(row.id)) : readCommand(db, owner, String(row.id)));
+    return run ? releaseReport(owner, run) : fail('No command report exists in this agent’s scope.');
   }
   if (tool === 'command_preview_cleanup') {
-    return (await prepareAgentCommand(db, agentId, 'preview-cleanup', { release: true, proposing: true })).plan;
+    const preview = scopedRequest({ steps: ['cleanup'] });
+    preview.instruction = currentInstruction(db, agentId, preview.request!);
+    return (await requestRelease(db, agentId, preview, undefined, true)).plan;
   }
   const command = tool === 'command_finalize' ? (args.deploy === true ? 'finalize-deploy' : 'finalize')
     : tool === 'command_deploy' ? 'deploy' : 'cleanup';
-  // Older callers can use the short form, but cannot change a recognized instruction
-  // or create a second receipt by switching argument formats.
-  const { actual, text } = latestInstruction(db, agentId);
-  if (!actual && !managed(agentId) && /\b(?:merge|commit|push|deploy|cleanup|clean up)\b/i.test(text) &&
-      /\b(?:all branches|no|not|never|without|unless|if|except|or|don['’]t|skip|stop|cancel)\b|\?/i.test(text)) {
-    return fail('Ambiguous or restricted release instruction. Specify the exact steps and scope.');
-  }
   const request: ReleaseRequest = { command, cleanupAfter: args.cleanup === true, push: args.push === true };
-  if (actual && !managed(agentId)) {
+  const latest = latestInstruction(db, agentId);
+  if (!managed(agentId) && latest.seq) {
+    // Legacy flags cannot express exclusions. Reject a conflicting flag only.
+    if (tool === 'command_finalize' && args.push === true && /\b(?:do not|don't|don’t|never|without|skip)\s+push(?:ing)?\b/i.test(latest.text)) {
+      return fail('A restricted release instruction excludes push.');
+    }
     request.request = {scope:'job', steps:requestedSteps(command, request.cleanupAfter, request.push)};
     request.instruction = currentInstruction(db, agentId, request.request);
   }
   const run = await requestRelease(db, agentId, request);
   return releaseReport(agentId, await settledRun(db, agentId, run.id) ?? run);
+}
+
+// Each project keeps its own lock, grants, checkpoint and durable receipt. A failed
+// repository does not prevent an independently authorized one from completing.
+async function coordinateProjects(db: Db, agentId: string, args: Record<string, unknown>) {
+  const { projects, ...options } = args;
+  const base = scopedRequest(options);
+  const spec = base.request!;
+  const sender = getAgent(db, agentId)!;
+  const sequence = currentInstruction(db, agentId, spec);
+  const { text } = latestInstruction(db, agentId);
+  if (!Array.isArray(projects) || !projects.length || projects.some(n => typeof n !== 'string' || !n.trim()) ||
+      new Set(projects.map(n => n.trim().toLowerCase())).size !== projects.length) return fail('Supply distinct project names.');
+  const registered = listProjects(db);
+  const results = await Promise.all(projects.map(async (name: string) => {
+    try {
+      const matches = registered.filter(p => p.name.toLowerCase() === name.trim().toLowerCase());
+      const project = matches[0];
+      if (!project || matches.length !== 1 || !namesProject(text, project.name)) return fail('No unique registered project explicitly named in this message.');
+      const local = project.id === sender.projectId;
+      const prior = db.prepare('SELECT agent_id,id FROM release_requests WHERE project_id=? AND source=?')
+        .get(project.id, 'instruction:' + sequence);
+      if (prior && !options.preview) {
+        const owner = String(prior.agent_id);
+        const run = readCommand(db, owner, String(prior.id));
+        if (!run || owner !== agentId && run.plan.request?.coordinator?.agentId !== agentId) return fail('Unrelated receipt.');
+        existingInstruction(db, owner, run.id, { ...spec, coordinator: run.plan.request?.coordinator });
+        return { project: name, ...releaseReport(owner, await settledRun(db, owner, run.id) ?? run) };
+      }
+      const candidates = local ? [sender] : jobsForProject(db, project.id)
+        .filter(j => j.isolation === 'worktree')
+        .map(j => releaseLead(agentsForJob(db, j.id)))
+        .filter(a => a !== undefined && (a.status === 'done' || a.status === 'working') && !a.blockMode);
+      const eligible: { owner: string; request: ReleaseRequest; plan: CommandRun['plan'] }[] = [];
+      const blockers = new Set<string>();
+      for (const owner of candidates) {
+        if (!owner) continue;
+        const request: ReleaseRequest = { ...base, instruction: sequence, request: local ? spec : {
+          ...spec, coordinator: { agentId, sequence, project: project.name, ownerSequence: latestInstruction(db, owner.id).seq },
+        } };
+        try {
+          if (!local && spec.steps.includes('deploy') && (managed(owner.id) || savedEnvironment(db, owner.id))) fail('This deployment is bound to its original owner and assignment.');
+          const { plan } = await requestRelease(db, owner.id, request, undefined, true);
+          if (plan.reason) blockers.add(plan.reason);
+          else eligible.push({ owner: owner.id, request, plan });
+        } catch (e) {
+          if (!(e instanceof BranchError)) throw e;
+          blockers.add(e.message);
+        }
+      }
+      const selected = eligible[0];
+      if (!selected) return fail([...blockers].join(' ') || 'No authorized lead with an owned worktree.');
+      if (eligible.length > 1 && spec.scope === 'job') return fail('Multiple eligible job owners: ' + eligible.map(e => e.plan.source?.name).join(', '));
+      if (options.preview) return { project: name, state: 'preview', plan: selected.plan };
+      const run = await requestRelease(db, selected.owner, selected.request);
+      return { project: name, ...releaseReport(selected.owner, await settledRun(db, selected.owner, run.id) ?? run) };
+    } catch (e) {
+      return { project: name, state: 'blocked', reason: e instanceof BranchError ? e.message : 'Could not verify this repository or its origin.' };
+    }
+  }));
+  return { projects: results };
 }

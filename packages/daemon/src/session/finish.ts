@@ -213,8 +213,12 @@ function gitSaid(text: string): string {
 }
 
 /** Why the steps can't run by themselves, or null when they can. Every agent must be done: a paused one still needs its folder. */
+function stillWorking(a: Agent) {
+  return a.status !== 'done' && !(a.parentId && (a.status === 'stopped' || a.status === 'failed'));
+}
+
 function notAllDone(agents: Agent[]): string | null {
-  const open = agents.find((a) => a.status !== 'done');
+  const open = agents.find(stillWorking);
   return open ? `${open.name ?? open.role} is ${open.status}, not done, so it may still need the folder` : null;
 }
 
@@ -316,6 +320,10 @@ async function finish(db: Db, job: Job, forgetJob: (jobId: string) => Promise<vo
   const jobId = job.id;
   const receipt = explicitRelease(db, jobId);
   if (receipt?.plan.request) {
+    // An explicit exclusion applies only to this instruction. Keep saved defaults intact.
+    for (const step of stepsOn(want)) {
+      if (receipt.plan.request.exclude?.some(excluded => excluded === step)) delete want[step];
+    }
     const own = receipt.plan.owners?.find(o => o.jobId === jobId);
     const unchanged = own && b.head === (receipt.progress?.commits[jobId] ?? own.head) && !b.worktree?.uncommitted;
     if (receipt.state !== 'done') return { outcome:'none', why:'Review release ' + receipt.id + ' before continuing automatic steps.' };
@@ -368,7 +376,7 @@ function startedAgain(db: Db, jobId: string, endedAt: string | null): boolean {
   if (waiting.has(jobId)) return true;
   const now = getJob(db, jobId);
   if (!now || now.status !== 'done' || now.endedAt !== endedAt) return true;
-  return agentsForJob(db, jobId).some((a) => a.status !== 'done');
+  return agentsForJob(db, jobId).some(stillWorking);
 }
 
 async function runSteps(db: Db, id: number, job: Job, repo: BranchRepo, want: WhenDone, agents: Agent[]): Promise<Run> {

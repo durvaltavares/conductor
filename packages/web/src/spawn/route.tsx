@@ -661,6 +661,7 @@ function SpawnForm() {
   const codexPipeline = codex && (codexOrchestrated || presetId === 'full' || preset.roles.some((r) => r.dependsOnRoles?.length));
   const fullCheck = thorough ? selected?.testCommand?.trim() : null;
   const readersOnly = preset.roles.every((r) => readsOnly(r, personas));
+  // Preset rows are independent leads. Listed and on-demand helpers belong to their lead.
   const restriction = releaseRestriction(false, readersOnly || shownMode === 'plan' || (claude && !pills.allowWrite),
     ownsFolder && preset.roles.length === 1);
   const releaseAvailable = (claude || codex) && !restriction;
@@ -1598,6 +1599,7 @@ function SpawnForm() {
           >
             ✓ enable all
           </button>
+          {!claude && !codex && <span className="ui-grant-note">This provider has no Conductor release tools.</span>}
           {!codex && PILLS.map((p) => {
             if (!claude && p.id === 'allowWrite') return null;
             const on = (available(p.id) || p.id === 'allowPush') && pills[p.id] === true;
@@ -1624,7 +1626,7 @@ function SpawnForm() {
             github={caps.githubTools === true} githubOn={caps.githubTools === true && allowGithub}
             toggleGithub={() => setAllowGithub(!allowGithub)}
             networkOn={allowNetwork} toggleNetwork={() => setAllowNetwork(!allowNetwork)}
-            ownsFolder={ownsFolder} release={releaseOn ? release : undefined} restriction={restriction}
+            ownsFolder={ownsFolder} release={release} restriction={restriction}
             toggleRelease={(key) => setRelease((current) => {
               const next = { ...current };
               if (next[key]) delete next[key];

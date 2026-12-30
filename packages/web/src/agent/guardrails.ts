@@ -53,7 +53,7 @@ export function everyGuardrailOn(a: Autonomy, pills: readonly GuardrailPill[], o
 export function releaseRestriction(helper: boolean, readOnly: boolean, exclusive: boolean): string | null {
   if (helper) return 'Helpers cannot release. Ask the lead agent.';
   if (readOnly) return 'Releases require a writing agent with Write enabled.';
-  if (!exclusive) return 'Releases require one agent in its own worktree.';
+  if (!exclusive) return 'Releases require a dedicated worktree with one lead. Its helpers may share that worktree.';
   return null;
 }
 

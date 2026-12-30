@@ -1193,6 +1193,22 @@ export async function commandRemoteTip(repo: BranchRepo, endpoint: string, branc
   return sha;
 }
 
+/** Publish only an owned job ref. A normal push refuses a divergent remote. */
+export async function pushJobRevision(repo: BranchRepo, endpoint: string, item: { name: string; head: string }, guard: () => Promise<void>) {
+  await locks.run(`branches:${repo.root}`, async () => {
+    if (item.name === repo.target || await commandRemote(repo) !== endpoint) throw new BranchError(409, 'Job target or origin changed.');
+    const ref = heads(item.name);
+    const options = { env: sshEnv(), timeoutMs: REMOTE_TIMEOUT_MS };
+    const current = await git(repo.root, ['ls-remote', '--refs', '--', endpoint, ref], options);
+    await guard();
+    if (current.trim() !== item.head + '\t' + ref) {
+      await git(repo.root, ['-c', 'push.followTags=false', 'push', '--', endpoint, item.head + ':' + ref], options);
+    }
+    if (await commandRemoteTip(repo, endpoint, item.name) !== item.head) throw new BranchError(409, 'Job branch publication could not be verified.');
+    await git(repo.root, ['update-ref', 'refs/remotes/origin/' + item.name, item.head]);
+  });
+}
+
 export async function pushCommandRevision(repo: BranchRepo, endpoint: string, sha: string, before: string, guard: () => Promise<void>): Promise<void> {
   await locks.run(`branches:${repo.root}`, async () => {
     if (await commandRemote(repo) !== endpoint || await commandRemoteTip(repo, endpoint, repo.target) !== before) {

@@ -7,11 +7,11 @@ import { checkpoint } from './checkpoint.js';
 import { intent, managed, workflowDestination } from './workflow.js';
 import { readyAction, assignedScope, attested, revisionProblems, savedEnvironment } from './environment.js';
 import type { ScopedRelease, ReleaseStep, DeployEligibility, EnvironmentGrant, Agent, AgentCommand, BranchInfo, CommandBranch, CommandPlan, CommandRun, Job } from '@conductor/shared';
-import { RELEASE_STEPS, jobWhenDone, stepsOn, NO_ENVIRONMENT_GRANT, DEFAULT_DEPLOY_MINUTES, commandDeployment, deploymentKey, deployOutcome, isReadOnlyRole, PERSONAS_KEY, personaFor, personasFrom, PUSH_PERMISSION, RELEASE_PERMISSIONS, renamedPersona, reservationHolds, supportsAgentRelease, WRITE_TOOLS } from '@conductor/shared';
+import { releaseLead, RELEASE_STEPS, jobWhenDone, stepsOn, NO_ENVIRONMENT_GRANT, DEFAULT_DEPLOY_MINUTES, commandDeployment, deploymentKey, deployOutcome, isReadOnlyRole, PERSONAS_KEY, personaFor, personasFrom, PUSH_PERMISSION, RELEASE_PERMISSIONS, renamedPersona, reservationHolds, supportsAgentRelease, WRITE_TOOLS } from '@conductor/shared';
 import type { Db } from '../db/index.js';
 import { hub } from '../hub.js';
 import { readSettings } from '../settings.js';
-import { BranchError, branchAction, checkDisposableWorktree, cleanUpMerged, commandIndex, commitCommandIndex, commandRemote, commandRemoteTip, listBranches, previewMerge, previewSafeCleanup, pushCommandRevision, type BranchRepo } from '../workspace/branches.js';
+import { BranchError, branchAction, checkDisposableWorktree, cleanUpMerged, commandIndex, commitCommandIndex, commandRemote, commandRemoteTip, listBranches, previewMerge, previewSafeCleanup, pushCommandRevision, pushJobRevision, type BranchRepo } from '../workspace/branches.js';
 import { git, gitOk, listWorktrees } from '../workspace/git.js';
 import { projectRepo } from '../workspace/project-repo.js';
 import { WorkspaceStore } from '../workspace/store.js';
@@ -24,6 +24,15 @@ import { agentsForJob, getAgent, getAgentPersona, getJob, getProject, getRerunPe
 const isCleanup = (command: AgentCommand) => command === 'cleanup' || command === 'preview-cleanup';
 const isProjectWide = (command: AgentCommand) => command === 'finalize-all' || command === 'finalize-all-deploy';
 const deploys = (command: AgentCommand) => command === 'deploy' || command.endsWith('-deploy');
+function publication(request?: ScopedRelease) {
+  const steps = request?.steps;
+  return {
+    localOnly: steps?.length === 1 && steps.includes('commit'),
+    publishJobs: steps?.length === 2 && steps.includes('commit') && steps.includes('push'),
+    needsOrigin: !steps || steps.includes('push') || steps.includes('deploy'),
+  };
+}
+
 const heads = (name: string) => `refs/heads/${name}`;
 const refuse = (message: string): never => { throw new BranchError(409, message); };
 
@@ -80,6 +89,20 @@ export function releaseReview(db: Db, agent: Agent): string[] {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='release_review'").get()) return [];
   const row = db.prepare('SELECT operations FROM release_review WHERE agent_id=? AND job_id=?').get(agent.id, agent.jobId);
   return row ? JSON.parse(String(row.operations ?? '["merge","push","deploy"]')) : [];
+}
+
+/** A later change to a switch supersedes a pending legacy persona decision for that switch only. */
+export function reconcileGrants(db: Db, before: Agent, after: Agent) {
+  const pending = releaseReview(db, before);
+  const remaining = pending.filter(op => {
+    if (op === 'push') return agentMayPush(before) === agentMayPush(after);
+    const key = op === 'merge' ? 'finalize' : 'deploy';
+    return !!before.autonomy.release?.[key] === !!after.autonomy.release?.[key];
+  });
+  if (remaining.length !== pending.length) {
+    db.prepare('UPDATE release_review SET operations=? WHERE agent_id=? AND job_id=?')
+      .run(JSON.stringify(remaining), before.id, before.jobId);
+  }
 }
 
 export function requestedSteps(command: AgentCommand, cleanup = false, push = false): ReleaseStep[] {
@@ -160,15 +183,15 @@ function settled(db: Db, job: Job, agents = agentsForJob(db, job.id), requester?
   const others = agents.filter((a) => a.id !== requester);
   const ids = new Set(others.map((a) => a.id));
   const asking = requester !== undefined && agents.some((a) => a.id === requester) && job.status === 'working';
-  return (job.status === 'done' || asking) && agents.length > 0 && agents.every((a) => a.projectId === job.projectId) &&
-    others.every((a) => a.status === 'done' && !a.blockMode && !getRerunPending(db, a.id)) &&
+  return (job.status === 'done' || asking) && !!releaseLead(agents) && agents.every((a) => a.projectId === job.projectId) &&
+    others.every((a) => (a.status === 'done' || a.parentId && (a.status === 'failed' || a.status === 'stopped')) && !a.blockMode && !getRerunPending(db, a.id)) &&
     !pendingRequests(db).some((r) => ids.has(r.agentId)) &&
     !listScheduled(db).some((m) => m.error === null && ids.has(m.agentId));
 }
 
 async function eligible(db: Db, repo: BranchRepo, job: Job, branch: Pick<BranchInfo, 'name' | 'head' | 'worktree' | 'ahead' | 'upstream'>, cleanup: boolean, base: string, staged: boolean, proposing = false, deployOnly = false, requester?: string): Promise<string | null> {
   const agents = agentsForJob(db, job.id);
-  if (agents.length !== 1 || !proposing && !settled(db, job, agents, requester) || !proposing && hasQueuedFinish(job.id)) return 'Shared, active, or pending work.';
+  if (!releaseLead(agents) || !proposing && !settled(db, job, agents, requester) || !proposing && hasQueuedFinish(job.id)) return 'Shared, active, or pending work.';
   const ws = new WorkspaceStore(db).get(job.id);
   if (job.isolation !== 'worktree' || !ws || ws.removedAt || ws.isolation !== 'worktree' || ws.projectId !== job.projectId ||
       ws.repoPath !== repo.root || ws.branch !== branch.name || ws.path !== job.worktreePath ||
@@ -217,12 +240,14 @@ export async function prepareAgentCommand(db: Db, agentId: string, command: Agen
   const agent = getAgent(db, agentId);
   if (!agent) throw new BranchError(404, 'No such agent.');
   const project = listProjects(db).find((p) => p.id === agent.projectId);
-  const repo = await projectRepo(db, agent.projectId, async () => refuse('Commands keep job records.'), options.release ? agentId : undefined);
+  // Only the caller waiting on its own tool can be discounted as a live writer.
+  const asking = options.release && !options.request?.coordinator ? agentId : undefined;
+  const repo = await projectRepo(db, agent.projectId, async () => refuse('Commands keep job records.'), asking);
   if (!project || !repo) throw new BranchError(404, 'No such project.');
   const state = await listBranches(repo);
   const target = state.branches.find((b) => b.isTarget);
   const request = options.request;
-  const localOnly = request?.steps.join() === 'commit';
+  const { localOnly, publishJobs, needsOrigin } = publication(request);
   const wide = request?.scope === 'project' || isProjectWide(command);
   const test = localOnly ? null : project.testCommand?.trim() || null;
   const deploy = deploys(command) ? commandDeployment(readSettings()[deploymentKey(project.id)]) : null;
@@ -246,7 +271,7 @@ export async function prepareAgentCommand(db: Db, agentId: string, command: Agen
   if (deploys(command)) plan.reason ??= deploymentHeld(db, project.id);
   if (!isCleanup(command) && (state.targetCheckout?.path !== repo.path || !state.targetCheckout?.clean || target?.live || state.rootLive)) plan.reason ??= 'The integration checkout must be clean and idle.';
   if (!isCleanup(command) && jobs.some((j) => j.branch === repo.target && !settled(db, j))) plan.reason ??= 'The integration target has active or pending work.';
-  if (!localOnly && !isCleanup(command) && !state.remote) plan.reason ??= 'Configure the project origin first.';
+  if (needsOrigin && !isCleanup(command) && !state.remote) plan.reason ??= 'Configure the project origin first.';
   if (jobs.some((j) => hasQueuedFinish(j.id))) {
     if (request) (plan.waiting ??= []).push('When Done');
     else plan.reason ??= 'An automatic When done workflow is running.';
@@ -260,10 +285,10 @@ export async function prepareAgentCommand(db: Db, agentId: string, command: Agen
     }
   }
   if (!target || plan.reason && !options.release) return prepared;
-  if (!localOnly && !isCleanup(command) && !plan.reason) prepared.endpoint = await commandRemote(repo);
+  if (needsOrigin && !isCleanup(command) && !plan.reason) prepared.endpoint = await commandRemote(repo);
   if (command === 'deploy' && !options.release) return prepared;
   if (options.release && deploys(command) && command !== 'deploy' && !pushes) plan.reason ??= 'Deployment of a new revision requires an explicitly requested push.';
-  if (request && !request.steps.includes('merge') && request.steps.length > 1 && (request.steps.includes('commit') || request.steps.includes('cleanup'))) {
+  if (request && !publishJobs && !request.steps.includes('merge') && request.steps.length > 1 && (request.steps.includes('commit') || request.steps.includes('cleanup'))) {
     plan.reason ??= 'Include merge to integrate changed branches before publishing or cleaning them.';
   }
   const scope = wide ? [...state.branches].sort((a,b) => a.name.localeCompare(b.name)) : state.branches.filter((b) => b.name === getJob(db, agent.jobId)?.branch);
@@ -272,25 +297,30 @@ export async function prepareAgentCommand(db: Db, agentId: string, command: Agen
     const job = owners.length === 1 ? owners[0]! : null;
     if (options.release && job?.id === agent.jobId) plan.source = { name: branch.name, head: branch.head, jobId: job.id, path: job.worktreePath };
     const owner = job && agentsForJob(db, job.id);
-    const ownerId = owner && owner.length === 1 ? owner[0]!.id : undefined;
+    const ownerId = owner ? releaseLead(owner)?.id : undefined;
     const dirty = !!branch.worktree?.uncommitted;
     const changes = command !== 'deploy' && !isCleanup(command) && dirty;
     const owned = job && branch.worktree?.path === job.worktreePath;
     let why = branch.isTarget || branch.name === project.defaultBranch ? 'Protected integration or default branch.'
       : !job || !wide && job.id !== agent.jobId ? 'No proven ownership in this scope.'
-      : await eligible(db, repo, job, branch, isCleanup(command), target.head, changes && !!owned, options.proposing, command === 'deploy', options.release ? agentId : undefined);
+      : await eligible(db, repo, job, branch, isCleanup(command), target.head, changes && !!owned, options.proposing, command === 'deploy', asking);
     let index: Awaited<ReturnType<typeof commandIndex>> = null;
+    // Live helpers may still have dirty files. Rebuild the plan when they finish.
+    if (request && job && ownerId && owned && (isCleanup(command) || command === 'deploy') && owner?.some(a => a.id !== asking &&
+        ['working', 'queued', 'blocked'].includes(a.status)) && !branch.isTarget && branch.name !== project.defaultBranch) {
+      why = null;
+    }
     if (request && job && ownerId && (!why || why === 'Already integrated.')) {
       (plan.owners ??= []).push({ jobId: job.id, ownerId, name: branch.name, head: branch.head, path: job.worktreePath });
     }
-    if (request && job && ownerId && (!why || why === 'Already integrated.') && (!settled(db, job, owner!, agentId) || hasQueuedFinish(job.id))) {
+    if (request && job && ownerId && (!why || why === 'Already integrated.') && (!settled(db, job, owner!, asking) || hasQueuedFinish(job.id))) {
       (plan.waiting ??= []).push(job.id);
       why = 'Waiting for the owner to finish · ' + job.id;
     }
     if (!why && changes && owned && job && ownerId) {
       if (request?.steps.includes('commit')) {
         try {
-          index = await checkpoint(db, { agentId: ownerId, jobId: job.id, worktreePath: job.worktreePath }, branch.head, job.id === agent.jobId);
+          index = await checkpoint(db, { agentId: ownerId, jobId: job.id, worktreePath: job.worktreePath }, branch.head, !request.coordinator && job.id === agent.jobId);
           if (!index.paths.length) why = 'No changes to commit.';
         } catch (error) { why = error instanceof Error ? error.message : 'Owner checkpoint unavailable.'; }
       } else {
@@ -326,17 +356,17 @@ export async function prepareAgentCommand(db: Db, agentId: string, command: Agen
     if (!plan.owners?.some(owner => owner.jobId === agent.jobId)) plan.reason ??= 'The requester must own an exclusive job worktree.';
   }
   if (request && !plan.source) plan.reason ??= 'Cannot verify the requesting job and branch.';
-  if (request && !request.steps.includes('merge') && !localOnly && command !== 'cleanup') {
+  if (request && !request.steps.includes('merge') && !publishJobs && !localOnly && command !== 'cleanup') {
     plan.eligible = [];
-    if (plan.source && plan.skipped.some(b => b.branch === plan.source!.name && b.why !== 'Already integrated.')) plan.reason ??= 'The requesting worktree is not eligible.';
+    if (plan.source && !plan.waiting?.includes(plan.source.jobId) && plan.skipped.some(b => b.branch === plan.source!.name && b.why !== 'Already integrated.')) plan.reason ??= 'The requesting worktree is not eligible.';
   }
   if (options.release && plan.eligible.some(b => b.stagedPaths)) plan.reason ??= capabilityDenial(agent, ['commit'], false, db);
-  if (options.release && command === 'deploy' && (!plan.source || plan.skipped.length)) plan.reason ??= 'Deploy requires the requesting job’s exclusive, clean worktree.';
+  if (options.release && command === 'deploy' && (!plan.source || plan.skipped.length && !plan.waiting?.length)) plan.reason ??= 'Deploy requires the requesting job’s exclusive, clean worktree.';
   return prepared;
 }
 
 /** The direct deploy tool and the read-only screen ask the same question. No receipt or claim here. */
-export async function inspectDeploy(db: Db, agentId: string, except?: string): Promise<{ eligibility: DeployEligibility; prepared?: PreparedCommand }> {
+export async function inspectDeploy(db: Db, agentId: string, except?: string, request?: ScopedRelease): Promise<{ eligibility: DeployEligibility; prepared?: PreparedCommand }> {
   const agent = getAgent(db, agentId);
   if (!agent) throw new BranchError(404, 'No such agent.');
   const project = getProject(db, agent.projectId);
@@ -381,10 +411,11 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string): P
     if (missing) reasons.push(missing);
     if (!commandDeployment(readSettings()[deploymentKey(project.id)])) reasons.push('Configure deployment and verification for this project in Settings.');
     try {
-      const prepared = await prepareAgentCommand(db, agentId, 'deploy', { release: true, proposing: true });
+      const prepared = await prepareAgentCommand(db, agentId, 'deploy', { release: true, proposing: true, request });
       eligibility.target = prepared.plan.destination;
       eligibility.revision = prepared.plan.targetHead || null;
-      for (const why of [prepared.plan.reason, ...prepared.plan.skipped.map((skip) => skip.why)]) if (why && !reasons.includes(why)) reasons.push(why);
+      const skipped = prepared.plan.waiting?.includes(agent.jobId) ? [] : prepared.plan.skipped;
+      for (const why of [prepared.plan.reason, ...skipped.map(skip => skip.why)]) if (why && !reasons.includes(why)) reasons.push(why);
       return general ? { eligibility, prepared } : { eligibility };
     } catch {
       reasons.push('Cannot verify the project checkout or origin.');
@@ -411,7 +442,7 @@ export async function inspectDeploy(db: Db, agentId: string, except?: string): P
   const ws = new WorkspaceStore(db).get(agent.jobId);
   if (!job || job.projectId !== agent.projectId || job.isolation !== 'worktree' || !ws || ws.removedAt ||
       ws.isolation !== 'worktree' || ws.repoPath !== project.path || ws.projectId !== project.id ||
-      ws.path !== job.worktreePath || ws.branch !== job.branch || agentsForJob(db, agent.jobId).length !== 1 ||
+      ws.path !== job.worktreePath || ws.branch !== job.branch || releaseLead(agentsForJob(db, agent.jobId))?.id !== agentId ||
       !settled(db, job, undefined, agent.id)) reasons.push('An exclusive, active or finished job worktree is required.');
   else {
     const read = (args: string[]) => git(job.worktreePath, ['-c', 'core.fsmonitor=false', ...args], { timeoutMs: 3000, env: { GIT_NO_LAZY_FETCH: '1' } }).then((s) => s.trim(), () => null);
@@ -506,7 +537,7 @@ export function startAgentCommand(db: Db, prepared: PreparedCommand, id: string,
     if (!previous?.progress) {
       run.report.push('Requested ' + plan.request.steps.join(', ') + '. Not requested: ' + (RELEASE_STEPS.filter(s => !plan.request!.steps.includes(s)).join(', ') || 'none') + '.');
       for (const automatic of plan.automatic ?? []) {
-        const independent = automatic.steps.filter(s => !plan.request!.steps.some(step => step === s));
+        const independent = automatic.steps.filter(s => !plan.request!.steps.some(step => step === s) && !plan.request!.exclude?.some(step => step === s));
         if (independent.length) run.report.push('When Done owns ' + independent.join(', ') + ' for ' + automatic.jobId + '.');
       }
     }
@@ -525,8 +556,8 @@ export function startAgentCommand(db: Db, prepared: PreparedCommand, id: string,
 async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: () => void): Promise<void> {
   const { agentId, projectId, plan, endpoint } = p;
   const { command, request } = plan;
-  const localOnly = request?.steps.join() === 'commit';
-  const targetOnly = request && !request.steps.includes('merge') && request.steps.includes('push');
+  const { localOnly, publishJobs, needsOrigin } = publication(request);
+  const targetOnly = request && !publishJobs && !request.steps.includes('merge') && request.steps.includes('push');
   let tip = run.progress?.target ?? plan.targetHead;
   const finalized: CommandBranch[] = [];
   const save = () => saveCommand(db, agentId, projectId, run);
@@ -537,7 +568,7 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
       if (!validate || !p.direct || command !== 'deploy') throw new BranchError(409, 'Invalid environment request.');
       return await runEnvironment(db, p.environment, run, validate, save);
     }
-    const asking = p.direct ? agentId : undefined;
+    const asking = p.direct && !request?.coordinator ? agentId : undefined;
     const repo = await projectRepo(db, projectId, async () => refuse('Commands keep job records.'), asking);
     if (!repo || repo.root !== p.root || repo.target !== plan.target) throw new BranchError(409, 'The integration target changed.');
     const guard = async (item = command === 'deploy' ? plan.source : undefined, cleaning = isCleanup(command)): Promise<void> => {
@@ -545,6 +576,7 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
         validate?.();
         const current = getAgent(db, agentId);
         if (!current || current.projectId !== projectId || p.requesterJob && current.jobId !== p.requesterJob || plan.source && current.jobId !== plan.source.jobId) throw new BranchError(409, 'The requesting agent changed.');
+        if (p.direct && releaseLead(agentsForJob(db, current.jobId))?.id !== agentId) refuse('Job ownership changed.');
         const denied = permitted(db, current, command, !isCleanup(command) && (p.test !== null || deploys(command)),
           { request, release: validate !== undefined || p.direct === true, cleanupAfter: plan.cleanupAfter, push: plan.push === true });
         if (denied) refuse(denied);
@@ -574,7 +606,7 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
       if (item) {
         const job = jobs.find((j) => j.id === item.jobId);
         const wt = worktrees.find((w) => w.branch === item.name && w.path === item.path && w.head === item.head);
-        if (!job || item.ownerId && agentsForJob(db, job.id)[0]?.id !== item.ownerId || !wt || wt.locked || wt.prunable || !isProjectWide(command) && request?.scope !== 'project' && job.id !== agent.jobId) {
+        if (!job || item.ownerId && releaseLead(agentsForJob(db, job.id))?.id !== item.ownerId || !wt || wt.locked || wt.prunable || !isProjectWide(command) && request?.scope !== 'project' && job.id !== agent.jobId) {
           throw new BranchError(409, `${item.name} changed after confirmation.`);
         }
         const [dirty, upstream, ahead] = await Promise.all([
@@ -585,7 +617,7 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
         const branch = { name: item.name, head: item.head, ahead: Number(ahead.trim()),
           worktree: { path: item.path, uncommitted: dirty ? 1 : 0 },
           upstream: upstream.trim() ? { ref: upstream.trim(), ahead: 0, behind: 0 } : null };
-        const why = await eligible(db, repo, job, branch, cleaning, plan.targetHead, item.stagedPaths !== undefined, false, command === 'deploy', p.direct ? agentId : undefined);
+        const why = await eligible(db, repo, job, branch, cleaning, plan.targetHead, item.stagedPaths !== undefined, false, command === 'deploy', asking);
         if (why && why !== 'Already integrated.') refuse(`${item.name}: ${why}`);
       }
       if (request && endpoint && await commandRemote(fresh!) !== endpoint) refuse('Origin changed. Review the project remote.');
@@ -613,14 +645,14 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
     if (request) for (const item of plan.eligible) {
       await guard(item);
       if (item.stagedPaths) {
-        const capture = await checkpoint(db, { agentId: item.ownerId!, jobId: item.jobId, worktreePath: item.path }, item.head, item.jobId === p.requesterJob);
+        const capture = await checkpoint(db, { agentId: item.ownerId!, jobId: item.jobId, worktreePath: item.path }, item.head, !request.coordinator && item.jobId === p.requesterJob);
         if (capture.raw !== p.indexes[item.jobId]) refuse(item.name + ': owner checkpoint changed.');
       }
     }
     if (!targetOnly && !isCleanup(command) && command !== 'deploy' && plan.eligible.length === 0) refuse('There are no eligible branches to finalize.');
     await guard();
     let origin = tip;
-    if (!localOnly && !isCleanup(command)) {
+    if (needsOrigin && !publishJobs && !isCleanup(command)) {
       stage('Verifying origin');
       if (!endpoint || await commandRemote(repo) !== endpoint) refuse('The origin endpoint changed.');
       origin = await commandRemoteTip(repo, endpoint!, plan.target);
@@ -651,13 +683,21 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
       if (item.stagedPaths) {
         stage(`Committing reviewed index on ${item.name}`);
         const review = request && item.ownerId ? () => checkpoint(db,
-          { agentId: item.ownerId!, jobId: item.jobId, worktreePath: item.path }, item.head, item.jobId === p.requesterJob) : undefined;
+          { agentId: item.ownerId!, jobId: item.jobId, worktreePath: item.path }, item.head, !request.coordinator && item.jobId === p.requesterJob) : undefined;
         const sha = await commitCommandIndex(repo, item, p.indexes[item.jobId]!, () => guard(item), review);
         if (run.progress) run.progress.commits[item.jobId] = sha;
         say(`Committed the reviewed index at ${sha} on ${heads(item.name)}.`);
         item = { name: item.name, path: item.path, jobId: item.jobId, ownerId: item.ownerId, head: sha };
       }
       if (localOnly) continue;
+      if (publishJobs) {
+        await guard(item);
+        if (p.test) await check('Test ' + item.name, p.test, item.path);
+        stage('Publishing ' + item.name);
+        await pushJobRevision(repo, endpoint!, item, () => guard(item));
+        say(`Verified origin/${item.name} at ${item.head}.`);
+        continue;
+      }
       if (p.test && !request) await check(`Test ${item.name}`, p.test, item.path);
       await guard(item);
       stage(`Merging ${item.name}`);
@@ -678,7 +718,7 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
       finalized.push(item);
       say(`Merged ${heads(item.name)} at ${item.head} from ${item.path} into ${heads(plan.target)} at ${tip}.`);
     }
-    if (!localOnly && !isCleanup(command)) {
+    if (!localOnly && !publishJobs && !isCleanup(command)) {
       await guard();
       if (p.test) {
         await check('Test ' + plan.target, p.test, p.checkout!);
@@ -693,7 +733,7 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
         refuse('The planned integration is incomplete. Review the skipped branches before publishing.');
       }
       await guard();
-      if (tip !== plan.targetHead && plan.push === false) {
+      if (plan.push === false) {
         say(`Merged into ${heads(plan.target)} at ${tip}. Not pushed: no push was asked for.`);
       } else if (tip !== origin) {
         stage('Pushing and verifying origin');
@@ -783,7 +823,7 @@ async function execute(db: Db, p: PreparedCommand, run: CommandRun, validate?: (
         say(`Removed ${heads(item.name)} at ${item.head} and worktree ${item.path}. Job ${item.jobId} was kept.`);
       }
     }
-    if (request && plan.push && run.progress?.verified !== tip) refuse('Origin verification is incomplete. Check the target before retrying.');
+    if (request && plan.push && !publishJobs && run.progress?.verified !== tip) refuse('Origin verification is incomplete. Check the target before retrying.');
     run.state = 'done';
   } catch (error) {
     const detail = error instanceof BranchError ? error.message : 'A Git or filesystem operation failed. Review the reported steps and the worktrees.';

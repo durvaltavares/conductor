@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { COMMAND_GUIDANCE_KEY, COMMAND_SAFETY, DEFAULT_COMMAND_GUIDANCE, DEFAULT_DEPLOY_MINUTES, MAX_DEPLOY_MINUTES, commandDeployment, deploymentKey } from '@conductor/shared';
+import { PRINCIPLES_KEY, DEFAULT_PRINCIPLES, COMMAND_GUIDANCE_KEY, RELEASE_GUIDANCE, DEFAULT_COMMAND_GUIDANCE, DEFAULT_DEPLOY_MINUTES, MAX_DEPLOY_MINUTES, commandDeployment, deploymentKey } from '@conductor/shared';
 import { useSetting, writeSetting } from '../lib/settings.js';
 import { DeployAccess } from '../agent/DeployAccess.js';
 import { useAgentLabels } from '../agent/label.js';
@@ -50,12 +50,25 @@ function EnvironmentAccess({ projectId }: { projectId: string }) {
 }
 
 export function AgentInstructions() {
+  const principles = useSetting(PRINCIPLES_KEY);
+  const [draft, setDraft] = useState<string | null>(null);
   const saved = useSetting(COMMAND_GUIDANCE_KEY);
   const [guidance, setGuidance] = useState<string | null>(null);
   const projects = useProjects();
   const [projectId, setProjectId] = useState('');
   return <>
-    <p className="st-dim">{COMMAND_SAFETY}</p>
+    <label className="st-field">Global operating principles
+      <textarea className="st-text" rows={10} value={draft ?? principles ?? DEFAULT_PRINCIPLES}
+        onChange={e => setDraft(e.target.value)} />
+    </label>
+    <p className="st-dim">Applies to every provider, role and stack on the next turn, including resumed conversations. Permissions are set in Guardrails.</p>
+    <div className="st-row">
+      <button className="st-pill" type="button" disabled={!draft?.trim()}
+        onClick={() => { writeSetting(PRINCIPLES_KEY, draft!.trim()); setDraft(null); }}>Save principles</button>
+      <button className="st-pill" type="button"
+        onClick={() => { writeSetting(PRINCIPLES_KEY, null); setDraft(null); }}>Restore default principles</button>
+    </div>
+    <p className="st-dim">{RELEASE_GUIDANCE}</p>
     <label className="st-field">Global command guidance
       <textarea className="st-text" rows={4} maxLength={2000} value={guidance ?? saved ?? DEFAULT_COMMAND_GUIDANCE}
         onChange={(e) => setGuidance(e.target.value)} />

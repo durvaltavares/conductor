@@ -491,6 +491,16 @@ latest values before trying again.
 
 ### Agent instructions and permissions
 
+**Settings → Agent Instructions → Global operating principles** applies to every role,
+provider and stack. Edit and save the text or restore the defaults. The next turn
+uses the new guidance, including in an existing conversation. It leaves grants,
+automatic steps and local role instructions in place.
+
+Use **GUARDRAILS** beside **Edit Agent** in the header to jump directly to permissions,
+including on small screens. During a turn you can change live controls in **Reply → agent**.
+Opening or closing that section affects only this agent. **When Done** lists automatic
+operations separately.
+
 On the Agent screen, select the status beside a Claude or Codex agent’s name. You can
 also focus it with Tab and press Enter. Escape closes the details.
 
@@ -2310,16 +2320,29 @@ lead, even if its own branch is already integrated.
 |---|---|
 | **Allow Commit** | Make a local commit of reviewed changes. No push access is needed. |
 | **Allow Branch Merges by Agents** | Integrate eligible branches into the project target. Ask for commit or push separately in the same message if needed. |
-| **Allow GitHub Push by Agents** | Publish the integration target to origin and verify its revision. This is the GitHub switch on Codex and the git push guardrail on Claude. |
+| **Allow GitHub Push by Agents** | Publish the integration target or the job branch after a commit without a merge, then verify the revision. This is the GitHub switch on Codex and the git push guardrail on Claude. |
 | **Allow Production Deployments by Agents** | Deploy and verify the published revision with the configured project commands. Deploying a new merge also requires an explicit push. |
 | **Allow Safe Cleanup by Agents** | Remove eligible merged, clean, idle worktrees and branches. Keep job records. An active or awaited worktree is preserved. |
 | **Allow Project-Wide Releases** | Coordinate eligible jobs in this project. Off by default. Each requested operation still needs its own grant. |
 
-Use a simple instruction like **commit**, **merge my branch**, **push**, **deploy** or
-**merge all branches and push**. Without “all branches” the scope is the agent’s own job.
-A question, a condition or an ambiguous branch list cannot authorize a project release. A preview
-shows the target, eligible branches and exclusions without changing them or granting access.
-Helpers, read-only agents and shared worktrees cannot coordinate releases.
+Ask in your own words. Include project names, issue numbers, filenames or exclusions.
+For example, **Commit the changes for #75 and push to GitHub without deploying** commits
+reviewed work and publishes the job branch. **Merge all branches** integrates eligible
+jobs locally. **Deploy the latest version and leave my branches alone** uses the
+published revision. An exclusion overrides the corresponding When Done step for that
+request without changing your defaults.
+
+**Commit, merge and push both Conductor and Automation** asks each named project's
+lead to run the operations under its own permissions. The requesting agent must also
+have those permissions. Each project has its own result. A missing grant, ambiguous
+name or multiple eligible job owners is reported for the affected repository. Completed
+operations in other projects remain recorded. Project-wide access is needed only to
+coordinate across branches within a project.
+
+The lead and its helpers share ownership. The lead waits for outstanding helper work
+and checks the files again. Helpers cannot release independently. Unrelated agents
+sharing the same worktree cannot release it. Preview shows the target and eligibility
+without changing anything.
 
 **Effective now** identifies the agent and job and explains any restrictions. Access is checked
 again before each operation. Provider tool changes take effect next turn. If an older persona

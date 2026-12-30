@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
+import { releaseLead } from '@conductor/shared';
+import { agentsForJob } from './store.js';
 import type { Db } from '../db/index.js';
 import { git } from '../workspace/git.js';
 import type { RunnerScope } from './backend.js';
@@ -19,9 +21,15 @@ function fingerprint(root: string, path: string) {
   return createHash('sha256').update(String(stat.mode)).update(readFileSync(file)).digest('hex');
 }
 
-function recorded(db: Db, scope: Scope, path: string, head: string) {
+function checkpointOwner(db: Db, scope: Scope) {
+  const members = agentsForJob(db, scope.jobId);
+  const lead = releaseLead(members);
+  return lead && members.some(a => a.id === scope.agentId) ? lead.id : scope.agentId;
+}
+
+function recorded(db: Db, owner: string, job: string, path: string, head: string) {
   return db.prepare('SELECT digest FROM release_files WHERE agent_id=? AND job_id=? AND path=? AND head=?')
-    .get(scope.agentId, scope.jobId, path, head)?.digest;
+    .get(owner, job, path, head)?.digest;
 }
 
 // Capture clean inputs before a provider edit. A pre-existing human change cannot become
@@ -34,12 +42,14 @@ export async function beginEdit(db: Db, scope: Scope, names: string[]) {
     const head = (await git(root, ['rev-parse','HEAD'])).trim();
     const dirty = new Set((await git(root, ['--literal-pathspecs','status','--porcelain=v1','-z','--no-renames','-uall','--',...paths]))
       .split('\0').filter(Boolean).map(line => line.slice(3)));
-    const trusted = paths.filter(path => !dirty.has(path) || recorded(db, scope, path, head) === fingerprint(root, path));
+    const owner = checkpointOwner(db, scope);
+    const trusted = paths.filter(path => !dirty.has(path) || recorded(db, owner, scope.jobId, path, head) === fingerprint(root, path));
     return () => {
+      if (checkpointOwner(db, scope) !== owner) return;
       for (const path of trusted) {
         try {
           db.prepare('INSERT OR REPLACE INTO release_files(agent_id,job_id,path,head,digest) VALUES (?,?,?,?,?)')
-            .run(scope.agentId, scope.jobId, path, head, fingerprint(root, path));
+            .run(owner, scope.jobId, path, head, fingerprint(root, path));
         } catch { /* Unsupported paths remain ineligible. */ }
       }
     };
@@ -51,12 +61,13 @@ export async function checkpoint(db: Db, scope: Scope, head: string, allowReview
   const entries = (await git(root, ['status','--porcelain=v1','-z','--no-renames','-uall','--ignore-submodules=none'])).split('\0').filter(Boolean);
   const paths: string[] = [];
   const manifest: string[][] = [];
+  const owner = checkpointOwner(db, scope);
   for (const entry of entries) {
     const path = entry.slice(3);
     if (internal(path) && entry.startsWith('??')) continue;
     if (internal(path) || !/^(?:[AMD] | [MD]|\?\?)/.test(entry)) throw Error('Partial, conflicted or internal change: ' + path);
     const digest = fingerprint(root, path);
-    if (!(allowReviewedIndex && entry[1] === ' ') && recorded(db, scope, path, head) !== digest) {
+    if (!(allowReviewedIndex && entry[1] === ' ') && recorded(db, owner, scope.jobId, path, head) !== digest) {
       throw Error('No matching owner checkpoint for ' + path + '. Preserve the edit and review it with the owner.');
     }
     paths.push(path);

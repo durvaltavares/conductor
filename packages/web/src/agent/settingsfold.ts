@@ -4,11 +4,12 @@
  * Folded hides the guardrails pills and the interaction, effort, model and budget rows,
  * so the transcript gets the room. What they're set to stays in sight as one line, and a
  * budget that's passed (Amendment 124) or an unsafe mode still says so. Send and the message box don't
- * fold. One setting for every agent, kept in Settings like the details panel
+ * fold. Each agent has its own setting, kept in Settings like the details panel
  * (`conductor.agentDetails`), so it's the same in every browser.
  */
 
 export const SETTINGS_KEY = 'conductor.agentSettings';
+export const agentSettingsKey = (id: string) => SETTINGS_KEY + '.' + id;
 
 /** Absent is open, so a first visit shows everything, as before. */
 export function settingsShown(raw: string | null): boolean {
