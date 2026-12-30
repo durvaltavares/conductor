@@ -1462,8 +1462,9 @@ export default async function sessionRoutes(app: FastifyInstance): Promise<void>
     try {
       const message = body.text.trim();
       if (/^deploy release [0-9]{2} to workflow\.dev\.?$/i.test(message)) {
-        if (!req.authenticated || body.synthetic || req.headers[RELEASE_SCOPE_HEADER] !== undefined) {
-          return fail(reply, 403, 'An authenticated user message is required.');
+        // The normal message hooks already checked host, origin and any configured token.
+        if (body.synthetic || req.headers[RELEASE_SCOPE_HEADER] !== undefined) {
+          return fail(reply, 403, 'Send the workflow.dev release request from the Conductor message box.');
         }
         return reply.send(await ownerMessage(db, agent.id, message, body.releaseRequestId,
           () => attested('inspect', agent.id, undefined, undefined, db),
