@@ -5,9 +5,10 @@ import { useAgentLabels } from '../agent/label.js';
 import { navigate } from '../lib/nav.js';
 import { firstLine, tailLines } from '../shell/describe.js';
 import { projectIssues, type Issue } from './issues.js';
-import { useAlerts, useFeedStatus, useProjectEvents, useScheduled } from '../lib/store.js';
+import { useAlerts, useFeedStatus, useNeedsAlerts, useProjectEvents, useScheduled } from '../lib/store.js';
 import { useNow } from '../shell/clock.js';
 import { SCREEN, openActions, openAlert, openAgent, openSpawn } from '../shell/nav.js';
+import { navTree } from '../shell/navtree.js';
 import { Chevron, fmtAge, fmtElapsed, STATUS_WORD } from '../shell/ui.js';
 import { dashboardRow, projectWork, type Row, type Work } from './dashboardRows.js';
 import { matches, states, useDashboardView } from './dashboardView.js';
@@ -33,10 +34,24 @@ export function Dashboard({ project, agents, jobs, pending, color, allSwitch, op
   const now = useNow(5000);
   const commands = useProjectCommands(project.id, true);
   const work = useMemo(() => projectWork(project), [project]);
-  const rows = agents.map(a => dashboardRow(a, jobs.find(j => j.id === a.jobId), events.get(a.id) ?? [],
+  const needs = useNeedsAlerts();
+  const ordered = useMemo(() => {
+    const byId = new Map(agents.map(a => [a.id, a]));
+    const [node] = navTree([project], agents, pending, needs, jobs);
+    return node!.jobs.flatMap(job => job.rows.flatMap(r =>
+      r.kind === 'agent' ? [byId.get(r.agent.id)!] : r.fold.helpers.map(h => byId.get(h.id)!)));
+  }, [project, agents, pending, needs, jobs]);
+  const rows = ordered.map(a => dashboardRow(a, jobs.find(j => j.id === a.jobId), events.get(a.id) ?? [],
     work, pending, commands.rows, names, agents, now));
   const issues = projectIssues(project.id, rows, work, pending, useAlerts(), commands.rows, now);
   const shown = rows.filter(r => matches(r, issues, view));
+  const byId = new Map(shown.map(r => [r.agent.id, r]));
+  // Helpers can sort before their lead in the navigator. Fold them in place, keeping
+  // a matching helper visible when its lead is filtered out.
+  const visible = (row: Row): boolean => {
+    const parent = row.agent.parentId && byId.get(row.agent.parentId);
+    return !parent || (expanded.includes(parent.agent.id) && visible(parent));
+  };
   const parents = shown.filter(r => shown.some(h => h.agent.parentId === r.agent.id));
   const showAll = parents.every(r => expanded.includes(r.agent.id));
   const filtered = shown.length !== rows.length || view.decisions || view.group || view.query.trim() || view.state !== states[0];
@@ -53,8 +68,9 @@ export function Dashboard({ project, agents, jobs, pending, color, allSwitch, op
     const id = row.agent.id;
     const helpers = shown.filter(r => r.agent.parentId === id);
     const open = expanded.includes(id);
-    return <section key={id} className="pd-stack" data-agent={id}>
-      <DashboardLane row={row} now={now} helpers={helpers} open={open}
+    const parent = row.agent.parentId && byId.get(row.agent.parentId);
+    return <section key={id} className={parent ? 'pd-stack is-helper' : 'pd-stack'} data-agent={id}>
+      <DashboardLane row={row} now={now} helpers={helpers} open={open} parentName={parent ? parent.name : undefined}
         toggle={() => toggle('expanded', id)} />
       <Queue row={row} work={work} open={queues.includes(id)}
         toggle={() => toggle('queues', id)}
@@ -68,7 +84,6 @@ export function Dashboard({ project, agents, jobs, pending, color, allSwitch, op
         {details.includes(id) && <Details row={row} helpers={rows.filter(r => r.agent.parentId === id)} now={now}
           commands={commands.rows.filter(c => c.agentId === id)} />}
       </div>
-      {open && helpers.map(renderRow)}
     </section>;
   };
 
@@ -117,9 +132,11 @@ export function Dashboard({ project, agents, jobs, pending, color, allSwitch, op
           </button>}
           {filtered && <button className="pd-link" onClick={reset}>Clear filters · {shown.length}/{rows.length}</button>}
         </div>
-        <Attention issues={visibleIssues} now={now} work={work} all={view.allIssues} setAll={allIssues => update({ allIssues })} />
+        <Attention issues={visibleIssues} now={now} work={work}
+          open={view.attentionOpen} toggle={() => update({ attentionOpen: !view.attentionOpen })}
+          all={view.allIssues} setAll={allIssues => update({ allIssues })} />
         <div className="pd-list">
-          {shown.filter(r => !shown.some(parent => parent.agent.id === r.agent.parentId)).map(renderRow)}
+          {shown.filter(visible).map(renderRow)}
           {!!rows.length && !shown.length && <p>No matching agents. <button className="pd-link" onClick={reset}>Clear filters</button></p>}
           {!rows.length && <p className="fl-empty">No agents yet. Spawn an agent to begin.</p>}
         </div>
@@ -170,18 +187,21 @@ function Queue({ row, work, open, toggle, messages, commands }: {
   </div>;
 }
 
-function Attention({ issues, now, work, all, setAll }: {
+function Attention({ issues, now, work, open, toggle, all, setAll }: {
+  open: boolean; toggle: () => void;
   issues: Issue[]; now: number; work: Work[]; all: boolean; setAll: (all: boolean) => void;
 }) {
   if (!issues.length) return null;
   return <section className="pd-attention" aria-label="Project attention">
     <div className="pd-queue-line">
-      <strong>Attention · {issues.length}</strong>
-      {issues.length > 3 && <button className="pd-link" aria-expanded={all} onClick={() => setAll(!all)}>
+      <button className="pd-link" data-focus="attention" aria-expanded={open} onClick={toggle}>
+        <Chevron open={open} /><strong>Attention · {issues.length}</strong>
+      </button>
+      {open && issues.length > 3 && <button className="pd-link" aria-expanded={all} onClick={() => setAll(!all)}>
         {all ? 'Show fewer' : 'Show all'}
       </button>}
     </div>
-    {(all ? issues : issues.slice(0, 3)).map(i => <div className="pd-issue" key={i.id}>
+    {open && (all ? issues : issues.slice(0, 3)).map(i => <div className="pd-issue" key={i.id}>
       {i.kind === 'Blocked' && i.work ?
         <button className="pd-link" data-focus={'blocked-' + i.id} onClick={() => i.alert ? openAlert(i.alert) :
           openActions(i.work!.group.projectId, i.work!.group.id, i.work!.item.id)}>Blocked</button> :
