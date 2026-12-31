@@ -105,7 +105,7 @@ export async function serveCodexGithub(db: Db, scope: RunnerScope) {
   const workflowTags = canWrite && !!workflowProject(db, scope.projectId);
   if (workflowTags) {
     tools.push(tool('github_publish_workflow_tags',
-      'Preview, publish or verify paired Automation and Dashboard snapshots. tag is the desired Git tag name. When customizing it, supply the original DEV or US package identifier in reviewTag. Publish only on explicit instruction. Never overwrite tags, deploy or dispatch workflows.',
+      'Preview, publish or verify paired Automation and Dashboard snapshots. tag is the desired Git tag name. When customizing it, supply the original DEV, US or AU package identifier in reviewTag. Publish only on explicit instruction. Never overwrite tags, deploy or dispatch workflows.',
       { ...tagInputs, reviewTag: str, manifestSha256: str },
       ['mode', 'tag', 'manifestSha256']));
   }

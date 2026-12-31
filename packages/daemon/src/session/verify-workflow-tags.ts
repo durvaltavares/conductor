@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { git } from '../workspace/git.js';
 import { workflowRunner } from './workflow.js';
-import { branches, buildSnapshot, checkWorkflow, digest, isolated, readReview, repositories, safeGit, usRuntime, type Pair, type Repository } from './workflow-snapshot.js';
+import { branches, buildSnapshot, checkWorkflow, digest, isolated, readReview, repositories, safeGit, auRuntime, usRuntime, type Pair, type Repository } from './workflow-snapshot.js';
 import { publishTag } from './github-tag.js';
 import { checkRepository, publishPair } from './workflow-publish.js';
 
@@ -21,9 +21,12 @@ const heads = {} as Pair<string>;
 const origin = (name: Repository) => roots[name] + '.git';
 
 const usTag = 'WF-US-20261230-RELEASE-09';
-async function fixture(us = false, dirs = roots) {
-  const label = us ? usTag : tag;
-  const downloads = join(home, 'Downloads', us ? 'workflow-us-09' : 'workflow-dev-08');
+const auTag = 'WF-AU-20261231-RELEASE-09';
+async function fixture(region: 'dev' | 'us' | 'au' = 'dev', dirs = roots) {
+  const regional = region !== 'dev';
+  const au = region === 'au';
+  const label = au ? auTag : regional ? usTag : tag;
+  const downloads = join(home, 'Downloads', au ? 'workflow-au-09' : regional ? 'workflow-us-09' : 'workflow-dev-08');
   await mkdir(downloads, { recursive: true });
   const inputs: Pair<Record<string, Buffer>> = {
     Automation: Object.fromEntries(workflowRunner.map(file => ['workflow-ec2-ubuntu/' + file, Buffer.from(file)])),
@@ -31,10 +34,12 @@ async function fixture(us = false, dirs = roots) {
   };
   const runtime: Record<string, { path: string; repository: Repository; source_sha256: string; mode: string }> = {};
   let patch: Buffer | undefined;
-  if (us) {
-    inputs.Automation['docs/WORKFLOW_US_TAGS.json'] = json({ target: 'workflow', host: 'workflow.rail-pod.com',
+  if (regional) {
+    if (au) inputs.Automation['docs/WORKFLOW_AU_TAGS.json'] = json({ target: 'workflow-au', host: 'workflow.au.rail-pod.com',
+      region: 'ap-southeast-2', selector: 'australia', workers: 2 });
+    else inputs.Automation['docs/WORKFLOW_US_TAGS.json'] = json({ target: 'workflow', host: 'workflow.rail-pod.com',
       region: 'us-east-1', selector: 'production', workers: 4 });
-    for (const [key, [repository, path, mode]] of usRuntime) {
+    for (const [key, [repository, path, mode]] of (au ? auRuntime : usRuntime)) {
       const bytes = inputs[repository][path] ??= Buffer.from(path);
       runtime[key] = { path, repository, source_sha256: digest(bytes), mode };
     }
@@ -49,7 +54,7 @@ async function fixture(us = false, dirs = roots) {
     await run(dir, 'init', '--template=', '-b', branches[name]);
     await writeFile(join(dir, 'source file'), 'source\n');
     await writeFile(join(dir, '.gitignore'), binary + '\n');
-    if (us) {
+    if (regional) {
       for (const [path, bytes] of Object.entries(inputs[name])) {
         if (path === binary) continue;
         await mkdir(dirname(join(dir, path)), { recursive: true });
@@ -59,11 +64,11 @@ async function fixture(us = false, dirs = roots) {
     await run(dir, 'add', '.');
     await run(dir, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.org', 'commit', '-m', 'base ' + name);
     heads[name] = await run(dir, 'rev-parse', 'HEAD');
-    if (us && name === 'Automation') {
+    if (regional && name === 'Automation') {
       const path = 'workflow-ec2-ubuntu/pilot.py';
       await writeFile(join(dir, path), inputs.Automation[path]!);
       patch = Buffer.from(await run(dir, 'diff', '--', path) + '\n');
-      await writeFile(join(downloads, 'automation-us-09.patch'), patch);
+      await writeFile(join(downloads, 'automation-' + region + '-09.patch'), patch);
     }
     await run(dir, 'tag', 'prior', 'HEAD');
     await run(home, 'clone', '--bare', '--template=', dir, dir + '.git');
@@ -73,7 +78,7 @@ async function fixture(us = false, dirs = roots) {
     ids[name] = digest(indexes[name]);
   }
   const runner = digest(Buffer.from(workflowRunner.join('')));
-  const index = json({ target: us ? 'workflow' : 'workflow-dev', tag: label, ids, runner,
+  const index = json({ target: au ? 'workflow-au' : regional ? 'workflow' : 'workflow-dev', tag: label, ids, runner,
     runtime: Object.fromEntries(Object.entries(runtime).map(([k, v]) => [k, v.source_sha256])) });
   const bundle = digest(index);
   const root = join(home, '.local/share/workflow-release/review', bundle);
@@ -216,7 +221,7 @@ try {
   }
   // Use separate repositories for US. Seed the verification fixtures without a push.
   const usRoots = { Automation: join(home, 'us-a'), Dashboard: join(home, 'us-d') };
-  const us = await fixture(true, usRoots);
+  const us = await fixture('us', usRoots);
   const usReview = await readReview(home, usTag, us.checksum);
   assert.equal(usRuntime.size, 31);
   const offline = { ...publisher, roots: usRoots, remote: (dir: string, name: Repository, args: string[]) => {
@@ -249,7 +254,7 @@ try {
     assert.equal(await run(usRoots[name], 'rev-parse', usTag), await run(usRoots[name] + '.git', 'rev-parse', usTag));
   }
   assert.match(await run(usRoots.Dashboard, 'ls-tree', usTag, binary), /^100755 blob /);
-  await assert.rejects(readReview(home, usTag.replace('US', 'AU'), us.checksum), /processing release/);
+  await assert.rejects(readReview(home, usTag.replace('US', 'AU'), us.checksum, usTag), /regions differ/);
   await assert.rejects(readReview(home, usTag, checksum), /Checksum/);
   const invalid = async (changes: object, expected: RegExp) => {
     const changed = json({ ...JSON.parse(us.manifest.toString()), ...changes });
@@ -267,6 +272,34 @@ try {
   await writeFile(join(us.downloads, 'build-manifest.json'), us.manifest);
   await chmod(join(us.root, 'Dashboard', binary), 0o400);
   await assert.rejects(readReview(home, usTag, us.checksum), /mode/);
+  const auRoots = { Automation: join(home, 'au-a'), Dashboard: join(home, 'au-d') };
+  const au = await fixture('au', auRoots);
+  const auReview = await readReview(home, auTag, au.checksum);
+  assert.equal(auRuntime.size, 29);
+  assert.equal(auReview.target, 'workflow-au');
+  assert.equal(auReview.host, 'workflow.au.rail-pod.com');
+  await assert.rejects(readReview(home, usTag, au.checksum, auTag), /regions differ/);
+  await assert.rejects(readReview(home, auTag.replace('09', '08'), au.checksum), /processing release/);
+  const auOffline = { ...publisher, roots: auRoots, remote: (dir: string, name: Repository, args: string[]) => {
+    assert.ok(['ls-remote', 'fetch'].includes(args[0]!));
+    return run(dir, ...args.map(a => a === 'origin' ? auRoots[name] + '.git' : a));
+  } };
+  assert.equal((await publishPair(auReview, 'preview', auOffline)).state, 'preview');
+  for (const name of repositories) {
+    const seed = join(home, 'au-seed-' + name);
+    await mkdir(seed);
+    await buildSnapshot(seed, auReview, name, 'test');
+    const ref = 'refs/tags/' + auTag;
+    await run(auRoots[name] + '.git', 'fetch', '--no-tags', seed, ref + ':' + ref);
+  }
+  assert.equal((await publishPair(auReview, 'verify', auOffline)).state, 'verified');
+  assert.match(await run(auRoots.Dashboard, 'ls-tree', auTag, binary), /^100755 blob /);
+  const wrong = JSON.parse(au.manifest.toString());
+  wrong.runtime['workflow-au-credentials'].mode = '0644';
+  const bad = json(wrong);
+  await writeFile(join(au.downloads, 'build-manifest.json'), bad);
+  await assert.rejects(readReview(home, auTag, digest(bad)), /runtime mapping/);
+  console.log('Workflow AU region, preview, verification and mode checks passed.');
   console.log('Workflow US preview, verification, collision, region, patch and mode checks passed.');
   console.log('Workflow tag publication without rulesets, verification, access, drift, collisions and partial failure passed.');
 } finally {

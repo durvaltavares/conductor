@@ -844,7 +844,7 @@ only a new annotated tag, verifies the remote tag object and commit, and
 installs the verified tag locally. Existing tags and conflicting names stop
 creation. Verification can recover a missing local tag without pushing.
 
-**Workflow DEV and US release tags.** On a Codex job with RailPod/Automation as its project
+**Workflow DEV, US and AU release tags.** On a Codex job with RailPod/Automation as its project
 and RailPod/Dashboard as its only additional folder, the lead can use
 `github_publish_workflow_tags`. The GitHub switch, Allow Commit, Allow GitHub Push
 and Allow Project-Wide Releases must be on. Conductor uses the Automation GitHub
@@ -875,7 +875,12 @@ The US review must identify `workflow` and its inventory must match
 `workflow.rail-pod.com`, the production selector and four workers. Conductor
 checks the 31 runtime entries and verifies the frozen Automation files against
 the pinned source and reviewed patch in an isolated Git index. It never
-applies the patch to either checkout. DEV starts at release 08 and US at 09.
+applies the patch to either checkout. DEV starts at release 08, US and AU at 09.
+
+For `WF-AU-20261231-RELEASE-09`, keep the manifest and `automation-au-09.patch`
+in `~/Downloads/workflow-au-09/`. The AU review targets `workflow-au` on
+`workflow.au.rail-pod.com` in `ap-southeast-2` with the Australia selector,
+two workers and 29 runtime entries.
 
 - `preview` checks the inputs and available tag names and reports the target, host and both trees
   without changing either repository.

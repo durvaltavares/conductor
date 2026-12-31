@@ -74,7 +74,7 @@ async function frozenFiles(root: string, name: Repository, expected: string) {
   return files;
 }
 
-function checkRegionalInputs(code: 'dev' | 'us', files: Pair<Entry[]>, runtime: Record<string, string>) {
+function checkRegionalInputs(code: keyof typeof destinations, files: Pair<Entry[]>, runtime: Record<string, string>) {
   const { name, host, region, selector, workers } = destinations[code];
   const inventory = files.Automation.find(f => f.path === 'docs/WORKFLOW_' + code.toUpperCase() + '_TAGS.json');
   const keys = Object.keys(runtime).filter(k => k.endsWith('-credentials') || k.endsWith('.service'));
@@ -89,34 +89,41 @@ function checkRegionalInputs(code: 'dev' | 'us', files: Pair<Entry[]>, runtime: 
 }
 
 // Installed modes are distinct from the frozen 0400/0500 and Git modes.
-export const usRuntime = new Map<string, [Repository, string, string]>([
-  ['workflow-credentials', ['Automation', 'workflow-ec2-ubuntu/inputs/workflow-credentials', '0600']],
-  ['workflow/aws_profile.py', ['Automation', 'workflow-ec2-ubuntu/aws_profile.py', '0600']],
-  ['workflow-dashboard.service', ['Automation', 'dashboard.services/workflow-dashboard.service', '0644']],
-  ['startDashboard.sh', ['Automation', 'dashboard.services/startDashboard.sh', '0750']],
-  ['startWorkflow.sh', ['Automation', 'dashboard.services/startWorkflow.sh', '0750']],
-  [binary, ['Dashboard', binary, '0755']],
-]);
-for (let i = 1; i <= destinations.us.workers; i++) {
-  usRuntime.set(`workflow-workflow-0${i}.service`, ['Automation', 'dashboard.services/workflow-workflow.service', '0644']);
+function processingRuntime(code: 'us' | 'au') {
+  const { name, workers } = destinations[code];
+  const runtime = new Map<string, [Repository, string, string]>([
+    [`${name}-credentials`, ['Automation', `workflow-ec2-ubuntu/inputs/${name}-credentials`, '0600']],
+    ['workflow/aws_profile.py', ['Automation', 'workflow-ec2-ubuntu/aws_profile.py', '0600']],
+    [`${name}-dashboard.service`, ['Automation', `dashboard.services/${name}-dashboard.service`, '0644']],
+    ['startDashboard.sh', ['Automation', 'dashboard.services/startDashboard.sh', '0750']],
+    ['startWorkflow.sh', ['Automation', 'dashboard.services/startWorkflow.sh', '0750']],
+    [binary, ['Dashboard', binary, '0755']],
+  ]);
+  for (let i = 1; i <= workers; i++) {
+    runtime.set(`${name}-workflow-0${i}.service`, ['Automation', `dashboard.services/${name}-workflow.service`, '0644']);
+  }
+  for (const path of [
+    'dashboard/app.js', 'dashboard/js/config.js', 'dashboard/js/dev_consumers.js', 'dashboard/js/handoff.js',
+    'dashboard/js/secretsmanager.js', 'dashboard/js/workflow.js', 'dashboard/router/index.js',
+    'dashboard/views/partials/functionalityjs.hbs', 'dashboard/views/partials/processjs.hbs',
+    'pycommon/redisapi.py', 'scripts/s3utilities.py', 'scripts/settings.py', 'workflow-db-targets.json',
+    'workflow/activities.py', 'workflow/admission.py', 'workflow/dev_consumers.py', 'workflow/handoff.py',
+    'workflow/runWorker.py', 'workflow/runWorkflow.py', 'workflow/settings.py', 'workflow/workflows.py',
+  ]) runtime.set(path, ['Dashboard', path, '0644']);
+  return runtime;
 }
-for (const path of [
-  'dashboard/app.js', 'dashboard/js/config.js', 'dashboard/js/dev_consumers.js', 'dashboard/js/handoff.js',
-  'dashboard/js/secretsmanager.js', 'dashboard/js/workflow.js', 'dashboard/router/index.js',
-  'dashboard/views/partials/functionalityjs.hbs', 'dashboard/views/partials/processjs.hbs',
-  'pycommon/redisapi.py', 'scripts/s3utilities.py', 'scripts/settings.py', 'workflow-db-targets.json',
-  'workflow/activities.py', 'workflow/admission.py', 'workflow/dev_consumers.py', 'workflow/handoff.py',
-  'workflow/runWorker.py', 'workflow/runWorkflow.py', 'workflow/settings.py', 'workflow/workflows.py',
-]) usRuntime.set(path, ['Dashboard', path, '0644']);
+export const usRuntime = processingRuntime('us');
+export const auRuntime = processingRuntime('au');
 
 export async function readReview(home: string, tag: string, manifestSha256: string, reviewTag = tag): Promise<Review> {
   await tagRef(home, tag);
-  const match = /^WF-(DEV|US)-\d{8}-RELEASE-(\d{2})$/.exec(reviewTag);
-  requireRelease(match && Number(match[2]) >= (match[1] === 'US' ? 9 : 8) &&
-    sha.test(manifestSha256), 'Provide a DEV (08+) or US (09+) processing release tag and the reviewed build-manifest.json SHA-256.');
+  const match = /^WF-(DEV|US|AU)-\d{8}-RELEASE-(\d{2})$/.exec(reviewTag);
+  requireRelease(match && Number(match[2]) >= (match[1] === 'DEV' ? 8 : 9) &&
+    sha.test(manifestSha256), 'Provide a DEV (08+), US or AU (09+) processing release tag and the reviewed build-manifest.json SHA-256.');
   const regional = /^WF-(DEV|US|AU)-/.exec(tag);
   requireRelease(!regional || regional[1] === match[1], 'Tag and review regions differ.');
-  const code = match[1] === 'US' ? 'us' : 'dev';
+  const code = match[1] === 'US' ? 'us' : match[1] === 'AU' ? 'au' : 'dev';
+  const layout = code === 'au' ? auRuntime : code === 'us' ? usRuntime : undefined;
   const { name: target, host } = destinations[code];
   const downloads = join(home, 'Downloads', 'workflow-' + code + '-' + match[2]);
   const manifest = await checkedJson(join(downloads, 'build-manifest.json'), manifestSha256);
@@ -136,9 +143,9 @@ export async function readReview(home: string, tag: string, manifestSha256: stri
   };
   checkRegionalInputs(code, files, index.runtime);
   let automationPatch: Buffer | undefined;
-  if (code === 'us') {
-    requireRelease(Object.keys(index.runtime).length === usRuntime.size, 'Unexpected US runtime inventory.');
-    automationPatch = await regular(join(downloads, 'automation-us-' + match[2] + '.patch'));
+  if (layout) {
+    requireRelease(Object.keys(index.runtime).length === layout.size, 'Unexpected regional runtime inventory.');
+    automationPatch = await regular(join(downloads, 'automation-' + code + '-' + match[2] + '.patch'));
     requireRelease(digest(automationPatch) === manifest.automation_patch_sha256, 'Automation patch checksum mismatch.');
   }
   const launcher = workflowRunner.map(name => {
@@ -153,10 +160,10 @@ export async function readReview(home: string, tag: string, manifestSha256: stri
     requireRelease(file && Object.hasOwn(files, file.repository) && file.source_sha256 === hash &&
       files[file.repository as Repository].some(f => f.path === file.path && f.hash === hash),
       'Runtime input mismatch: ' + key);
-    if (code === 'us') {
-      const expected = usRuntime.get(key);
+    if (layout) {
+      const expected = layout.get(key);
       requireRelease(expected && file.repository === expected[0] && file.path === expected[1] && file.mode === expected[2],
-        'US runtime mapping mismatch: ' + key);
+        'Regional runtime mapping mismatch: ' + key);
     }
   }
   requireRelease(files.Dashboard.some(f => f.path === binary && f.mode === 0o500 &&
